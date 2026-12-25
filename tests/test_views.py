@@ -361,6 +361,80 @@ class ReferenceViewSchemaTest(unittest.TestCase):
         self.assertEqual((report["header"], [(r["kind"], r["n"]) for r in report["left"] if r["kind"] == "other unit"]), ("notYetAssigned", [("other unit", 1)]))
 
 
+class ReferenceViewLeftoversTest(unittest.TestCase):
+    """What newer operations write and the view lacks: arcs of a grid, values over time, and the place on the map of a plan that is left out (P-1646)."""
+    def setUp(self):
+        self.model, self.refs = building()
+        self.v = self.model.create_entity
+
+    def copied(self):
+        copy, report = core.to_view(self.model)
+        self.assertEqual((report["left"], report["header"], rule_errors(copy)), ([], "ReferenceView_V1.2", []))
+        return copy, {r["kind"]: r["n"] for r in report["removed"]}, {r["kind"]: r["n"] for r in report["changed"]}
+
+    def test_circular_axes(self):
+        import math
+        import ifcopenshell.guid
+        v = self.v
+        dot = lambda *p: v("IfcCartesianPoint", p)  # noqa: E731
+        circle = lambda r: v("IfcCircle", v("IfcAxis2Placement2D", dot(1.0, 2.0), v("IfcDirection", (0.0, 1.0))), r)  # noqa: E731  (its zero lies on the grid's y)
+        unit = next((u for u in self.model.by_type("IfcProject")[0].UnitsInContext.Units if getattr(u, "UnitType", None) == "PLANEANGLEUNIT"), None)
+        turn = (lambda a: math.radians(a)) if unit is None or unit.is_a("IfcSIUnit") else (lambda a: a)
+        by = lambda r, a, b: v("IfcTrimmedCurve", circle(r), [v("IfcParameterValue", turn(a))], [v("IfcParameterValue", turn(b))], True, "PARAMETER")  # noqa: E731
+        curves = [circle(4.0), by(5.0, 0.0, 90.0), by(6.0, 350.0, 260.0), v("IfcTrimmedCurve", circle(7.0), [dot(8.0, 2.0)], [dot(1.0, -5.0)], False, "CARTESIAN")]
+        axes = [v("IfcGridAxis", "ABCD"[n], c, True) for n, c in enumerate(curves)]
+        cross = [v("IfcGridAxis", "1", v("IfcPolyline", [dot(1.0, 2.0), dot(9.0, 2.0)]), True)]
+        context = next(c for c in self.model.by_type("IfcGeometricRepresentationSubContext") if c.ContextIdentifier == "Body")
+        foot = v("IfcProductDefinitionShape", None, None, [v("IfcShapeRepresentation", context, "FootPrint", "GeometricCurveSet", [v("IfcGeometricCurveSet", curves)])])
+        grid = v("IfcGrid", GlobalId=ifcopenshell.guid.new(), Name="Round", ObjectPlacement=v("IfcLocalPlacement", None, v("IfcAxis2Placement3D", v("IfcCartesianPoint", (0.0, 0.0, 0.0)))), UAxes=axes, VAxes=cross, Representation=foot)
+        v("IfcRelContainedInSpatialStructure", GlobalId=ifcopenshell.guid.new(), RelatedElements=[grid], RelatingStructure=self.model.by_type("IfcBuildingStorey")[0])
+        copy, removed, changed = self.copied()
+        got = copy.by_guid(grid.GlobalId)
+        self.assertEqual((changed["grid axis"], changed["footprint"]), (5, 4))
+        # each arc's start and end about the centre, and how many arcs; IfcCircle's zero is turned a quarter
+        for lines in ([a.AxisCurve for a in got.UAxes], got.Representation.Representations[0].Items[0].Elements):
+            for c, (r, start, sweep) in zip(lines, ((4.0, 90, 360), (5.0, 90, 90), (6.0, 80, 270), (7.0, 0, -90))):
+                pts, at = c.Points.CoordList, [i - 1 for s in c.Segments for i in s.wrappedValue]
+                self.assertEqual(len(c.Segments), 2 if abs(sweep) > 180 else 1)
+                step = sweep / (2 * len(c.Segments))
+                want = [start + step * k for s in range(len(c.Segments)) for k in range(2 * s, 2 * s + 3)]
+                for i, a in zip(at, want):
+                    self.assertAlmostEqual(pts[i][0], 1.0 + r * math.cos(math.radians(a)), 6)
+                    self.assertAlmostEqual(pts[i][1], 2.0 + r * math.sin(math.radians(a)), 6)
+
+    def test_values_over_time(self):
+        import ifcopenshell.guid
+        import ifcopenshell.util.element as el
+        v, new, wall = self.v, ifcopenshell.guid.new, self.model.by_guid(self.refs["new-2"].GlobalId)
+        for name, more in (("Mixed", [v("IfcPropertySingleValue", Name="Kept", NominalValue=v("IfcLabel", "yes"))]), ("Only", [])):
+            series = v("IfcIrregularTimeSeries", Name="Heat", StartTime="2026-01-01T00:00:00", EndTime="2026-12-31T00:00:00", TimeSeriesDataType="DISCRETE", DataOrigin="MEASURED",
+                       Values=[v("IfcIrregularTimeSeriesValue", TimeStamp="2026-12-31T00:00:00", ListValues=[v("IfcReal", 5.0)])])
+            held = v("IfcPropertySet", GlobalId=new(), Name=name, HasProperties=[v("IfcPropertyReferenceValue", Name="Heat", PropertyReference=series)] + more)
+            v("IfcRelDefinesByProperties", GlobalId=new(), RelatedObjects=[wall], RelatingPropertyDefinition=held)
+        history = v("IfcPerformanceHistory", GlobalId=new(), Name="Use", LifeCyclePhase="OPERATION")
+        own = v("IfcPropertySet", GlobalId=new(), Name="Of the history", HasProperties=[v("IfcPropertySingleValue", Name="A", NominalValue=v("IfcLabel", "b"))])
+        v("IfcRelDefinesByProperties", GlobalId=new(), RelatedObjects=[history], RelatingPropertyDefinition=own)
+        copy, removed, _ = self.copied()
+        self.assertEqual((removed["IfcPropertyReferenceValue"], removed["IfcPerformanceHistory"]), (2, 1))
+        sets = el.get_psets(copy.by_guid(wall.GlobalId))
+        self.assertEqual((sets["Mixed"]["Kept"], "Only" in sets), ("yes", False))
+        self.assertFalse([s for s in copy.by_type("IfcPropertySet") if s.Name in ("Only", "Of the history")], "what described only what is gone goes with it")
+
+    def test_the_place_of_a_plan_that_goes(self):
+        v = self.v
+        plan = v("IfcGeometricRepresentationContext", ContextType="Plan", CoordinateSpaceDimension=2, WorldCoordinateSystem=v("IfcAxis2Placement2D", v("IfcCartesianPoint", (0.0, 0.0))))
+        solid = next(c for c in self.model.by_type("IfcGeometricRepresentationContext", include_subtypes=False) if c.id() != plan.id())
+        crs = v("IfcProjectedCRS", Name="EPSG:3006")
+        project = self.model.by_type("IfcProject")[0]
+        project.RepresentationContexts = list(project.RepresentationContexts) + [plan]
+        v("IfcMapConversion", plan, crs, 1000.0, 2000.0, 3.0)
+        alone, _, _ = self.copied()
+        v("IfcMapConversion", solid, crs, 1000.0, 2000.0, 3.0)
+        both, _, _ = self.copied()
+        for copy in (alone, both):  # the model's own place stays, and the plan's is not lost when it was the only one
+            self.assertEqual([(c.SourceCRS.ContextType, c.Eastings) for c in copy.by_type("IfcMapConversion")], [("Model", 1000.0)])
+
+
 class TransferViewTest(unittest.TestCase):
     def test_no_name_is_made_up(self):
         model, refs = building()

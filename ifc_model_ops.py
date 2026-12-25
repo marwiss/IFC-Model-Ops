@@ -53419,6 +53419,7 @@ class _ReferenceCopy:
         import ifcopenshell.util.unit
         self.m, self.changed, self.removed, self.left = model, {}, {}, {}
         self.scale = float(ifcopenshell.util.unit.calculate_unit_scale(model) or 1.0)
+        self.angle = float(ifcopenshell.util.unit.calculate_unit_scale(model, "PLANEANGLEUNIT") or 1.0)
         self.settings = ifcopenshell.geom.settings()
         self.sets, self.maps, self.copy, self.copied = {}, {}, None, 0
 
@@ -53572,6 +53573,28 @@ class _ReferenceCopy:
                                          RelatedObjects=r.RelatedObjects, RelatingPropertyDefinition=d)
                 self.tell(self.changed, "property sets")
 
+    def references(self):
+        """Leave out the properties that refer to something else, such as a series of values over time, since the view has only values; and the
+        set, with its relationship, that held nothing more."""
+        for p in self.m.by_type("IfcPropertyReferenceValue"):
+            self.gone(p)
+            self.tell(self.removed, "IfcPropertyReferenceValue")
+
+    def gone(self, e):
+        """Remove an instance, and what is empty without it: a set or a complex property with no properties, and the relationship of a set."""
+        held = [(r.id(), k) for r in self.m.get_inverse(e) for k in range(len(r)) if isinstance(r[k], tuple) and e in r[k] or r[k] == e]
+        self.m.remove(e)
+        for i, k in held:
+            try:
+                r = self.m.by_id(i)
+            except RuntimeError:
+                continue
+            if r[k] in (None, ()):
+                if r.is_a("IfcTypeObject"):
+                    r[k] = None
+                else:
+                    self.gone(r)
+
     def empty(self):
         """Empty the attributes the view takes out. A stair flight's steps, which IFC4 has in Pset_StairFlightCommon, are written there first."""
         import ifcopenshell.util.element as el
@@ -53604,9 +53627,40 @@ class _ReferenceCopy:
                 self.tell(self.removed, "IfcSpecularRoughness")
 
     # -- shapes
+    def rounded(self, c):
+        """(centre, radius, start angle, signed sweep) of a circle in the plane or an arc of one, whose placement the view lacks; None for another curve."""
+        circle = c.BasisCurve if c.is_a("IfcTrimmedCurve") else c
+        if not circle.is_a("IfcCircle") or not circle.Position.is_a("IfcAxis2Placement2D"):
+            return None
+        m, r = _cs_axes(circle.Position), float(circle.Radius)
+        turn = math.atan2(m[0][1], m[0][0])
+        if circle.id() == c.id():
+            return (m[3][0], m[3][1]), r, turn, 2.0 * math.pi
+
+        def angle(trim):
+            for t in trim:
+                if t.is_a("IfcCartesianPoint"):
+                    return math.atan2(t.Coordinates[1] - m[3][1], t.Coordinates[0] - m[3][0])
+            return turn + float(trim[0].wrappedValue) * self.angle
+        a0, a1 = angle(c.Trim1), angle(c.Trim2)
+        sweep = ((a1 - a0) if c.SenseAgreement else (a0 - a1)) % (2.0 * math.pi)
+        if min(sweep, 2.0 * math.pi - sweep) < 1e-9:  # from a point round to it again
+            sweep = 2.0 * math.pi
+        return (m[3][0], m[3][1]), r, a0, sweep if c.SenseAgreement else -sweep
+
+    def arcs(self, centre, r, a0, sweep):
+        """The view's curve of a circle or an arc: two arcs of three points each where it is more than half a turn."""
+        n, whole = 4 if abs(sweep) > math.pi + 1e-9 else 2, abs(sweep) > 2.0 * math.pi - 1e-9
+        pts = [(round(centre[0] + r * math.cos(a0 + sweep * k / n), 9) + 0.0, round(centre[1] + r * math.sin(a0 + sweep * k / n), 9) + 0.0) for k in range(n if whole else n + 1)]
+        parts = [self.m.create_entity("IfcArcIndex", [k + 1, k + 2, 1 if whole and k + 2 == n else k + 3]) for k in range(0, n, 2)]
+        return self.m.createIfcIndexedPolyCurve(self.m.createIfcCartesianPointList2D(pts), parts, False)
+
     def footprint(self, rep):
-        """Turn the lines of a footprint to the view's curve; whether all of it is what the view has."""
+        """Turn the lines and arcs of a footprint to the view's curve; whether all of it is what the view has."""
         def line(c):
+            bent = self.rounded(c)
+            if bent is not None:
+                return self.arcs(*bent)
             if not c.is_a("IfcPolyline"):
                 return c
             pts = [tuple(float(v) for v in p.Coordinates) for p in c.Points]
@@ -53618,14 +53672,15 @@ class _ReferenceCopy:
             return self.m.createIfcIndexedPolyCurve(held, parts, None)
         flat = list(rep.Items or ())
         inner = [e for i in flat if i.is_a("IfcGeometricSet") for e in i.Elements]
-        has = lambda e: e.is_a("IfcPolyline") or e.is_a() in RV_CLASSES and not e.is_a("IfcSurface")  # noqa: E731
+        ours = lambda e: e.is_a("IfcPolyline") or self.rounded(e) is not None  # noqa: E731
+        has = lambda e: ours(e) or e.is_a() in RV_CLASSES and not e.is_a("IfcSurface")  # noqa: E731
         if not flat or not all(has(e) for e in inner + flat):
             return False
-        n = sum(1 for e in inner + flat if e.is_a("IfcPolyline"))
+        n = sum(1 for e in inner + flat if ours(e))
         for i in flat:
-            if i.is_a("IfcGeometricSet") and any(e.is_a("IfcPolyline") for e in i.Elements):
+            if i.is_a("IfcGeometricSet") and any(ours(e) for e in i.Elements):
                 i.Elements = [line(e) for e in i.Elements]
-        if any(i.is_a("IfcPolyline") for i in flat):
+        if any(ours(i) for i in flat):
             rep.Items = [i if i.is_a("IfcGeometricSet") else line(i) for i in flat]
         self.tell(self.changed, "footprint", n)
         return True
@@ -53921,6 +53976,9 @@ class _ReferenceCopy:
                 pts = [tuple(float(v) for v in p.Coordinates)[:2] for p in a.AxisCurve.Points]
                 a.AxisCurve = self.m.createIfcIndexedPolyCurve(self.m.createIfcCartesianPointList2D(pts), None, False)
                 self.tell(self.changed, "grid axis")
+            elif self.rounded(a.AxisCurve) is not None:
+                a.AxisCurve = self.arcs(*self.rounded(a.AxisCurve))
+                self.tell(self.changed, "grid axis")
 
     # -- what a material says
     def looks(self):
@@ -54015,6 +54073,7 @@ class _ReferenceCopy:
             except RuntimeError:
                 continue  # gone with another
             rels = [r.id() for r in self.m.get_inverse(e) if r.is_a("IfcRelationship")]
+            sets = [r.RelatingPropertyDefinition.id() for r in self.m.get_inverse(e) if r.is_a("IfcRelDefinesByProperties")]
             for x in [x for x in self.m.get_inverse(e) if e.is_a("IfcObjectPlacement")]:
                 x.PlacementRelTo = None
             self.tell(self.removed, e.is_a())
@@ -54024,6 +54083,9 @@ class _ReferenceCopy:
                 want = [a for a in schema.declaration_by_name(r.is_a()).as_entity().all_attributes() if not a.optional()]
                 if any(getattr(r, a.name()) in (None, ()) for a in want):
                     self.m.remove(r)
+            for k in sets:  # what described only this goes with it
+                if not self.m.get_total_inverses(self.m.by_id(k)):
+                    self.m.remove(self.m.by_id(k))
 
     def orphans(self):
         """Take out the resources that nothing uses any more, and what the view lacks of those that only refer."""
@@ -54035,6 +54097,12 @@ class _ReferenceCopy:
         for c in [c for c in self.m.by_type("IfcGeometricRepresentationContext") if c.is_a() == "IfcGeometricRepresentationContext"]:
             subs = list(c.HasSubContexts or ())  # a plan context of two dimensions that nothing is drawn in any more
             if c.WorldCoordinateSystem.is_a() not in RV_CLASSES and not any(x.RepresentationsInContext for x in [c] + subs):
+                rest = [x for x in self.m.by_type("IfcGeometricRepresentationContext", include_subtypes=False) if x.id() != c.id()]
+                for o in c.HasCoordinateOperation or ():  # the place on the map goes with it, unless it is the only one
+                    if rest and not any(x.HasCoordinateOperation for x in rest):
+                        o.SourceCRS = rest[0]
+                    else:
+                        self.m.remove(o)
                 for x in subs + [c]:
                     self.m.remove(x)
                 self.tell(self.removed, "context")
@@ -54078,6 +54146,7 @@ class _ReferenceCopy:
     def run(self):
         self.looks()
         self.sets_apart()
+        self.references()
         self.values()
         self.empty()
         self.materials()
@@ -54196,7 +54265,7 @@ def to_view(model, view="ReferenceView"):
 
     ReferenceView is the Reference View 1.2: openings are cut out of the bodies and their own shape is a 'Reference', bodies are triangles, or
     swept solids where the profile is lines and arcs, a room's body is an extruded solid where its form is one (1.124.0), layers and profiles are material constituents, and what the view has no class for
-    is left out. The view's schema also empties attributes and leaves out measures: values are written in the project's units, and what has no place is told. DesignTransferView is the model as it is, with its parameters, layers and Boolean operations: version 1.1 of that view is a
+    is left out. The view's schema also empties attributes and leaves out measures: values are written in the project's units, a grid's arcs as arcs of three points, a property that refers to something else (values over time) is left out, and what has no place is told. DesignTransferView is the model as it is, with its parameters, layers and Boolean operations: version 1.1 of that view is a
     draft whose text and list of entities buildingSMART has not published, so the copy is checked against nothing.
 
     The report: ``view``, ``header`` (the view the header names, notYetAssigned when none can be), ``why`` (why not), ``changed`` and
