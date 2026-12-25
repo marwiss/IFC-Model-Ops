@@ -20,7 +20,7 @@ Build and change IFC models (building information models in the open standard IF
 the rooms. One catalogue names the operations, and one Python core carries them out with
 [IfcOpenShell](https://ifcopenshell.org/). Use it from Python, from the command line, or let an AI agent use it through MCP.
 
-Version 1.146.1 has 198 operations (catalogue 1.122.1). The core uses no network, and writes what the IFC standard prescribes.
+Version 1.147.0 has 198 operations (catalogue 1.122.2). The core uses no network, and writes what the IFC standard prescribes.
 
 ## Install
 
@@ -42,10 +42,10 @@ Then, on all three:
 
 ```sh
 python -m pip install ifcopenshell
-python -m pip install "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.146.1"
+python -m pip install "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.147.0"
 ```
 
-In a project that uses uv: `uv add ifcopenshell "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.146.1"`.
+In a project that uses uv: `uv add ifcopenshell "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.147.0"`.
 
 ## A small house in Python
 
@@ -130,7 +130,7 @@ The exit code is 0 when all went well, 1 when a step or a model was refused, and
 [uv](https://docs.astral.sh/uv/) nothing has to be installed first:
 
 ```sh
-uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.146.1" ifc-model-ops-mcp
+uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.147.0" ifc-model-ops-mcp
 ```
 
 | Tool | What it does |
@@ -236,6 +236,9 @@ up to 1.137.0 are in [that version's README](https://github.com/marwiss/IFC-Mode
 - **Project templates on types in IfcOpenShell 0.9.1** (1.146.1): a template for the class of a type's occurrences, such as `IfcWall`, was refused on the type there.
 - **What could not be read is told** (1.146.1): `compare_versions` reads each part of an element by itself and names in `unread` what a wrong row hid. A model whose unit cannot be
   read is refused by the functions that read measures, where metres were taken for granted before. `merge` says in `untried` when the schema or the rules could not be checked.
+- **A unit of length that cannot be read** (1.147.0, catalogue 1.122.2): the model is not changed, where its numbers were taken for metres before, until `set_units` with `length`
+  and `convert` false names the unit its numbers are in. A library whose unit cannot be read is refused too. A model that names no unit of length still counts in metres, as
+  IfcOpenShell takes it since IFC has no unit that holds then, and the notes now say so.
 
 ## Contributing
 
