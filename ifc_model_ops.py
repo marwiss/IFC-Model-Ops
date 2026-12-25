@@ -15690,10 +15690,9 @@ class _Objectives:
         return [r for r in self.m.get_inverse(o) if r.is_a("IfcRelAssociatesConstraint")]
 
     def intent_of(self, o):
-        """What an objective is for, its relationship's Intent; None in IFC2X3 where it is the objective's name for want of one."""
-        said = list(dict.fromkeys(t for t in ((_ifc_text(r.Intent) or "").strip() for r in sorted(self.objective_rels(o), key=lambda r: r.id())) if t))
-        if self.m.schema == "IFC2X3":
-            said = [t for t in said if t != _ifc_text(o.Name)]
+        """What an objective is for, its relationship's Intent; None where it only repeats the objective's name, as IFC2X3
+        requires one and a model upgraded from it has it still."""
+        said = list(dict.fromkeys(t for t in ((_ifc_text(r.Intent) or "").strip() for r in sorted(self.objective_rels(o), key=lambda r: r.id())) if t and t != _ifc_text(o.Name)))
         if len(said) > 1:
             self.note_once("the objective %r has different intents for different objects; the first is told: %s" % (_ifc_text(o.Name) or "", _ifc_list([repr(t) for t in said])))
         return said[0] if said else None
