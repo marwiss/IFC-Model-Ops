@@ -6,7 +6,7 @@ Build and change IFC models (building information models in the open standard IF
 the rooms. One catalogue names the operations, and one Python core carries them out with
 [IfcOpenShell](https://ifcopenshell.org/). Use it from Python, from the command line, or let an AI agent use it through MCP.
 
-Version 1.141.0 has 197 operations (catalogue 1.119.0). The core uses no network, and writes what the IFC standard prescribes.
+Version 1.143.0 has 197 operations (catalogue 1.119.0). The core uses no network, and writes what the IFC standard prescribes.
 
 ## Install
 
@@ -28,10 +28,10 @@ Then, on all three:
 
 ```sh
 python -m pip install ifcopenshell
-python -m pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.141.0"
+python -m pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.143.0"
 ```
 
-In a project that uses uv: `uv add ifcopenshell "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.141.0"`.
+In a project that uses uv: `uv add ifcopenshell "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.143.0"`.
 
 ## A small house in Python
 
@@ -91,6 +91,10 @@ ifc-model-ops apply start.ifc steps.json -o house2.ifc
 | `check <steps.json>` | Tries the steps against the schemas and limits, without a model. |
 | `apply <in.ifc> <steps.json> -o <out.ifc>` | Applies the steps and reports as JSON what each created, changed and deleted, the notes and the schema faults. |
 | `merge <base.ifc> <other.ifc>... -o <out.ifc>` | Merges models into one, the first as the base. `--help` shows the choices. |
+| `find <in.ifc> [--class C] [--name T] [--storey S] [--type T]` | Finds elements by class, a part of the name, storey and a part of the type's name. |
+| `read <in.ifc> <id>` | What the file says of one element: attributes, properties, quantities, materials and relationships. |
+| `rooms <in.ifc> [--storey S] [--contents]` | The rooms with area and height, and what lies in them. |
+| `suspects <in.ifc> [--rule R]... [--limit N]` | Lists what seems to have the wrong class, with why, and the steps that would change it. |
 
 A steps file is a JSON list of steps, or an object with that list as `steps` and optionally a `changeset_id`. `apply` also takes:
 
@@ -108,7 +112,7 @@ The exit code is 0 when all went well, 1 when a step or a model was refused, and
 [uv](https://docs.astral.sh/uv/) nothing has to be installed first:
 
 ```sh
-uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.141.0" ifc-model-ops-mcp
+uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.143.0" ifc-model-ops-mcp
 ```
 
 | Tool | What it does |
@@ -118,6 +122,10 @@ uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwis
 | `preview_changeset {session, steps, changeset_id, libraries}` | Applies the steps to a copy and reports; the model stays as it was. |
 | `apply_changeset {session, steps, changeset_id, libraries}` | Applies them to the model: all steps or, when one is refused, none. |
 | `model_facts {session}` | The model's classes, storeys, elements, types, materials, rooms and more. |
+| `find_elements {session, ifc_class, name, storey, type_name, limit, offset}` | The elements by class, name, storey and type, 50 at a time. |
+| `read_element {session, id}` | One element's attributes, properties, quantities, materials and relationships. |
+| `list_rooms {session, storey, contents, limit, offset}` | The rooms with area and height, and what lies in them. |
+| `suspect_classes {session, rules, limit}` | What seems to have the wrong class, with why, and the steps that would change it. |
 | `save_model {session, path}`, `close_model {session}` | Writes the model to an `.ifc` file; closes it. |
 
 `libraries` is `{name: path}` of the files that steps name in `library`. The server and the command line read and write only the
@@ -159,6 +167,8 @@ files. Beside the operations the module has these functions; `help()` on each sa
 | `compare_versions` | What differs between two versions of a file, element by element. |
 | `check_changes`, `broken_rules` | A quick check of what a change did to the model's validity. |
 | `georeference_report` | How a model is placed on the map. |
+| `find_elements`, `read_element`, `list_rooms` | The elements by class, name, storey and type; what one of them says; the rooms and what lies in them. |
+| `suspect_classes` | What seems to have the wrong class, with why, how sure it is, and the steps that would change it. |
 | `read_properties`, `entity_attributes`, `service_lives` | What an object says, in the form the operations take. |
 | `header_facts`, `set_header` | The file's header. |
 
@@ -181,11 +191,18 @@ up to 1.137.0 are in [that version's README](https://github.com/marwiss/ifc-mode
   follow, the box to propose an origin from, and why when it cannot be done, as for doors, windows and what is drawn by layers or a profile.
 - **An opening in a wall of parts** (1.141.0): `create_opening` goes through all the parts of a wall that has no body of its own, measured on their shapes, where it guessed 0.2 m before.
   It is refused outside the parts, and when they do not lie along the wall's own x axis. A wall that `layers_to_parts` built up still has to be taken back first.
+- **Classes that look wrong** (1.142.0): `suspect_classes(model)` lists what seems to have the wrong IFC class: what fills an opening and is neither a door nor a window, slabs that
+  stand, walls that lie, beams and columns or doors and windows taken for each other, solid bodies the size of a room, places the walls enclose without an IfcSpace, spaces over each
+  other, and names in Swedish, Danish, Norwegian, English and German that say another class. Each finding is a suspicion with its reason, its certainty and what was measured. `steps`
+  and `room_steps` would make the changes, each to take or leave. Also `ifc-model-ops suspects` and the MCP server's `suspect_classes`.
+- **Reading a model** (1.143.0): `find_elements` finds elements by class, name, storey and type, `read_element` gives what the file says of one of them, with its properties, quantities
+  and relationships, and `list_rooms` the rooms with area and height and, with `contents`, what lies in them. A list gives at most 200, a relationship names at most 20 and counts the
+  rest. Also `find`, `read` and `rooms` on the command line, and the MCP server's tools of the same names.
 
 ## Contributing
 
-Found a fault? Open an [issue](https://github.com/marwiss/ifc-model-ops/issues) with the version, the steps and the model in a ZIP
-file. Issues written by AI are welcome when they say so.
+Faults, suggestions, wishes and IFC files are welcome in [the form](https://github.com/marwiss/ifc-model-ops/issues/new/choose), also when
+written by AI; pull requests are not accepted.
 
 The repository holds the core (`ifc_model_ops.py`), the catalogue (`model-ops.json`), the command line, the MCP server, `tests/`,
 `tools/` and `conformance/`. The catalogue only grows: operations and fields are added, never changed or removed. Run the checks from the

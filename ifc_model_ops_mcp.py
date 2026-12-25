@@ -17,6 +17,12 @@ notifications/initialized, ping, tools/list and tools/call. Written with the sta
                                                         the same, applied to the session's model (all steps or none)
     save_model {session, path}                          the session's model written to an .ifc file
     model_facts {session}                               the facts of the session's model (the core's facts)
+    find_elements {session, ifc_class, name, storey, type_name, limit, offset}
+                                                        the elements by class, name, storey and type
+    read_element {session, id}                          one element's attributes, properties, quantities and relationships
+    list_rooms {session, storey, contents, limit, offset}
+                                                        the rooms with their area and height, and what lies in them
+    suspect_classes {session, rules, limit}             what in the model seems to have the wrong class, and the steps that would change it
     close_model {session}                               the session closed
 
 Files are read and written only at the paths the caller gives, and only .ifc files; the server never uses the network. A tool
@@ -47,6 +53,13 @@ _LIBRARIES = {"type": ["object", "null"], "additionalProperties": {"type": "stri
               "description": "Optional: the .ifc files on this computer that steps take types and elements of (append_type, update_type, "
                              "lift_type, append_element), as {name: path}; a step names one in its library."}
 _PATH = {"type": "string", "description": "The path of an .ifc file on this computer."}
+_LIMIT = {"type": ["integer", "null"], "minimum": 0, "maximum": core.READ_MOST, "description": "Optional: the most listed (50); more counts the rest."}
+_OFFSET = {"type": ["integer", "null"], "minimum": 0, "description": "Optional: how many to pass over first."}
+
+
+def _some(text):
+    return {"type": ["string", "null"], "description": text}
+
 
 TOOLS = [
     {"name": "list_operations", "description": "List the operations of the ifc-model-ops catalogue: name, effect, since and summary.",
@@ -69,6 +82,29 @@ TOOLS = [
     {"name": "model_facts", "description": "The facts of the session's model: classes and counts, storeys, grid, elements with storey, type, "
                                            "material, quantities and properties, types, materials, spaces, openings, classification and place.",
      "inputSchema": {"type": "object", "properties": {"session": _SESSION}, "required": ["session"], "additionalProperties": False}},
+    {"name": "find_elements", "description": "Find elements in the session's model by class (with its subclasses; IfcElement when not given, and also IfcSpace, IfcWallType "
+                                             "and other classes with a GlobalId), by a part of the name, by storey and by a part of the type's name. Answers the count, how many of "
+                                             "each class, and id, global_id, class, name, storey and type of the first ones; limit and offset give the next.",
+     "inputSchema": {"type": "object", "properties": {"session": _SESSION, "ifc_class": _some("Optional: an IFC class, such as IfcDoor."), "name": _some("Optional: a part of the name."),
+                                                      "storey": _some("Optional: the whole name of a storey."), "type_name": _some("Optional: a part of the type's name."), "limit": _LIMIT, "offset": _OFFSET},
+                     "required": ["session"], "additionalProperties": False}},
+    {"name": "read_element", "description": "Read one element, type, room or storey of the session's model: its attributes, storey, type, materials, classifications, its own and its "
+                                            "type's property sets, its quantities (metres), and its relationships: what it is in and part of, its parts, contents, openings, what fills "
+                                            "them, groups, connected elements and the rooms it bounds.",
+     "inputSchema": {"type": "object", "properties": {"session": _SESSION, "id": {"type": ["integer", "string"], "description": "Its STEP id or GlobalId."}}, "required": ["session", "id"],
+                     "additionalProperties": False}},
+    {"name": "list_rooms", "description": "The rooms (IfcSpace) of the session's model, by storey: name, long name, area in m2 and height in m. With contents also what lies in each room, by "
+                                          "class: what the file places there, and what has the middle of its shape there, which takes longer.",
+     "inputSchema": {"type": "object", "properties": {"session": _SESSION, "storey": _some("Optional: the whole name of a storey."), "contents": {"type": ["boolean", "null"]}, "limit": _LIMIT, "offset": _OFFSET},
+                     "required": ["session"], "additionalProperties": False}},
+    {"name": "suspect_classes", "description": "What in the session's model seems to have the wrong IFC class, by shape, place, relationships and names, such "
+                                               "as a door leaf drawn as a proxy, a slab that stands or walls that close round no IfcSpace. Each finding is a "
+                                               "suspicion with its reason, certainty and the class proposed; steps are the change_class steps that would make "
+                                               "the change. Nothing is changed. Look at each finding, and drop the ids that are right from the steps.",
+     "inputSchema": {"type": "object", "properties": {"session": _SESSION,
+                                                      "rules": {"type": ["array", "null"], "items": {"type": "string", "enum": list(core.SUSPECT_RULES)}, "description": "Optional: only these rules."},
+                                                      "limit": {"type": ["integer", "null"], "minimum": 0, "maximum": 1000, "description": "Optional: the most findings given (100); more counts the rest."}},
+                     "required": ["session"], "additionalProperties": False}},
     {"name": "close_model", "description": "Close a session; what was not saved is lost.",
      "inputSchema": {"type": "object", "properties": {"session": _SESSION}, "required": ["session"], "additionalProperties": False}},
 ]
@@ -178,6 +214,27 @@ class Server:
     def tool_model_facts(self, args):
         return core.facts(self.session(args)["model"])
 
+    def read(self, fn, args, *names):
+        """One of the core's reading functions with the arguments given; what it refuses is the caller's to mend."""
+        given = {k: args[k] for k in names if args.get(k) is not None}
+        try:
+            return fn(self.session(args)["model"], **given)
+        except core.ModelOpsError as exc:
+            raise ToolError(agent.error("model_error", str(exc)))
+
+    def tool_find_elements(self, args):
+        return self.read(core.find_elements, args, "ifc_class", "name", "storey", "type_name", "limit", "offset")
+
+    def tool_read_element(self, args):
+        return self.read(lambda model, id: core.read_element(model, id), args, "id")
+
+    def tool_list_rooms(self, args):
+        return self.read(core.list_rooms, args, "storey", "contents", "limit", "offset")
+
+    def tool_suspect_classes(self, args):
+        limit = args.get("limit")
+        return core.suspect_classes(self.session(args)["model"], limit=100 if limit is None else limit, rules=args.get("rules"))
+
     def tool_close_model(self, args):
         s = self.session(args)
         self.libraries(s, None)
@@ -228,6 +285,7 @@ class Server:
                           "capabilities": {"tools": {"listChanged": False}},
                           "serverInfo": {"name": "ifc-model-ops", "title": "ifc-model-ops", "version": core.__version__},
                           "instructions": "Build and change IFC models with the operations of the ifc-model-ops catalogue: open_model, "
+                                          "find_elements, read_element and list_rooms to read it, "
                                           "describe_operation for a step's schema, preview_changeset, apply_changeset, save_model. "
                                           + agent.ATTRIBUTION}
             elif method == "ping":

@@ -25,6 +25,7 @@ and writes it. The one file the module reads is the catalogue, and only when ``c
 - ``migrate_schema(model, schema)`` gives the model in a later schema and what did not follow, and ``set_header`` and ``header_facts``
   write and read the file's header (1.58.0).
 - ``volumes_along(model)`` finds the volumes a file states wrongly for what is swept along an alignment (1.99.0).
+- ``suspect_classes(model)`` lists what seems to have the wrong class, with why, how sure it is and the steps that would change it (1.142.0).
 - ``merge_models(base, others)`` makes one model of a model and its linked models (B-199): identity by GlobalId, the base's
   project, units and contexts kept. It is not an operation of the catalogue.
 
@@ -42,7 +43,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.141.0"
+__version__ = "1.143.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -54612,6 +54613,858 @@ def facts(model, digits=3):
             "georeferencing": georeferencing, **({"class_parents": dict(sorted(class_parents.items()))} if class_parents else {}), **_work_facts(model, num), **_analysis_facts(model),
             **({"documents": documents} if documents else {}), **({"profiles": profiles} if profiles else {}),
             **({"constituents": dict(sorted(constituents.items()))} if constituents else {}), **({"shape_aspects": {k: sorted(v) for k, v in sorted(aspects.items())}} if aspects else {}), **({"alignments": lines} if lines else {})}
+
+
+# ---- reading a model (1.143.0) ------------------------------------------------------------------------------------------------
+READ_MOST = 200  # the most elements or rooms one answer lists
+READ_REFS = 20  # the most elements named of one relationship, and of one class in a room
+READ_SETS = 40  # the most property sets, and the most values of one set, that read_element gives
+READ_TEXT = 300  # the longest text given whole
+
+
+def _read_text(v):
+    if isinstance(v, str) and len(v) > READ_TEXT:
+        return v[:READ_TEXT] + "…"
+    if isinstance(v, (list, tuple)):
+        return [_read_text(x) for x in v[:READ_SETS]]
+    if isinstance(v, dict):
+        return {k: _read_text(x) for k, x in list(v.items())[:READ_SETS]}
+    return v
+
+
+def _read_window(limit, offset, most=READ_MOST):
+    for name, v in (("limit", limit), ("offset", offset)):
+        if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+            raise ModelOpsError("%s must be a whole number, 0 or more" % name)
+    return min(limit, most), offset
+
+
+class _Reader:
+    """What a model's elements are related to, read once for one answer."""
+
+    def __init__(self, model):
+        self.m, self.whole, self.inside, self.type = model, {}, {}, {}
+        for r in model.by_type("IfcRelAggregates") + model.by_type("IfcRelNests"):
+            for x in r.RelatedObjects or ():
+                self.whole.setdefault(x.id(), r.RelatingObject)
+        for r in model.by_type("IfcRelContainedInSpatialStructure"):
+            for x in r.RelatedElements or ():
+                self.inside[x.id()] = r.RelatingStructure
+        for r in model.by_type("IfcRelDefinesByType"):
+            for x in r.RelatedObjects or ():
+                self.type[x.id()] = r.RelatingType
+        self.opening = {r.RelatedBuildingElement.id(): r.RelatingOpeningElement for r in model.by_type("IfcRelFillsElement") if r.RelatedBuildingElement is not None}
+        self.host = {r.RelatedOpeningElement.id(): r.RelatingBuildingElement for r in model.by_type("IfcRelVoidsElement") if r.RelatedOpeningElement is not None}
+
+    def up(self, e):
+        """What holds an element: its room or storey, its whole, its opening's or its host's."""
+        i = e.id()
+        return self.inside.get(i) or self.whole.get(i) or self.opening.get(i) or self.host.get(i)
+
+    def storey(self, e):
+        seen = set()
+        while e is not None and e.id() not in seen:
+            if e.is_a("IfcBuildingStorey"):
+                return e
+            seen.add(e.id())
+            e = self.up(e)
+        return None
+
+    def name(self, e):
+        """An instance in a few words, as every answer names one."""
+        return {"id": e.id(), "global_id": getattr(e, "GlobalId", None), "ifc_class": e.is_a(), "name": _read_text(_ifc_text(getattr(e, "Name", None)))}
+
+    def row(self, e):
+        s, t = self.storey(e), self.type.get(e.id())
+        return {**self.name(e), "predefined_type": _ifc_text(getattr(e, "PredefinedType", None)), "storey": _read_text(_ifc_text(s.Name)) if s is not None else None,
+                "type": _read_text(_ifc_text(t.Name)) if t is not None else None}
+
+    def many(self, found):
+        """Some elements of a relationship, the first of them by name, and how many they are."""
+        found = [e for e in found if e is not None]
+        return {"count": len(found), "elements": [self.name(e) for e in found[:READ_REFS]]} if found else None
+
+
+def _read_class(model, name):
+    """A class as the model's schema spells it."""
+    if not isinstance(name, str) or not re.fullmatch(r"(?i:ifc)[A-Za-z0-9]{1,80}", name.strip()):
+        raise ModelOpsError("ifc_class must be an IFC class, such as IfcWall")
+    schema = _ifc_schema(getattr(model, "schema_identifier", None) or model.schema)
+    try:
+        return schema.declaration_by_name(name.strip()).name()
+    except Exception:
+        raise ModelOpsError("%s is no class of %s" % (name.strip(), model.schema))
+
+
+def find_elements(model, ifc_class=None, name=None, storey=None, type_name=None, limit=50, offset=0):
+    """The elements of a model by class (and its subclasses; when None IfcElement without the openings, and IfcSpace, IfcTypeProduct or any other class with a
+    GlobalId when asked for), by a part of the name, by storey and by a part of the type's name, all that are given at once and with no
+    regard to capitals (1.143.0):
+
+        {"count" (found in all), "classes": {class: how many}, "elements": [{"id", "global_id", "ifc_class", "name", "predefined_type",
+         "storey", "type"}], "more" (after these)}
+
+    At most `limit` (200 at the most) from `offset`, in the file's order. The parts of a type, which stand nowhere, are left out."""
+    limit, offset = _read_window(limit, offset)
+    cls = _read_class(model, "IfcElement" if ifc_class is None else ifc_class)
+    try:
+        rows = model.by_type(cls)
+    except Exception:
+        rows = []
+    if any(not hasattr(e, "GlobalId") for e in rows[:1]):
+        raise ModelOpsError("%s has no GlobalId: ask for a class of IfcRoot, such as IfcWall, IfcSpace or IfcWallType" % cls)
+    r = _Reader(model)
+
+    def has(text, part):
+        return part.casefold() in (_ifc_text(text) or "").casefold()
+    if storey is not None and not any((_ifc_text(s.Name) or "").casefold() == storey.casefold() for s in model.by_type("IfcBuildingStorey")):
+        raise ModelOpsError("there is no storey named %s; the storeys are %s" % (_read_text(storey), ", ".join(_read_text(_ifc_text(s.Name) or "–") for s in model.by_type("IfcBuildingStorey")[:READ_REFS])))
+    found = []
+    for e in sorted(rows, key=lambda e: e.id()):
+        if ifc_class is None and e.is_a("IfcFeatureElementSubtraction"):
+            continue
+        if (name is not None and not has(getattr(e, "Name", None), name)) or _is_placeholder(e):
+            continue
+        t = r.type.get(e.id())
+        if type_name is not None and not (t is not None and has(t.Name, type_name)):
+            continue
+        if storey is not None:
+            s = r.storey(e)
+            if s is None or (_ifc_text(s.Name) or "").casefold() != storey.casefold():
+                continue
+        found.append(e)
+    classes = {}
+    for e in found:
+        classes[e.is_a()] = classes.get(e.is_a(), 0) + 1
+    return {"count": len(found), "classes": dict(sorted(classes.items(), key=lambda x: (-x[1], x[0]))), "elements": [r.row(e) for e in found[offset:offset + limit]],
+            "more": max(0, len(found) - offset - limit)}
+
+
+def read_element(model, ref):
+    """One element, type, room or other object with a GlobalId, by its STEP id or GlobalId (1.143.0): what `find_elements` says of it, and
+
+        "attributes" (those with a plain value, in the file's units), "properties" and "quantities" ({set: {name: value}} of its own, in metres as
+        `read_properties` gives them), "type_properties", "materials" (names), "classifications" ([{"system", "code", "name"}]) and
+        "relations", those it has of: "inside" and "part_of" (one element), and "parts", "contents", "openings", "fills", "filled_by", "voids",
+        "occurrences", "groups", "connected", "bounds" (the rooms it bounds) and "bounded_by" ({"count", "elements"}, at most 20 named)
+
+    Long texts and lists are cut, and at most 40 sets with 40 values each are given; "cut" says so."""
+    said = entity_attributes(model, ref)
+    e, r = model.by_id(said["id"]), _Reader(model)
+    if not e.is_a("IfcRoot") or e.is_a("IfcRelationship") or e.is_a("IfcPropertyDefinition"):
+        raise ModelOpsError("%s is no object of the model: give the id of an element, a type or a spatial element" % e.is_a())
+    import ifcopenshell.util.classification as uc
+    import ifcopenshell.util.element as ue
+    t = r.type.get(e.id())
+    whole = {"properties": read_properties(model, e), "quantities": read_properties(model, e, quantities=True), "type_properties": read_properties(model, t) if t is not None else {}}
+    out = r.row(e)
+    out["attributes"] = {a["name"]: _read_text(a["value"]) for a in said["attributes"] if isinstance(a["value"], (str, int, float)) and a["name"] not in ("GlobalId", "Name", "PredefinedType")}
+    out.update({k: _read_text(v) for k, v in whole.items()})
+    out["cut"] = any(len(sets) > READ_SETS or any(len(v) > READ_SETS for v in sets.values()) for sets in whole.values())
+    out["materials"] = list(dict.fromkeys(_read_text(_ifc_text(m.Name)) for m in ue.get_materials(e) if getattr(m, "Name", None)))[:READ_REFS]
+    out["classifications"] = []
+    for c in list(uc.get_references(e))[:READ_REFS]:
+        system = uc.get_classification(c)
+        out["classifications"].append({"system": _ifc_text(getattr(system, "Name", None)), "code": _ifc_text(getattr(c, "Identification", None) or getattr(c, "ItemReference", None)), "name": _read_text(_ifc_text(getattr(c, "Name", None)))})
+
+    def of(cls, one, other):
+        """What stands at the other end of the relationships of a class that name this object."""
+        found = []
+        for rel in model.get_inverse(e):
+            if rel.is_a(cls):
+                near = getattr(rel, one, None)
+                if e in near if isinstance(near, tuple) else near == e:
+                    far = getattr(rel, other, None)
+                    found += list(far) if isinstance(far, tuple) else [far]
+        return list({x.id(): x for x in found if x is not None}.values())
+    parent, inside = r.whole.get(e.id()), r.inside.get(e.id())
+    relations = {"inside": r.name(inside) if inside is not None else None, "part_of": r.name(parent) if parent is not None else None,
+                 "parts": r.many(of("IfcRelAggregates", "RelatingObject", "RelatedObjects") + of("IfcRelNests", "RelatingObject", "RelatedObjects")),
+                 "contents": r.many(of("IfcRelContainedInSpatialStructure", "RelatingStructure", "RelatedElements")),
+                 "openings": r.many(of("IfcRelVoidsElement", "RelatingBuildingElement", "RelatedOpeningElement")), "voids": r.many(of("IfcRelVoidsElement", "RelatedOpeningElement", "RelatingBuildingElement")),
+                 "fills": r.many(of("IfcRelFillsElement", "RelatedBuildingElement", "RelatingOpeningElement")), "filled_by": r.many(of("IfcRelFillsElement", "RelatingOpeningElement", "RelatedBuildingElement")),
+                 "occurrences": r.many(of("IfcRelDefinesByType", "RelatingType", "RelatedObjects")), "groups": r.many(of("IfcRelAssignsToGroup", "RelatedObjects", "RelatingGroup")),
+                 "connected": r.many(of("IfcRelConnectsElements", "RelatingElement", "RelatedElement") + of("IfcRelConnectsElements", "RelatedElement", "RelatingElement")),
+                 "bounds": r.many(of("IfcRelSpaceBoundary", "RelatedBuildingElement", "RelatingSpace")), "bounded_by": r.many(of("IfcRelSpaceBoundary", "RelatingSpace", "RelatedBuildingElement"))}
+    if t is not None:
+        relations["type"] = r.name(t)
+    out["relations"] = {k: v for k, v in relations.items() if v is not None}
+    return out
+
+
+def list_rooms(model, storey=None, contents=False, limit=50, offset=0):
+    """The rooms (IfcSpace) of a model, or of one storey (1.143.0): {"count", "rooms": [{"id", "global_id", "name", "long_name",
+    "storey", "predefined_type", "area" (m²: the quantity, else measured on the shape), "height" (m), "contents"}], "more"}, at most `limit`
+    (200) from `offset`, by storey and name. With `contents`, the shapes are read, and "contents" says what lies in each room, by class:
+    {class: {"count", "elements": [{"id", "global_id", "ifc_class", "name"}] (20 at the most)}}: what the file places in the room, and what else has the middle of its shape there. What bounds the
+    rooms (walls, slabs, roofs, doors, windows, columns, beams, coverings) is only among it when the file places it in the room. "unread" counts the shapes that could not be read."""
+    limit, offset = _read_window(limit, offset)
+    r = _Reader(model)
+    names = [_ifc_text(s.Name) or "" for s in model.by_type("IfcBuildingStorey")]
+    if storey is not None and storey.casefold() not in [n.casefold() for n in names]:
+        raise ModelOpsError("there is no storey named %s; the storeys are %s" % (_read_text(storey), ", ".join(_read_text(n or "–") for n in names[:READ_REFS])))
+    rooms = []
+    for e in model.by_type("IfcSpace"):
+        s = r.storey(e)
+        if storey is None or (s is not None and (_ifc_text(s.Name) or "").casefold() == storey.casefold()):
+            rooms.append((s, e))
+    order = {s.id(): (float(s.Elevation or 0), n) for n, s in enumerate(model.by_type("IfcBuildingStorey"))}
+    rooms.sort(key=lambda x: (order[x[0].id()] if x[0] is not None else (float("inf"), 0), _ifc_text(x[1].Name) or "", x[1].id()))
+    shown = rooms[offset:offset + limit]
+    placed = {}
+    for i, up in r.inside.items():
+        placed.setdefault(up.id(), []).append(model.by_id(i))
+    quantities = {e.id(): {k: v for q in read_properties(model, e, quantities=True).values() for k, v in q.items() if isinstance(v, (int, float))} for _, e in shown}
+
+    def quantity(e, *keys):
+        return next((quantities[e.id()][k] for k in keys if quantities[e.id()].get(k)), None)
+    measured = [e for _, e in shown if contents or quantity(e, "NetFloorArea", "GrossFloorArea") is None]
+    bodies, unread = _read_bodies(model, measured)
+    lying = {}
+    if contents and bodies:
+        bounding = ("IfcWall", "IfcSlab", "IfcRoof", "IfcDoor", "IfcWindow", "IfcColumn", "IfcBeam", "IfcCovering", "IfcCurtainWall", "IfcFeatureElement", "IfcFooting", "IfcPile", "IfcMember", "IfcPlate")
+        at = {i for ids in placed.values() for i in (x.id() for x in ids) if r.inside[i].is_a("IfcSpace")}
+        loose = [e for e in model.by_type("IfcElement") if e.id() not in at and e.id() not in r.whole and getattr(e, "Representation", None) is not None and not any(e.is_a(k) for k in bounding)]
+        import shapely
+        found, missed = _read_bodies(model, loose)
+        unread += missed
+        for b in found.values():
+            z = (b.lo + b.hi) / 2
+            for i, room in bodies.items():
+                if room.lo <= z <= room.hi and room.box[0] <= b.at[0] <= room.box[2] and room.box[1] <= b.at[1] <= room.box[3] and room.cut(min(max(z, room.lo + 0.05), room.hi - 0.05)).covers(shapely.Point(b.at)):
+                    lying.setdefault(i, []).append(b.e)
+                    break
+    out = []
+    for s, e in shown:
+        b = bodies.get(e.id())
+        area, height = quantity(e, "NetFloorArea", "GrossFloorArea"), quantity(e, "Height", "FinishCeilingHeight", "NetHeight", "GrossHeight")
+        if area is None and b is not None:
+            area = b.cut(b.lo + min(0.5, b.height / 2)).area
+        if height is None and b is not None:
+            height = b.height
+        row = {**r.name(e), "long_name": _read_text(_ifc_text(getattr(e, "LongName", None))), "predefined_type": _ifc_text(getattr(e, "PredefinedType", None) or getattr(e, "InteriorOrExteriorSpace", None)),
+               "storey": _read_text(_ifc_text(s.Name)) if s is not None else None, "area": round(area, 2) if area is not None else None, "height": round(height, 3) if height is not None else None}
+        if contents:
+            by = {}
+            for x in placed.get(e.id(), []) + lying.get(e.id(), []):
+                by.setdefault(x.is_a(), []).append(x)
+            row["contents"] = {k: r.many(by[k]) for k in sorted(by)}
+        out.append(row)
+    return {"count": len(rooms), "rooms": out, "more": max(0, len(rooms) - offset - limit), "unread": unread}
+
+
+def _read_bodies(model, elements):
+    """The bodies of some elements by id, and how many could not be read."""
+    import numpy as np
+    import ifcopenshell.geom
+    settings = ifcopenshell.geom.settings()
+    settings.set("use-world-coords", True)
+    out, unread = {}, 0
+    for e in elements:
+        if getattr(e, "Representation", None) is None:
+            continue
+        try:
+            held = ifcopenshell.geom.create_shape(settings, e)  # held while its geometry is read
+            v = np.array(held.geometry.verts, dtype=float).reshape(-1, 3)
+            f = np.array(held.geometry.faces, dtype=int).reshape(-1, 3)
+            if len(f):
+                out[e.id()] = _SuspectBody(e, v[f])
+        except Exception:
+            unread += 1
+    return out, unread
+
+
+# ---- classes that look wrong (1.142.0) ---------------------------------------------------------------------------------------
+SUSPECT_RULES = {
+    "fills_opening": "fills an opening and is neither a door nor a window",
+    "leaf_in_wall": "a leaf in a hole of a wall that is neither a door nor a window",
+    "door_or_window": "a door where a window sits, or a window where a door does",
+    "slab_stands": "a slab that stands",
+    "wall_lies": "a wall that lies",
+    "beam_or_column": "a beam that stands, or a column that lies",
+    "solid_room": "a body the size of a room between walls that is no space",
+    "room_missing": "a place the walls enclose without a space",
+    "space_misplaced": "a space over another space, or not between walls",
+    "name_says": "a name that says another class",
+}
+SUSPECT_MOST_IDS = 500  # the most elements of one change_class step (max_ids)
+# What the last word of a part of a name says a thing is, in Swedish, Danish, Norwegian, English and German: the class, the predefined type,
+# and the classes such a name is right on. A German word stands with its vowel written both ways, and with it lost as some exports do.
+_SUSPECT_WORDS = [
+    (r"(dörr|dörrar|dør|dører|dørr|port|tür|türen|tuer|tueren)$|^(door|doors|gate|tor)$", "IfcDoor", None, "IfcFurnishingElement"),
+    (r"(fönster|vindu|vinduer|vindue|fenster)$|^(window|windows)$", "IfcWindow", None, "IfcCurtainWall IfcPlate IfcFurnishingElement"),
+    (r"(räcke|räcken|ledstång|rekkverk|gelænder|håndløper|geländer|gelaender|handlauf)$|^(railing|railings|handrail|balustrade)$", "IfcRailing", None, "IfcMember"),
+    (r"(trappa|trappor|trapp|trappe|treppe|treppen)$|^(stair|stairs|staircase)$", "IfcStair", None, "IfcStairFlight IfcRailing IfcWall IfcSlab"),
+    (r"(undertak|innertak|himling)$|^(ceiling|ceilings)$", "IfcCovering", "CEILING", "IfcSlab IfcPlate IfcRoof"),
+    (r"(yttertak)$|^(tak|roof|roofs|dach)$|(sattel|flach|walm|pult)dach$", "IfcRoof", None, "IfcSlab IfcCovering IfcPlate"),
+    (r"(balk|balkar|bjelke|bjælke|balken|unterzug|träger|traeger)$|^(beam|beams|girder)$", "IfcBeam", None, "IfcMember IfcFooting"),
+    (r"(pelare|søyle|søjle|stütze|stuetze|stützen)$|^(column|columns)$", "IfcColumn", None, "IfcMember IfcPile"),
+    (r"(bjälklag|etasjeskiller|etagedæk|bodenplatte|geschossdecke)$|^(slab|slabs|decke)$", "IfcSlab", None, "IfcFooting IfcRoof IfcCovering IfcPlate"),
+    (r"(vägg|väggar|vegg|vegger|væg|vægge|wand|wände|waende)$|^(wall|walls)$", "IfcWall", None, "IfcCurtainWall IfcCovering IfcPlate IfcFooting IfcFurnishingElement"),
+    (r"(grundsula|fundament)$|^(footing|footings)$", "IfcFooting", None, "IfcSlab IfcPile IfcWall IfcBeam"),
+    (r"^(hiss|hissar|heis|elevator|elevators|aufzug)$", "IfcTransportElement", "ELEVATOR", "IfcDoor"),
+    (r"(garderobsskåp|soffa|fåtölj|schrank)$|^(stol|stolar|skrivbord|matbord|säng|chair|chairs|desk|desks|sofa|wardrobe|stuhl|tisch|bett)$", "IfcFurniture", None, "IfcSystemFurnitureElement"),
+    (r"(tvättställ|toalettstol|waschbecken|waschtisch)$|^(toilet|wc|washbasin|bathtub|badkar|badewanne|dusche)$", "IfcSanitaryTerminal", None, "IfcFurniture IfcWasteTerminal"),
+]
+_SUSPECT_ROOMS = re.compile(r"(rum|zimmer|raum|küche|kueche|flur|diele)$|^(kök|hall|rum|badrum|rom|kjøkken|stue|bad|room|bedroom|bathroom|kitchen|corridor|office|space)$")
+_SUSPECT_IGNORED = re.compile(r"^(mm|cm|st|typ|type|std|standard|left|right|vänster|höger|links|rechts)$")
+_SUSPECT_OUTSIDE = re.compile(r"balkong|balcon|balkon|altan|terrass|terrace|uteplats|loggia|veranda|patio|parkering|parking|(^|[^a-z])(gård|hof|garden|yard|deck|roof|tak|dach)([^a-z]|$)")
+# The classes whose name says something of the class: those a person draws by the building's shape.
+_SUSPECT_NAMED = ("IfcWall", "IfcSlab", "IfcBeam", "IfcColumn", "IfcMember", "IfcPlate", "IfcDoor", "IfcWindow", "IfcRailing", "IfcStair", "IfcStairFlight",
+                  "IfcRamp", "IfcRampFlight", "IfcRoof", "IfcCovering", "IfcFooting", "IfcPile", "IfcCurtainWall", "IfcFurnishingElement")
+_SUSPECT_LEAVES = ("IfcBuildingElementProxy", "IfcPlate", "IfcMember", "IfcSlab", "IfcCovering", "IfcWall", "IfcCurtainWall")
+_SUSPECT_SOLIDS = ("IfcBuildingElementProxy", "IfcSlab", "IfcCovering", "IfcWall", "IfcRoof", "IfcPlate", "IfcMember", "IfcColumn")
+# Those whose bodies are read; furniture and railings are judged by their names alone.
+_SUSPECT_DRAWN = tuple(x for x in _SUSPECT_NAMED if x not in ("IfcFurnishingElement", "IfcRailing")) + ("IfcBuildingElementProxy", "IfcSpace")
+
+
+class _SuspectBody:
+    """An element's body in metres in the world's axes: its triangles, the box that turns with it, and its sections."""
+
+    def __init__(self, e, tri):
+        import numpy as np
+        self.e, self.tri = e, tri
+        self.lo, self.hi = float(tri[:, :, 2].min()), float(tri[:, :, 2].max())
+        n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+        size = np.linalg.norm(n, axis=1)
+        keep = size > 1e-10
+        n, size, t = n[keep] / size[keep][:, None], size[keep], tri[keep]
+        self.area = float(size.sum() / 2) or 1e-9
+        flat = np.abs(n[:, 2])
+        self.steep = float(size[flat < 0.26].sum() / 2 / self.area)  # the share of the surface that is within 15° of upright
+        self.level = float(size[flat > 0.966].sum() / 2 / self.area)  # and within 15° of level
+        self.top = float((size * np.clip(n[:, 2], 0, None))[n[:, 2] > 0.7].sum() / 2)
+        # Its length runs with the widest upright faces: their direction, a quarter turn being the same.
+        side = flat < 0.26
+        self.angle = 0.0
+        if side.any():
+            a = np.degrees(np.arctan2(n[side, 1], n[side, 0])) % 90.0
+            bins = np.round(a).astype(int) % 90
+            best = int(np.bincount(bins, weights=size[side], minlength=90).argmax())
+            near = np.abs((a - best + 45) % 90 - 45) < 1.5
+            self.angle = math.radians(best + float((((a[near] - best + 45) % 90 - 45) * size[side][near]).sum() / size[side][near].sum()))
+        c, s = math.cos(self.angle), math.sin(self.angle)
+        xy = tri[:, :, :2].reshape(-1, 2)
+        u, v = xy[:, 0] * c + xy[:, 1] * s, -xy[:, 0] * s + xy[:, 1] * c
+        du, dv = float(u.max() - u.min()), float(v.max() - v.min())
+        mu, mv = (u.max() + u.min()) / 2, (v.max() + v.min()) / 2
+        self.at = (float(mu * c - mv * s), float(mu * s + mv * c))
+        self.length, self.thick = max(du, dv), min(du, dv)
+        self.along = (c, s) if du >= dv else (-s, c)
+        self.height = self.hi - self.lo
+        self.box = (float(xy[:, 0].min()), float(xy[:, 1].min()), float(xy[:, 0].max()), float(xy[:, 1].max()))
+        p = t - np.array([self.at[0], self.at[1], self.lo])
+        self.volume = abs(float(np.einsum("ij,ij->i", p[:, 0], np.cross(p[:, 1], p[:, 2])).sum() / 6))
+        self.cuts = {}
+
+    def cut(self, z):
+        """Its section at a height as a shapely area, with a hair's width round it so that what touches is one."""
+        import shapely
+        key = round(z, 2)
+        if key not in self.cuts:
+            self.cuts[key] = self._cut(z + 1.3e-4) if self.lo < z < self.hi else shapely.Polygon()
+        return self.cuts[key]
+
+    def _cut(self, z):
+        import numpy as np
+        import shapely
+        d = self.tri[:, :, 2] - z
+        t, d = self.tri[(d.min(axis=1) < 0) & (d.max(axis=1) > 0)], d[(d.min(axis=1) < 0) & (d.max(axis=1) > 0)]
+        if not len(t):
+            return shapely.Polygon()
+        ends = []
+        for i, j in ((0, 1), (1, 2), (2, 0)):
+            across = d[:, i] * d[:, j] < 0
+            with np.errstate(divide="ignore", invalid="ignore"):
+                f = np.where(across, d[:, i] / (d[:, i] - d[:, j]), 0.0)
+            ends.append(np.where(across[:, None], t[:, i, :2] + (t[:, j, :2] - t[:, i, :2]) * f[:, None], np.nan))
+        ends = np.stack(ends, axis=1)
+        order = np.argsort(np.isnan(ends[:, :, 0]), axis=1, kind="stable")[:, :2]
+        seg = np.take_along_axis(ends, order[:, :, None], axis=1)
+        seg = np.round(seg[~np.isnan(seg).any(axis=(1, 2))], 4)
+        seg = seg[(seg[:, 0] != seg[:, 1]).any(axis=1)]
+        if not len(seg):
+            return shapely.Polygon()
+        lines = shapely.unary_union(shapely.linestrings(seg))
+        rings = [g for g in shapely.polygonize([lines]).geoms]
+        # What lies inside: even and odd, so that a hollow stays one.
+        solid = [g for g in rings if self._inside(seg, g.representative_point())]
+        return shapely.unary_union([lines.buffer(0.01, cap_style="square")] + solid)
+
+    @staticmethod
+    def _inside(seg, p):
+        a, b = seg[:, 0], seg[:, 1]
+        over = (a[:, 1] > p.y) != (b[:, 1] > p.y)
+        a, b = a[over], b[over]
+        return bool(((b[:, 0] - a[:, 0]) * (p.y - a[:, 1]) / (b[:, 1] - a[:, 1]) + a[:, 0] > p.x).sum() % 2)
+
+
+class _Suspects:
+    """The rules of suspect_classes on one model."""
+
+    def __init__(self, model):
+        self.m, self.findings, self.untried, self.places = model, [], {}, []
+        self.whole, self.storey, self.fills, self.type, self.kin = {}, {}, {}, {}, {}
+        for r in model.by_type("IfcRelAggregates"):
+            for x in r.RelatedObjects or ():
+                self.whole[x.id()] = r.RelatingObject
+        for r in model.by_type("IfcRelContainedInSpatialStructure"):
+            for x in r.RelatedElements or ():
+                self.storey[x.id()] = r.RelatingStructure
+        for r in model.by_type("IfcRelFillsElement"):
+            if r.RelatedBuildingElement is not None and r.RelatingOpeningElement is not None:
+                self.fills[r.RelatedBuildingElement.id()] = r.RelatingOpeningElement
+        self.host = {r.RelatedOpeningElement.id(): r.RelatingBuildingElement for r in model.by_type("IfcRelVoidsElement") if r.RelatedOpeningElement is not None}
+        for r in model.by_type("IfcRelDefinesByType"):
+            for x in r.RelatedObjects or ():
+                self.type[x.id()] = r.RelatingType
+                self.kin.setdefault(r.RelatingType.id(), []).append(x.id())
+        self.bodies, self.unread = self._read()
+        self.of = {k: [b for b in self.bodies.values() if b.e.is_a(k)] for k in ("IfcWall", "IfcCurtainWall", "IfcDoor", "IfcWindow", "IfcColumn", "IfcSpace", "IfcRoof", "IfcSlab")}
+        self.spaces = [b for b in self.of["IfcSpace"] if not self._is_gross(b.e)]
+        parts = [b for b in self.bodies.values() if self._root(b.e) is not None and self._root(b.e).is_a() in ("IfcWall", "IfcWallStandardCase", "IfcWallElementedCase", "IfcCurtainWall")]
+        self.closing = {id(b): b for b in self.of["IfcWall"] + self.of["IfcCurtainWall"] + self.of["IfcDoor"] + self.of["IfcWindow"] + self.of["IfcColumn"] + self.of["IfcRoof"] + parts
+                        + [b for b in self.bodies.values() if b.e.id() in self.fills or b.e.is_a("IfcPlate")] + [b for b in self.of["IfcSlab"] if b.height > 1.0]}.values()
+        self.levels, self.shut = self._levels(), {}
+        self.floors = [b for b in self.bodies.values() if any(b.e.is_a(k) for k in ("IfcSlab", "IfcRoof", "IfcCovering", "IfcStair", "IfcStairFlight", "IfcRamp", "IfcRampFlight", "IfcFooting", "IfcPlate"))]
+        self.floors += [b for b in self.of["IfcWall"] if b.level > 0.6]
+
+    # -- the model
+    def _read(self):
+        """Every drawn element's body by its id, and the elements whose body could not be read."""
+        import numpy as np
+        import ifcopenshell.geom
+        settings = ifcopenshell.geom.settings()
+        settings.set("use-world-coords", True)
+        out, unread, seen = {}, [], set()
+        for k in _SUSPECT_DRAWN:
+            for e in self.m.by_type(k):
+                if e.id() in seen or not getattr(e, "Representation", None) or _is_placeholder(e):
+                    continue
+                seen.add(e.id())
+                try:
+                    held = ifcopenshell.geom.create_shape(settings, e)  # held while its geometry is read
+                    v = np.array(held.geometry.verts, dtype=float).reshape(-1, 3)
+                    f = np.array(held.geometry.faces, dtype=int).reshape(-1, 3)
+                    if len(f):
+                        out[e.id()] = _SuspectBody(e, v[f])
+                except Exception:
+                    unread.append(e)
+        for e in (x for k in ("IfcElement",) for x in self.m.by_type(k)):  # what fills an opening, of any class
+            if e.id() in self.fills and e.id() not in seen and getattr(e, "Representation", None):
+                try:
+                    held = ifcopenshell.geom.create_shape(settings, e)
+                    v, f = np.array(held.geometry.verts, dtype=float).reshape(-1, 3), np.array(held.geometry.faces, dtype=int).reshape(-1, 3)
+                    if len(f):
+                        out[e.id()] = _SuspectBody(e, v[f])
+                except Exception:
+                    unread.append(e)
+        return out, unread
+
+    def _root(self, e):
+        """The outermost element an element is a part of, or None."""
+        out, seen = None, set()
+        up = self.whole.get(e.id())
+        while up is not None and up.id() not in seen and up.is_a("IfcElement"):
+            seen.add(up.id())
+            out, up = up, self.whole.get(up.id())
+        return out
+
+    def _storey(self, e):
+        seen = set()
+        while e is not None and e.id() not in seen:
+            if e.is_a("IfcBuildingStorey"):
+                return e
+            seen.add(e.id())
+            e = self.storey.get(e.id()) or self.whole.get(e.id())
+        return None
+
+    def _is_gross(self, e):
+        """A space for a storey's whole area, which holds the others."""
+        return str(getattr(e, "PredefinedType", None) or "") in ("GFA", "BERTH") or "GROSS" in (_ifc_text(getattr(e, "Name", None)) or "").upper().split()
+
+    def _outside(self, e):
+        for a in ("PredefinedType", "InteriorOrExteriorSpace"):
+            if str(getattr(e, a, None) or "").startswith("EXTERNAL"):
+                return True
+        import ifcopenshell.util.element as ue
+        if ue.get_pset(e, "Pset_SpaceCommon", "IsExternal") is True:
+            return True
+        return bool(_SUSPECT_OUTSIDE.search(" ".join(_ifc_text(getattr(e, a, None)) or "" for a in ("Name", "LongName", "ObjectType")).lower()))
+
+    def _levels(self):
+        """The storeys' floors: [(height of the walls' feet, storey)], the middle of its walls' lowest points by their length."""
+        by = {}
+        for b in self.of["IfcWall"] + self.of["IfcCurtainWall"]:
+            s = self._storey(b.e)
+            if b.height > 1.5:
+                by.setdefault(s.id() if s is not None else 0, (s, []))[1].append((b.lo, b.length))
+        out = []
+        for s, feet in by.values():
+            feet.sort()
+            half, run = sum(l for _, l in feet) / 2, 0.0
+            for z, l in feet:
+                run += l
+                if run >= half:
+                    if not any(abs(z - x) < 0.3 for x, _ in out):
+                        out.append((z, s))
+                    break
+        return sorted(out, key=lambda x: x[0])
+
+    def closed(self, z):
+        """What stands at a height and closes: walls, doors, windows, columns and roofs, as one shapely area."""
+        import shapely
+        key = round(z, 1)
+        if key not in self.shut:
+            self.shut[key] = shapely.unary_union([b.cut(z).buffer(0.04, join_style="mitre") for b in self.closing if b.lo < z < b.hi])
+        return self.shut[key]
+
+    def under(self, x, y, z, reach=None):
+        """The highest floor at a point at most a hand over z, or None."""
+        return max((h for h in self._heights(x, y) if h <= z + 0.1 and (reach is None or h >= z - reach)), default=None)
+
+    def over(self, x, y, z):
+        return any(h > z for h in self._heights(x, y))
+
+    def _heights(self, x, y):
+        import numpy as np
+        out = []
+        for b in self.floors:
+            if not (b.box[0] <= x <= b.box[2] and b.box[1] <= y <= b.box[3]):
+                continue
+            a, d1, d2 = b.tri[:, 0], b.tri[:, 1] - b.tri[:, 0], b.tri[:, 2] - b.tri[:, 0]
+            det = d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]
+            ok = np.abs(det) > 1e-9
+            if not ok.any():
+                continue
+            a, d1, d2, det = a[ok], d1[ok], d2[ok], det[ok]
+            px, py = x - a[:, 0], y - a[:, 1]
+            u, v = (px * d2[:, 1] - py * d2[:, 0]) / det, (d1[:, 0] * py - d1[:, 1] * px) / det
+            hit = (u >= -1e-6) & (v >= -1e-6) & (u + v <= 1 + 1e-6)
+            out += (a[hit, 2] + u[hit] * d1[hit, 2] + v[hit] * d2[hit, 2]).tolist()
+        return out
+
+    def sill(self, b, host=None):
+        """How high a body's lowest point stands over the floor beside it."""
+        n = (-b.along[1], b.along[0])
+        found = [self.under(b.at[0] + s * n[0] * (b.thick / 2 + 0.4), b.at[1] + s * n[1] * (b.thick / 2 + 0.4), b.lo) for s in (1, -1)]
+        feet = [z for z in found if z is not None]
+        if not feet:
+            feet = [z for z in [host.lo if host is not None else None] + [z for z, _ in self.levels] if z is not None and z <= b.lo + 0.1]
+        return b.lo - max(feet) if feet else None
+
+    # -- the findings
+    def say(self, rule, e, reason, certainty, to=None, predefined=None, **more):
+        s = self._storey(e) if e is not None else more.pop("storey", None)
+        self.findings.append({"rule": rule, "id": e.id() if e is not None else None, "global_id": getattr(e, "GlobalId", None) if e is not None else None,
+                              "ifc_class": e.is_a() if e is not None else None, "name": _ifc_text(getattr(e, "Name", None)) if e is not None else None,
+                              "storey": _ifc_text(s.Name) if s is not None else None, "reason": reason, "certainty": certainty, "proposed_class": to,
+                              "proposed_predefined_type": predefined, **{k: (round(v, 2) if isinstance(v, float) else v) for k, v in more.items()}})
+
+    def run(self):
+        for rule in (self.fills_opening, self.leaf_in_wall, self.door_or_window, self.shapes, self.solid_room, self.rooms, self.name_says):
+            rule()
+        order = list(SUSPECT_RULES)
+        self.findings.sort(key=lambda f: order.index(f["rule"]))
+        return self.findings
+
+    def _opening_class(self, b, host=None):
+        sill = self.sill(b, host)
+        to = "IfcDoor" if (sill is None or sill < 0.06) and b.height >= 1.7 else "IfcWindow"  # a sill, however low, is a window's
+        sure = b.height < 1.7 or (sill is not None and sill < 0.06 and b.height <= 2.6 and b.length <= 1.3)
+        return to, sill, sure
+
+    def fills_opening(self):
+        for i, opening in self.fills.items():
+            e = self.m.by_id(i)
+            if e.is_a("IfcDoor") or e.is_a("IfcWindow") or e.is_a("IfcDistributionElement") or e.is_a("IfcCurtainWall"):
+                continue
+            host, b = self.host.get(opening.id()), self.bodies.get(i)
+            if host is None or not host.is_a("IfcWall") or b is None or min(b.length, b.height) < 0.3:
+                continue
+            to, sill, sure = self._opening_class(b, self.bodies.get(host.id()))
+            self.say("fills_opening", e, "fills an opening in a wall", "high" if sure else "likely", to, width=b.length, height=b.height, sill=sill)
+
+    def leaf_in_wall(self):
+        for b in self.bodies.values():
+            e = b.e
+            if e.id() in self.fills or self._root(e) is not None or not any(e.is_a(k) for k in _SUSPECT_LEAVES):
+                continue
+            if not (0.4 <= b.length <= 3.0 and 0.4 <= b.height <= 3.0 and b.thick <= min(0.7, 0.6 * b.length) and b.steep > 0.5):
+                continue
+            z = (b.lo + b.hi) / 2
+            for w in self.of["IfcWall"]:
+                if w is b or b.thick > w.thick + 0.25 or not (w.lo - 0.05 <= b.lo and b.hi < w.hi - 0.02 and w.length > b.length + 0.1) or abs(w.along[0] * b.along[1] - w.along[1] * b.along[0]) > 0.17:
+                    continue
+                if not (w.box[0] <= b.at[0] <= w.box[2] or w.box[2] - w.box[0] < 1) or not (w.box[1] - 1 <= b.at[1] <= w.box[3] + 1 and w.box[0] - 1 <= b.at[0] <= w.box[2] + 1):
+                    continue
+                import shapely
+                cut, p = w.cut(z), shapely.Point(b.at)
+                if cut.is_empty or cut.covers(p) or not cut.convex_hull.buffer(0.02).covers(p):
+                    continue
+                ends = [shapely.Point(b.at[0] + s * b.along[0] * b.length / 2, b.at[1] + s * b.along[1] * b.length / 2) for s in (1, -1)]
+                if any(cut.distance(q) > max(0.25, w.thick / 2) for q in ends):
+                    continue
+                to, sill, _ = self._opening_class(b, w)
+                self.say("leaf_in_wall", e, "stands in a hole of a wall", "likely", to, width=b.length, height=b.height, sill=sill, others=[w.e.id()])
+                break
+
+    def door_or_window(self):
+        import shapely
+        for b in self.of["IfcDoor"]:
+            if str(getattr(b.e, "PredefinedType", None) or "") in ("TRAPDOOR", "GATE") or b.steep < 0.5:
+                continue
+            opening = self.fills.get(b.e.id())
+            host = self.bodies.get(self.host[opening.id()].id()) if opening is not None and opening.id() in self.host else None
+            sill = self.sill(b, host)
+            if host is not None and sill is not None and min(sill, b.lo - host.lo) > 0.5 and b.height < 1.7:
+                self.say("door_or_window", b.e, "a door that sits high in the wall and is low", "likely", "IfcWindow", height=b.height, sill=sill)
+        for b in self.of["IfcWindow"]:
+            if not (0.6 <= b.length <= 1.3 and 1.9 <= b.height <= 2.5) or b.steep < 0.5:
+                continue
+            sill = self.sill(b)
+            if sill is None or sill > 0.1:
+                continue
+            n, z, sides = (-b.along[1], b.along[0]), b.lo + 1.0, []
+            for s in (1, -1):
+                p = shapely.Point(b.at[0] + s * n[0] * (b.thick / 2 + 0.4), b.at[1] + s * n[1] * (b.thick / 2 + 0.4))
+                sides.append(next((r for r in self.spaces if r.lo < z < r.hi and r.cut(z).covers(p) and not self._outside(r.e)), None))
+            if sides[0] is not None and sides[1] is not None and sides[0] is not sides[1]:
+                self.say("door_or_window", b.e, "a window from the floor between two rooms, as large as a door", "uncertain", "IfcDoor", width=b.length, height=b.height, others=[r.e.id() for r in sides])
+
+    def shapes(self):
+        for b in self.bodies.values():
+            e = b.e
+            if self._root(e) is not None or e.id() in self.fills:
+                continue
+            if e.is_a("IfcSlab"):
+                if b.steep >= 0.7 and b.height >= 1.2 and b.height >= 3 * b.thick and b.thick <= 0.8:
+                    self.say("slab_stands", e, "stands upright and is thin", "high" if b.length >= 1 else "likely", "IfcWall", height=b.height, thickness=b.thick)
+            elif e.is_a("IfcWall"):
+                if b.level >= 0.6 and b.height <= 0.8 and b.thick >= 1.0 and b.thick >= 3 * b.height and b.top >= 0.6 * b.length * b.thick:
+                    self.say("wall_lies", e, "lies flat", "high", "IfcSlab", height=b.height, width=b.thick, length=b.length)
+            elif e.is_a("IfcBeam"):
+                if b.height >= 1.5 and b.height >= 3 * b.length:
+                    self.say("beam_or_column", e, "stands upright", "high", "IfcColumn", height=b.height)
+            elif e.is_a("IfcColumn"):
+                if b.length >= 1.5 and b.length >= 3 * b.height:
+                    self.say("beam_or_column", e, "lies level", "high", "IfcBeam", length=b.length)
+
+    def _bounded(self, area, z, also=None):
+        """The shares of an area's edge that have something closing within reach, and something closing or another area."""
+        edge, near = area.boundary, self.closed(z).buffer(0.6)
+        alone = edge.intersection(near).length / (edge.length or 1.0)
+        return alone, alone if also is None else edge.intersection(near.union(also.buffer(0.3))).length / (edge.length or 1.0)
+
+    def solid_room(self):
+        for b in self.bodies.values():
+            e = b.e
+            if self._root(e) is not None or e.id() in self.fills or not any(e.is_a(k) for k in _SUSPECT_SOLIDS):
+                continue
+            if not (1.9 <= b.height <= 8 and b.thick >= 1.0 and b.volume >= 0.7 * b.length * b.thick * b.height):
+                continue
+            z = b.lo + min(1.0, b.height / 2)
+            import shapely
+            others = [x.cut(z) for x in self.closing if x is not b and x.lo < z < x.hi]
+            near = shapely.unary_union([o.buffer(0.6) for o in others if not o.is_empty])
+            edge = b.cut(z).boundary
+            share = edge.intersection(near).length / (edge.length or 1.0)
+            words = [w for w in self._said(e) if _SUSPECT_ROOMS.search(w)]
+            if share >= 0.6 or words:
+                self.say("solid_room", e, "a solid body the size of a room between walls" if share >= 0.6 else "a solid body the size of a room with a room's name", "high" if share >= 0.6 and words else "likely", None,
+                         area=b.length * b.thick, height=b.height)
+
+    def rooms(self):
+        import shapely
+        if not self.levels:
+            self.untried["room_missing"] = self.untried["space_misplaced"] = "no walls"
+            return
+        inner = [b for b in self.spaces if not self._outside(b.e)]
+        for z0, storey in self.levels:
+            z = z0 + 1.0
+            here = [(ring, taken) + self._left(ring, taken, z) for ring, taken in self._shut_in(z)]
+            # An architect's file may leave the floors to the structural one: then a place without a floor says nothing of itself.
+            floors = [self._floored(q, z0) for _, _, _, places in here for q in places] + [self._floored(b.cut(z), z0) for b in inner if b.lo < z < b.hi and b.cut(z).area >= 1]
+            bare = len(floors) >= 5 and sum(floors) < 0.1 * len(floors)
+            for ring, taken, room, places in here:
+                parted = room.intersection(taken).area > 0.5  # a part of an open room: its walls do not say how far it goes
+                for place in places:
+                    spots = self._spots(place)
+                    roofed = sum(self.over(x, y, z + 0.8) for x, y in spots) / len(spots)
+                    if roofed < 0.5 or not (bare or self._floored(place, z0)):  # a courtyard, a shaft, a stair's void: no floor or no roof of its own
+                        continue
+                    p = place.representative_point()
+                    edge = self._edge(p, z0 + 0.3) if parted else None
+                    if edge or not parted:
+                        self.places.append((storey, (p.x, p.y, z0), edge))
+                    near = [b.e.id() for b in self.closing if b.lo < z < b.hi and b.e.is_a("IfcWall") and b.cut(z).distance(place) < 0.15]
+                    self.say("room_missing", None, "walls close round a floor and no space lies there", "likely" if inner and not bare else "uncertain", None, storey=storey, area=place.area, at=[round(p.x, 3), round(p.y, 3), round(z0, 3)], others=near[:20])
+        for n, b in enumerate(inner):
+            z = b.lo + min(1.0, b.height / 2)
+            for o in inner[n + 1:]:
+                lo, hi = max(b.lo, o.lo), min(b.hi, o.hi)
+                if hi - lo < 0.3 or b.box[0] > o.box[2] or o.box[0] > b.box[2] or b.box[1] > o.box[3] or o.box[1] > b.box[3] or self._kin(b.e, o.e):
+                    continue
+                m = (lo + hi) / 2
+                shared = b.cut(m).intersection(o.cut(m)).buffer(-0.05).area
+                if shared >= 0.3 and shared >= 0.05 * min(b.cut(m).area, o.cut(m).area):
+                    self.say("space_misplaced", b.e, "lies over another space", "high", None, area=shared, others=[o.e.id()])
+            if b.height < 0.3 or self.closed(z).is_empty:
+                continue
+            cut = b.cut(z)
+            if cut.is_empty:
+                continue
+            others = shapely.unary_union([o.cut(z) for o in self.spaces if o is not b and o.lo < z < o.hi and o.box[0] < b.box[2] + 1 and b.box[0] < o.box[2] + 1 and o.box[1] < b.box[3] + 1 and b.box[1] < o.box[3] + 1])
+            walls, share = self._bounded(cut, z, others)
+            if walls < 0.1 or share < 0.5:  # a part of an open plan has other spaces round it and a wall somewhere
+                self.say("space_misplaced", b.e, "has no walls round it", "likely" if share < 0.25 or not walls else "uncertain", None, share=walls)
+
+    def _floored(self, place, z0):
+        spots = self._spots(place)
+        return sum(self.under(x, y, z0 + 0.5, 1.2) is not None for x, y in spots) / len(spots) >= 0.5
+
+    def _shut_in(self, z):
+        """What the walls close round at a height, each with the spaces there."""
+        import shapely
+        shut = self.closed(z)
+        taken = shapely.unary_union([b.cut(z).buffer(0.02) for b in self.of["IfcSpace"] if b.lo < z < b.hi and not self._is_gross(b.e)])
+        return [(shapely.Polygon(ring), taken) for part in getattr(shut, "geoms", [shut]) for ring in getattr(part, "interiors", ())]
+
+    def _left(self, ring, taken, z):
+        """The room in a ring without what closes it, and the places in it with neither a space nor a body, a square metre or more and a door wide."""
+        import shapely
+        room = ring.difference(self.closed(z))
+        solid = [b.cut(z) for b in self.bodies.values() if b.lo < z < b.hi and not b.e.is_a("IfcSpace") and b.box[0] < ring.bounds[2] and ring.bounds[0] < b.box[2] and b.box[1] < ring.bounds[3] and ring.bounds[1] < b.box[3]]
+        left = room.difference(taken).difference(shapely.unary_union(solid)).buffer(-0.35, join_style="mitre").buffer(0.35, join_style="mitre")
+        return room, [p for p in getattr(left, "geoms", [left]) if p.area >= 1.0]
+
+    def _edge(self, point, z):
+        """The corners of the place without a space round a point, under the windows' sills; None when it is not to be read there."""
+        for ring, taken in self._shut_in(z):
+            if ring.covers(point):
+                for place in self._left(ring, taken, z)[1]:
+                    if place.covers(point):
+                        return list(place.simplify(0.02).exterior.coords)[:-1]
+        return None
+
+    def _kin(self, a, b):
+        for x, y in ((a, b), (b, a)):
+            up, seen = self.whole.get(x.id()), set()
+            while up is not None and up.id() not in seen:
+                if up.id() == y.id():
+                    return True
+                seen.add(up.id())
+                up = self.whole.get(up.id())
+        return False
+
+    @staticmethod
+    def _spots(area):
+        """Nine points spread in an area."""
+        import shapely
+        x0, y0, x1, y1 = area.bounds
+        out = [(x0 + (x1 - x0) * i / 6, y0 + (y1 - y0) * j / 6) for i in (1, 3, 5) for j in (1, 3, 5)]
+        out = [p for p in out if area.covers(shapely.Point(p))]
+        p = area.representative_point()
+        return out + [(p.x, p.y)]
+
+    def _said(self, e):
+        """The last words of the parts of an element's names: its own, its ObjectType and its type's."""
+        t = self.type.get(e.id())
+        out = []
+        for text in (getattr(e, "Name", None), getattr(e, "ObjectType", None), getattr(t, "Name", None) if t is not None else None):
+            for part in re.split(r"[:_,;()/\[\]–|]| - ", (_ifc_text(text) or "").lower()):
+                words = [w for w in re.split(r"[^a-zåäöæøéðüß]+", part) if len(w) > 1 and not _SUSPECT_IGNORED.match(w)]
+                if words:
+                    out.append(words[-1])
+        return out
+
+    def name_says(self):
+        old = str(self.m.schema).upper().startswith("IFC2X")
+        done = set()
+        for k in _SUSPECT_NAMED:
+            for e in self.m.by_type(k):
+                if e.id() in done or _is_placeholder(e):
+                    continue
+                done.add(e.id())
+                hits = {(to, pre): fine for w in self._said(e) for pat, to, pre, fine in _SUSPECT_WORDS if re.search(pat, w)}
+                if len(hits) != 1:
+                    continue
+                (to, pre), fine = next(iter(hits.items()))
+                if any(e.is_a(x) for x in [to] + fine.split()) or (to == "IfcFurniture" and e.is_a("IfcFurnishingElement")):
+                    continue
+                root = self._root(e)
+                if root is not None and (root.is_a(to) or any(root.is_a(x) for x in fine.split())):
+                    continue
+                if old:
+                    to = {"IfcFurniture": "IfcFurnishingElement", "IfcSanitaryTerminal": "IfcFlowTerminal"}.get(to, to)
+                self.say("name_says", e, "the name says another class", "likely", to, pre)
+
+    def steps(self):
+        """The change_class steps that would give the elements the classes proposed, each one to take or leave by itself: one for the elements
+        of a type, and one for those without a type that a rule gives one class; an element once, by the rule that comes first. A type whose
+        every element is named follows them, and one that others keep is left to them (detach)."""
+        to, rule = {}, {}
+        for f in self.findings:
+            if f["proposed_class"] and f["id"] not in to:
+                to[f["id"]], rule[f["id"]] = (f["proposed_class"], f["proposed_predefined_type"]), f["rule"]
+        groups = {}
+        for i, what in to.items():
+            t = self.type.get(i)
+            groups.setdefault((what, rule[i] if t is None else None, None if t is None else t.id()), []).append(i)
+        out = []
+        for ((cls, pre), _, kind), ids in groups.items():
+            whole = kind is None or len(ids) == len(self.kin[kind])
+            for n in range(0, len(ids), SUSPECT_MOST_IDS):
+                step = {"tool": "change_class", "ids": ids[n:n + SUSPECT_MOST_IDS], "ifc_class": cls, "predefined_type": pre, "object_type": None}
+                if not whole or (kind is not None and len(ids) > SUSPECT_MOST_IDS):
+                    step["detach"] = True
+                out.append(step)
+        return out
+
+    def room_steps(self):
+        """The create_spaces steps that would make a space of each place found without one, one for each storey."""
+        import ifcopenshell.util.unit
+        scale = float(ifcopenshell.util.unit.calculate_unit_scale(self.m) or 1.0)
+        out = []
+        for s in self.m.by_type("IfcBuildingStorey"):
+            places = [(at, edge) for r, at, edge in self.places if r is not None and r.id() == s.id()][:200]
+            if not places or not s.Name:
+                continue
+            x, y, _, o = _cs_placement(s.ObjectPlacement) if s.ObjectPlacement is not None else _cs_axes(None)
+
+            def plane(p):
+                d = [v - w * scale for v, w in zip(p, o)]
+                return [round(sum(a * b for a, b in zip(d, axis)), 3) for axis in (x, y)]
+            out.append({"tool": "create_spaces", "storey": _ifc_text(s.Name), "height": None, "default_name": None,
+                        "rooms": [{"at": plane(at) if edge is None else None, "index": None, "name": "Room %d" % (n + 1), "long_name": None,
+                                   **({} if edge is None else {"outline": [plane(p + (at[2],)) for p in edge]})} for n, (at, edge) in enumerate(places)]})
+        return out
+
+
+def suspect_classes(model, limit=200, rules=None):
+    """The elements and places of a model whose IFC class looks wrong, from their shape, place, relationships and names (1.142.0). It
+    changes nothing and judges nothing: each finding is a suspicion for a person, or an agent, to look at.
+
+        {"schema", "rules": {rule: {"title", "count", "tried" (true, or why not)}}, "findings": [{"rule", "id" and "global_id" (null for a place), "ifc_class",
+         "name", "storey", "reason", "certainty" (high, likely or uncertain), "proposed_class" (null when no class is to be changed),
+         "proposed_predefined_type", and what was measured, in metres: "width", "height", "thickness", "length", "sill", "area" (m²),
+         "share", "at" ([x, y, z] in the world's axes), "others" (the STEP ids it was seen against)}], "more" (findings past limit),
+         "steps" (change_class for the classes proposed, each to take or leave), "room_steps" (create_spaces for the places without a space), "bodies" (read), "unread" (GlobalIds of elements whose body could not be read)}
+
+    `rules` (of SUSPECT_RULES) limits the rules. The parts of a type and of a whole are not judged by their shape, nor a sloping
+    slab, a low plinth, a shaft without a floor, a courtyard or a space that is outside."""
+    wrong = [r for r in rules or () if r not in SUSPECT_RULES]
+    if wrong:
+        raise ModelOpsError("%s is no rule: use %s" % (wrong[0], ", ".join(SUSPECT_RULES)))
+    s = _Suspects(model)
+    s.run()
+    if rules:
+        s.findings = [f for f in s.findings if f["rule"] in rules]
+    count = {r: sum(f["rule"] == r for f in s.findings) for r in SUSPECT_RULES}
+    return {"schema": model.schema, "rules": {r: {"title": text, "count": count[r], "tried": s.untried.get(r, True)} for r, text in SUSPECT_RULES.items() if not rules or r in rules},
+            "findings": s.findings[:limit], "more": max(0, len(s.findings) - limit), "steps": s.steps(),
+            "room_steps": s.room_steps() if not rules or "room_missing" in rules else [], "bodies": len(s.bodies),
+            "unread": [getattr(e, "GlobalId", None) for e in s.unread]}
 
 
 def catalogue():
