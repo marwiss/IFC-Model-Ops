@@ -263,7 +263,7 @@ commit what changed.
 
 ## Who uses it
 
-- [Dataspatium](https://github.com/marwiss/Dataspatium), an app in the browser, runs a copy of the core in Pyodide: its buttons,
+- [Dataspatium](https://github.com/marwiss/Dataspatium), an app in the browser (try it at [client.opencdeserver.org](https://client.opencdeserver.org)), runs a copy of the core in Pyodide: its buttons,
   drawing tools and AI assistant all make steps of the catalogue.
 - [Dataregium](https://github.com/marwiss/Dataregium), an OpenCDE server, installs this package and applies the same steps on the
   server.
