@@ -199,8 +199,8 @@ up to 1.137.0 are in [that version's README](https://github.com/marwiss/ifc-mode
 
 ## Contributing
 
-Found a fault? Open an [issue](https://github.com/marwiss/ifc-model-ops/issues) with the version, the steps and the model in a ZIP
-file. Issues written by AI are welcome when they say so.
+Faults, suggestions, wishes and IFC files are welcome in [the form](https://github.com/marwiss/ifc-model-ops/issues/new/choose), also when
+written by AI; pull requests are not accepted.
 
 The repository holds the core (`ifc_model_ops.py`), the catalogue (`model-ops.json`), the command line, the MCP server, `tests/`,
 `tools/` and `conformance/`. The catalogue only grows: operations and fields are added, never changed or removed. Run the checks from the
