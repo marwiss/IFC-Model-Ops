@@ -54649,6 +54649,7 @@ class _StepRows:
         rows = self.rows_of(np.array([i for i, _c, _g in rooted], np.int64))
         self.kind[rows[rows >= 0]] = np.array([kinds[c] for _i, c, _g in rooted], np.uint8)[rows >= 0]
         self.of = {r: g for r, (_i, _c, g) in zip(rows.tolist(), rooted) if r >= 0}
+        self.projects = {r for r, (_i, c, _g) in zip(rows.tolist(), rooted) if r >= 0 and c == b"IFCPROJECT"}
         self.guid = {g: r for r, g in self.of.items()}
         if len(self.guid) != len(self.of) or None in self.guid or b"\\" in b"".join(self.guid):
             self.odd = "guid"  # no GlobalId, or one that two have
@@ -55006,6 +55007,67 @@ def _version_text(value):
     return value if isinstance(value, str) else None
 
 
+def _version_unit(model):
+    """How many metres the file's unit of length is (1.133.0), None when that cannot be read."""
+    import ifcopenshell.util.unit as uu
+    try:
+        return float(uu.calculate_unit_scale(model)) or None
+    except Exception:
+        return None
+
+
+def _version_host(e):
+    """The GlobalId of the element whose opening this is or fills (1.133.0), such as a door's wall; None for one that stands in none."""
+    try:
+        opening = next((r.RelatingOpeningElement for r in getattr(e, "FillsVoids", None) or ()), e)
+        host = next((r.RelatingBuildingElement for r in getattr(opening, "VoidsElements", None) or ()), None)
+        return None if host is None else _version_guid(host)
+    except Exception:
+        return None
+
+
+def _version_moved(old, new, units):
+    """How a part went from one placement to another (1.133.0): {vector, distance} in metres in the project's coordinates and turned, the angle in degrees;
+    None when it stands as it did, also in a file of another unit, or when a placement or a unit cannot be read."""
+    if old is None or new is None or None in units or any(c is None for m in (old, new) for row in m for c in row):
+        return None
+    vector = [round(new[k][3] * units[1] - old[k][3] * units[0], 6) + 0.0 for k in range(3)]
+    turn = [[sum(new[i][k] * old[j][k] for k in range(3)) for j in range(3)] for i in range(3)]
+    sin = math.hypot(turn[2][1] - turn[1][2], turn[0][2] - turn[2][0], turn[1][0] - turn[0][1])
+    turned = round(math.degrees(math.atan2(sin, turn[0][0] + turn[1][1] + turn[2][2] - 1.0)), 4) + 0.0
+    distance = round(math.hypot(*vector), 6)
+    # The placements are read to six decimals of the file's unit, so what is less is the rounding's.
+    return {"vector": vector, "distance": distance, "turned": turned} if distance > 2e-6 * max(1.0, *units) or turned > 0.001 else None
+
+
+def _version_replaced(removed, added, units):
+    """[{old, new}], the GlobalIds of the parts of a that b has under another GlobalId (1.133.0): of the same class, in the same place and with the
+    same shape. Where several stand so, their Tag says which is which, and those it does not tell apart are left out."""
+    def groups(some, unit):
+        out = {}
+        for who, paths in some:
+            place, shape = paths.get("ObjectPlacement"), paths.get("Representation")
+            if place is None or shape is None or unit is None or any(c is None for row in place for c in row):
+                continue
+            key = (who["type"], shape, tuple(round(c * (unit if k == 3 else 1.0), 4) + 0.0 for row in place[:3] for k, c in enumerate(row)))
+            out.setdefault(key, []).append((who["guid"], paths.get("Tag")))
+        return out
+    found, theirs = [], groups(added, units[1])
+    for key, mine in groups(removed, units[0]).items():
+        other = theirs.get(key)
+        if not other:
+            continue
+        if len(mine) > 1 or len(other) > 1:
+            tags = [[t for _g, t in some] for some in (mine, other)]
+            for tag in [t for t in tags[0] if t and tags[0].count(t) == 1 and tags[1].count(t) == 1]:
+                one, two = (next(x for x in some if x[1] == tag) for some in (mine, other))
+                found.append((one[0], two[0]))
+                mine, other = [x for x in mine if x != one], [x for x in other if x != two]
+        if len(mine) == 1 and len(other) == 1:
+            found.append((mine[0][0], other[0][0]))
+    return [{"old": a, "new": b} for a, b in sorted(found)]
+
+
 def _version_object(model, guid):
     """The object with a GlobalId, also one that IfcOpenShell does not look up since it is no true GlobalId."""
     try:
@@ -55084,26 +55146,38 @@ def _version_steps(before, after, ids, entries):
     return by_guid, answer
 
 
-def _version_answer(before, after, steps, guids, entries, part=False):
+def _version_answer(before, after, steps, guids, entries, units, part=False):
     """What compare_versions says of two models, or of their parts: `steps` the STEP ids added, removed and changed, None for a comparison
-    by GlobalId alone, and `guids` (the elements of a, of b, those to compare)."""
+    by GlobalId alone, `guids` (the elements of a, of b, those to compare) and `units` the metres of each one's unit of length."""
     old, new, both = guids
     given, loose = _version_steps(before, after, steps, entries) if steps is not None else ({}, {"unplaced": [], "shared": []})
-    who = lambda model, some: [_version_described(_version_object(model, g), part)[0] for g in sorted(some)]  # noqa: E731
+    def who(model, some):
+        out = []
+        for e in (_version_object(model, g) for g in sorted(some)):
+            one, paths = _version_described(e, part)
+            host = _version_host(e)
+            out.append((one if host is None else {**one, "host": host}, paths))
+        return out
     added, removed, changed = who(after, new), who(before, old), []
+    replaced = _version_replaced(removed, added, units)
+    added, removed = ([one for one, _paths in some] for some in (added, removed))
     for g in sorted(both):
         x, y = _version_object(before, g), _version_object(after, g)
+        host = _version_host(y)
+        host = {} if host is None else {"host": host}
         if x.is_a() != y.is_a():
-            changed.append({**_version_described(y, part)[0], "attributes": [{"path": "type", "old": x.is_a(), "new": y.is_a()}]})
+            changed.append({**_version_described(y, part)[0], **host, "attributes": [{"path": "type", "old": x.is_a(), "new": y.is_a()}]})
             continue
         (_, left), (what, right) = _version_described(x, part), _version_described(y, part)
         differs = [{"path": p, "old": left.get(p), "new": right.get(p)} for p in sorted(set(left) | set(right)) if left.get(p) != right.get(p)]
         if differs or g in given:
-            changed.append({**what, "attributes": differs, **given.get(g, {})})
+            moved = _version_moved(left.get("ObjectPlacement"), right.get("ObjectPlacement"), units) if left.get("ObjectPlacement") != right.get("ObjectPlacement") else None
+            changed.append({**what, **host, "attributes": differs, **({"moved": moved} if moved else {}), **given.get(g, {})})
     for entry in (*added, *removed):
         entry.update(given.get(entry["guid"], {}))
-    return {"by": "guid" if steps is None else "step", "added": added[:entries], "removed": removed[:entries], "changed": changed[:entries], "changes": len(changed),
-            "truncated": any(len(x) > entries for x in (added, removed, changed)) or "unplaced_count" in loose or "shared_count" in loose, **loose}
+    return {"by": "guid" if steps is None else "step", "unit_scale": dict(zip("ab", units)), "added": added[:entries], "removed": removed[:entries], "changed": changed[:entries],
+            **_version_capped(replaced, entries, "replaced"), "changes": len(changed),
+            "truncated": any(len(x) > entries for x in (added, removed, changed, replaced)) or "unplaced_count" in loose or "shared_count" in loose, **loose}
 
 
 def _version_open(source):
@@ -55137,6 +55211,11 @@ def compare_versions(a, b, *, whole=None, by_guid=False, entries=VERSION_ENTRIES
     instance no object reaches is in ``unplaced``, one that more than VERSION_OWNERS reach in ``shared``. Otherwise one file is a new export
     (``by`` is ``guid``), and there are no STEP ids; by_guid asks for that. ``dangling`` names the references to instances a file has not, and
     ``nameless`` (1.126.0; there only when there are any) the objects without a GlobalId that can be read, which are not compared.
+
+    Since 1.133.0 ``unit_scale`` ``{a, b}`` says how many metres each file's unit of length is (None when it cannot be read), which the numbers of an
+    ``ObjectPlacement`` are in; ``moved`` ``{vector, distance, turned}`` on a changed element how it went, in metres in the project's coordinates and degrees, there only when it
+    did; ``host`` on an opening, a door or a window the GlobalId of the element it is in; and ``replaced`` ``[{old, new}]`` the parts removed that were added again under
+    another GlobalId: the same class, place and shape, and where several stand so the Tag decides. These are in ``added`` and ``removed`` all the same.
 
     The rows of the files are compared first, and only the elements that the changed rows can say something of are read (``read`` is
     ``part``). The whole files are read (``read`` is ``whole``, and ``why`` says for what) when a GlobalId has another STEP id (``guid``), when the
@@ -55182,7 +55261,8 @@ def compare_versions(a, b, *, whole=None, by_guid=False, entries=VERSION_ENTRIES
             both = objects[0] & objects[1]
             try:
                 before, after = (_version_open(x) for x in parts[1])
-                answer = _version_answer(before, after, steps, (text(objects[0] - both), text(objects[1] - both), text(both & parts[0])), entries, part=True)
+                units = [_version_unit(_version_open(f.part(f.projects, set(), 10 ** 12))) for f in rows]
+                answer = _version_answer(before, after, steps, (text(objects[0] - both), text(objects[1] - both), text(both & parts[0])), entries, units, part=True)
             except Exception:  # a row that IfcOpenShell cannot read in the part, such as one with too few arguments
                 parts, why = None, "unread"
         if answer is None:
@@ -55192,7 +55272,7 @@ def compare_versions(a, b, *, whole=None, by_guid=False, entries=VERSION_ENTRIES
                 objects = [{g for g, _e in some if g} for some in named]
                 nameless = [{"side": side, "step_id": e.id(), "type": e.is_a()} for side, some in zip("ab", named) for g, e in some if not g]
             both = objects[0] & objects[1]
-            answer = _version_answer(before, after, steps, (text(objects[0] - both), text(objects[1] - both), text(both)), entries)
+            answer = _version_answer(before, after, steps, (text(objects[0] - both), text(objects[1] - both), text(both)), entries, [_version_unit(m) for m in (before, after)])
         answer["same"] = len(both) - answer.pop("changes")
         answer.update(_version_capped(dangling[0], VERSION_DANGLING, "dangling"))
         if nameless:

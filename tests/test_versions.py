@@ -124,6 +124,71 @@ class CompareTest(Versions):
                 back = self.alike(bytes_of(arch), before, schema)
                 self.assertEqual([x["name"] for x in back["removed"]], ["New"])
 
+    def test_how_far_and_in_what(self):
+        """The files' units, how a part moved in metres and degrees, and the wall that a door and its opening are in (P-2649, 1.133.0)."""
+        import ifcopenshell.util.unit
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = base_model(schema)
+                cs = core.ChangeSet(model)
+                cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Q", "elevation": 0}], "grid": None},
+                          {"tool": "create_wall", "storey": "Q", "start": [20, 20], "end": [26, 20], "thickness": 0.2, "height": 3, "name": "Host"},
+                          {"tool": "create_opening", "wall_id": "new-1", "offset": 1, "width": 0.9, "height": 2.1, "sill": 0, "fill": "door", "name": "Door"},
+                          {"tool": "create_wall", "storey": "Q", "start": [20, 30], "end": [26, 30], "thickness": 0.2, "height": 3, "name": "Free"}])
+                before = bytes_of(model)
+                host, free, door = (model.by_guid(next(e.GlobalId for e in model.by_type(c) if e.Name == n)) for c, n in (("IfcWall", "Host"), ("IfcWall", "Free"), ("IfcDoor", "Door")))
+                cs = core.ChangeSet(model)
+                cs.apply([{"tool": "transform_elements", "ids": [host.GlobalId], "dx": 0.3, "dy": 0.4, "dz": 0}, {"tool": "rotate_elements", "ids": [free.GlobalId], "about": [20, 30], "angle": 30}])
+                after = bytes_of(model)
+                got = self.alike(before, after, schema)
+                self.assertEqual(got["unit_scale"], {"a": 1.0, "b": 1.0})
+                rows = {x["guid"]: x for x in got["changed"]}
+                self.assertEqual(rows[host.GlobalId]["moved"], {"vector": [0.3, 0.4, 0.0], "distance": 0.5, "turned": 0.0})
+                self.assertNotIn("host", rows[host.GlobalId])
+                self.assertAlmostEqual(rows[free.GlobalId]["moved"]["turned"], 30, 3)
+                self.assertEqual({rows[x.GlobalId]["host"] for x in (door, door.FillsVoids[0].RelatingOpeningElement)}, {host.GlobalId})
+                milli = bytes_of(ifcopenshell.util.unit.convert_file_length_units(ifcopenshell.file.from_string(after.decode()), "MILLIMETRE"))
+                got = core.compare_versions(after, milli)
+                self.assertEqual(got["unit_scale"], {"a": 1.0, "b": 0.001})
+                self.assertFalse([x for x in got["changed"] if "moved" in x], "another unit moves nothing")
+                rows = {x["guid"]: x for x in core.compare_versions(before, milli)["changed"]}
+                self.assertEqual(rows[host.GlobalId]["moved"]["vector"], [0.3, 0.4, 0.0])
+                back = self.alike(after, self.without(after, door), schema)
+                self.assertEqual({x["type"]: x.get("host") for x in back["removed"]}, {"IfcDoor": host.GlobalId})
+
+    def without(self, text, door):
+        """The file without a door, whose opening is left."""
+        model = ifcopenshell.file.from_string(text.decode())
+        gone = model.by_guid(door.GlobalId)
+        for r in gone.FillsVoids:
+            model.remove(r)
+        model.remove(gone)
+        return bytes_of(model)
+
+    def test_parts_with_a_new_guid(self):
+        """A part exported anew under another GlobalId is told as replaced, two in the same place by their Tag (P-2649, 1.133.0)."""
+        arch = base_model("IFC4")
+        core.ChangeSet(arch).apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Q", "elevation": 0}], "grid": None}]
+                                   + [{"tool": "create_wall", "storey": "Q", "start": [20, y], "end": [26, y], "thickness": 0.2, "height": 3, "name": "W%d" % y} for y in (20, 30)])
+        walls = [e for e in arch.by_type("IfcWall") if e.Name in ("W20", "W30")]
+        wall = walls[0]
+        twin = ifcopenshell.util.element.copy_deep(arch, wall)
+        wall.Tag, twin.Tag, twin.GlobalId = "A", "B", ifcopenshell.guid.new()
+        before = bytes_of(arch)
+        was = {e.Tag: e.GlobalId for e in (wall, twin)}
+        lone = walls[1].GlobalId
+        for e in (wall, twin, walls[1]):
+            e.GlobalId = ifcopenshell.guid.new()
+        now = {e.Tag: e.GlobalId for e in (wall, twin)}
+        got = core.compare_versions(before, bytes_of(arch))
+        self.assertEqual({x["old"]: x["new"] for x in got["replaced"]}, {was["A"]: now["A"], was["B"]: now["B"], lone: walls[1].GlobalId})
+        self.assertEqual((len(got["added"]), len(got["removed"])), (3, 3))
+        wall.Tag = twin.Tag = None
+        got = core.compare_versions(before, bytes_of(arch))
+        self.assertEqual([x["old"] for x in got["replaced"]], [lone], "which of the two is which cannot be told")
+        walls[1].ObjectPlacement.RelativePlacement.Location.Coordinates = (91.0, 92.0, 0.0)
+        self.assertEqual(core.compare_versions(before, bytes_of(arch))["replaced"], [])
+
     def test_what_is_shared(self):
         """What many elements have: a type's property, a storey's place and its name, a colour, the project's own row, a relationship moved."""
         arch, _struct = federation("IFC4")
