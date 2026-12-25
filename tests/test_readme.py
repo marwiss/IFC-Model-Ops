@@ -54,7 +54,7 @@ class ReadmeTest(unittest.TestCase):
 
     def test_one_readme(self):
         """The README is the only document: no second one, and no folder docs/ with text."""
-        skipped = {".git", ".venv", "node_modules"}
+        skipped = {".git", ".venv", "node_modules", ".pytest_cache"}
         found = [p.relative_to(ROOT).as_posix() for p in ROOT.rglob("*")
                  if p.suffix.lower() in (".md", ".rst") and not skipped & set(p.relative_to(ROOT).parts)]
         self.assertEqual([p for p in found if re.search(r"(^|/)(readme[^/]*$|docs/)", p, re.I)], ["README.md"])

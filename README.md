@@ -6,7 +6,7 @@ Build and change IFC models (building information models in the open standard IF
 the rooms. One catalogue names the operations, and one Python core carries them out with
 [IfcOpenShell](https://ifcopenshell.org/). Use it from Python, from the command line, or let an AI agent use it through MCP.
 
-Version 1.143.0 has 197 operations (catalogue 1.119.0). The core uses no network, and writes what the IFC standard prescribes.
+Version 1.144.0 has 197 operations (catalogue 1.120.0). The core uses no network, and writes what the IFC standard prescribes.
 
 ## Install
 
@@ -28,10 +28,10 @@ Then, on all three:
 
 ```sh
 python -m pip install ifcopenshell
-python -m pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.143.0"
+python -m pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.144.0"
 ```
 
-In a project that uses uv: `uv add ifcopenshell "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.143.0"`.
+In a project that uses uv: `uv add ifcopenshell "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.144.0"`.
 
 ## A small house in Python
 
@@ -112,7 +112,7 @@ The exit code is 0 when all went well, 1 when a step or a model was refused, and
 [uv](https://docs.astral.sh/uv/) nothing has to be installed first:
 
 ```sh
-uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.143.0" ifc-model-ops-mcp
+uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.144.0" ifc-model-ops-mcp
 ```
 
 | Tool | What it does |
@@ -198,6 +198,10 @@ up to 1.137.0 are in [that version's README](https://github.com/marwiss/ifc-mode
 - **Reading a model** (1.143.0): `find_elements` finds elements by class, name, storey and type, `read_element` gives what the file says of one of them, with its properties, quantities
   and relationships, and `list_rooms` the rooms with area and height and, with `contents`, what lies in them. A list gives at most 200, a relationship names at most 20 and counts the
   rest. Also `find`, `read` and `rooms` on the command line, and the MCP server's tools of the same names.
+- **Doors and windows with several leaves or panes in parts** (1.144.0, catalogue 1.120.0): `fill_to_parts` and `parts_to_fill` take doors of two leaves, with a light over a transom and
+  with casings, and windows of every partitioning. Panes that are alike share the types of their sash and glass. A sliding door is still refused. `edit_fill_type` says why a panel
+  cannot be as deep as a lining that reaches in front of it. In a window of several panes with a lining over 50 mm thick the mullions and transoms are wider than before, so that
+  the sashes no longer lie in each other.
 
 ## Contributing
 

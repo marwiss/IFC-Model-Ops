@@ -24,6 +24,23 @@ DOOR = {"tool": "define_type", "kind": "door", "name": "D", "layers": [], "width
 WINDOW = {"tool": "define_type", "kind": "window", "name": "W", "layers": [], "width": 1.2, "height": 1.4, "lining_depth": 0.1, "material": "Pine", "material_category": "wood"}
 NAMES = {"door": ["Frame", "Leaf", "Handle", "Threshold"], "window": ["Frame", "Sash", "Glass"]}
 
+LIGHT = dict(DOOR, height=2.6, transom_offset=2.1)
+CASED = dict(DOOR, casing_thickness=0.08)
+TWO_LEAVES = dict(DOOR, operation="DOUBLE_DOOR_SINGLE_SWING", width=1.6)
+
+
+def _n(e):
+    return e.Name
+
+
+def named(define):
+    """The names of the parts a type of such a step is divided into."""
+    out = [n for n in NAMES[define["kind"]] if n != "Threshold" or define.get("threshold_thickness") != 0]
+    out += ["Sash", "Glass"] if define.get("transom_offset") else []
+    out += ["Casing 1", "Casing 2"] if define.get("casing_thickness") else []
+    panes = {"D": 2, "T": 3}.get(define.get("partitioning", "S")[0]) or (2 if define.get("operation", "").startswith("DOUBLE_DOOR") else 1)
+    return out if panes == 1 else [x for n in out for x in ([n + " %d" % (k + 1) for k in range(panes)] if n in ("Leaf", "Handle", "Sash", "Glass") else [n])]
+
 
 def hole(offset, **more):
     return dict({"tool": "create_opening", "wall_id": "new-1", "offset": offset, "type": "new-2"}, **more)
@@ -70,13 +87,14 @@ class FillPartsTest(unittest.TestCase):
         self.assertEqual([x["message"] for x in log.statements], [])
 
     def test_there_and_back(self):
-        for define in (DOOR, WINDOW, dict(DOOR, operation="SINGLE_SWING_RIGHT", threshold_thickness=0), dict(DOOR, operation="DOUBLE_SWING_LEFT"), dict(WINDOW, frame_depth=0.05)):
+        for define in (DOOR, WINDOW, dict(DOOR, operation="SINGLE_SWING_RIGHT", threshold_thickness=0), dict(DOOR, operation="DOUBLE_SWING_LEFT"), dict(WINDOW, frame_depth=0.05),
+                       LIGHT, CASED, TWO_LEAVES, dict(WINDOW, partitioning="DOUBLE_PANEL_VERTICAL"), dict(WINDOW, partitioning="TRIPLE_PANEL_LEFT", lining_thickness=0.08)):
             for schema, unit in (("IFC4", "METRE"), ("IFC4X3", "MILLIMETRE")):
                 with self.subTest(define["kind"], operation=define.get("operation"), schema=schema):
                     model, t, fills = model_of(define, schema, unit)
                     before, boxes, volume = drawn(t), [outer([box(f)]) for f in fills], measure(fills[0])[0]
                     who, count = [(f.GlobalId, f.FillsVoids[0].RelatingOpeningElement.GlobalId) for f in fills], len(list(model))
-                    names = [n for n in NAMES[define["kind"]] if n != "Threshold" or define.get("threshold_thickness") != 0]
+                    names = named(define)
                     facts = core.ChangeSet(model).fill_split_facts(t.GlobalId)
                     self.assertEqual((facts["to"], facts["occurrences"], sorted(facts["parts"]), facts["lost"]), ("parts", 2, sorted(names), []))
                     self.assertEqual(len(list(model)), count, "a question writes nothing")
@@ -90,8 +108,8 @@ class FillPartsTest(unittest.TestCase):
                     self.assertAlmostEqual(sum(measure(p)[0] for p in parts(fills[0])), volume, 6)
                     for h in parts(t):
                         x = el.get_type(h)
-                        self.assertEqual((x.PredefinedType, x.ElementType), ("USERDEFINED", h.Name))
-                        self.assertEqual(getattr(el.get_material(x), "Name", None), None if h.Name in ("Glass", "Handle") else "Pine")
+                        self.assertEqual((x.PredefinedType, x.ElementType), ("USERDEFINED", h.Name.rstrip(" 123")))
+                        self.assertEqual(getattr(el.get_material(x), "Name", None), None if h.Name.startswith(("Glass", "Handle")) else "Pine")
                         low = [min(c) for c in zip(*core.ChangeSet(model).solids_box(x.RepresentationMaps[0].MappedRepresentation.Items))]
                         self.assertTrue(max(map(abs, low)) < 1e-6, "drawn from its own corner")
                     facts = core.ChangeSet(model).fill_split_facts(t.GlobalId)
@@ -182,6 +200,64 @@ class FillPartsTest(unittest.TestCase):
         self.assertEqual((points(), [kinds(f) for f in fills]), (before, [["Annotation"]] * 2))
         self.valid(model)
 
+    def test_panes_alike_are_of_one_type(self):
+        """The two halves of a window have the same sash and the same glass, of one type each, and one with a colour of its own is a type for itself."""
+        model, t, _ = model_of(dict(WINDOW, partitioning="DOUBLE_PANEL_VERTICAL"))
+        split(model, t)
+        kinds = lambda: sorted(_n(x) for h in parts(t) for x in [el.get_type(h)])  # noqa: E731
+        self.assertEqual(kinds(), ["W frame", "W glass", "W glass", "W sash", "W sash"])
+        back(model, t)
+        style = model.create_entity("IfcSurfaceStyle", Name="Clear", Side="BOTH", Styles=[model.create_entity("IfcSurfaceStyleShading", model.create_entity("IfcColourRgb", None, 0.8, 0.9, 1.0), 0.0)])
+        model.create_entity("IfcStyledItem", Item=t.RepresentationMaps[0].MappedRepresentation.Items[-1], Styles=[style])
+        split(model, t)
+        self.assertEqual(kinds(), ["W frame", "W glass", "W glass 2", "W sash", "W sash"])
+        back(model, t)
+        self.assertEqual([len(i.StyledByItem) for i in t.RepresentationMaps[0].MappedRepresentation.Items], [0] * 7 + [1])
+        self.valid(model)
+
+    def test_a_casing_on_the_walls_face(self):
+        """The casing on the wall's own face stays there in parts and back, and a wall of another thickness is told of."""
+        model, t, (one, _) = model_of(CASED)
+        before, b = drawn(t), outer([box(one)])
+        self.assertLess(b[1], -0.1, "out of the wall's far face, not the lining's")
+        split(model, t)
+        run(model, wall((0, 5), (8, 5), thickness=0.3), {"tool": "create_opening", "wall_id": "new-1", "offset": 1, "type": t.GlobalId})
+        self.assertEqual(outer([box(p) for p in parts(one)]), b)
+        thin = run(model, {"tool": "edit_element", "id": model.by_type("IfcWall")[0].GlobalId, "thickness": 0.3})
+        self.assertTrue([n for n in thin.notes if "stands as for a wall 0.2 m thick" in n], thin.notes)
+        run(model, {"tool": "edit_element", "id": model.by_type("IfcWall")[0].GlobalId, "thickness": 0.2})
+        back(model, t)
+        self.assertEqual((drawn(t), outer([box(one)])), (before, b))
+        self.valid(model)
+
+    def test_a_material_for_what_it_says(self):
+        """One material is the frame's and the leaf's, and a note says which parts it does not answer for."""
+        model, t, _ = model_of(DOOR)
+        self.assertTrue([n for n in split(model, t).notes if n.endswith("does not say what its handle is of, so that part has none")])
+        model, t, _ = model_of(LIGHT)
+        self.assertTrue([n for n in split(model, t).notes if n.endswith("does not say what its handle and glass are of, so those parts have none")])
+
+    def test_a_panel_as_deep_as_its_lining(self):
+        """Refused in words where the lining reaches in front of the panel, before anything is written, and drawn where it does not."""
+        for define in (DOOR, WINDOW):
+            model, t, _ = model_of({k: v for k, v in define.items() if k != "lining_thickness"}, count=1)
+            before, flush = model.to_string(), {"tool": "edit_fill_type", "type": t.GlobalId, "frame_depth": define["lining_depth"]}
+            refused(self, model, "frame_depth must be less than the lining's depth (%g m) when lining_thickness is more than 0.025 m" % define["lining_depth"], flush)
+            self.assertEqual(model.to_string(), before)
+            run(model, dict(flush, lining_thickness=0.025))
+            self.valid(model)
+        model, t, _ = model_of(dict(LIGHT, lining_thickness=0.02, transom_thickness=0.02))
+        refused(self, model, "when transom_thickness is more than", {"tool": "edit_fill_type", "type": t.GlobalId, "frame_depth": 0.08, "transom_thickness": 0.06})
+
+    def test_sashes_beside_a_mullion(self):
+        """The sashes on both sides of a mullion do not lie in each other, however thick the lining is, and the mullion is stated as wide as it is drawn."""
+        for thick, wide in ((0.05, 0.05), (0.08, 0.11)):
+            model, t, _ = model_of(dict(WINDOW, partitioning="DOUBLE_PANEL_VERTICAL", lining_thickness=thick), "IFC4", count=1)
+            items = t.RepresentationMaps[0].MappedRepresentation.Items
+            left, right = (core.ChangeSet(model).solids_box([items[k]]) for k in (2, 6))
+            self.assertLessEqual(left[1][0], right[0][0] + 1e-9)
+            self.assertAlmostEqual(next(p for p in t.HasPropertySets if p.is_a("IfcWindowLiningProperties")).MullionThickness, wide)
+
     def test_the_parts_go_with_their_wall(self):
         """What fills an opening goes with it or with its wall, and so do its parts, of a type that was divided and of one that was drawn as parts."""
         for target in ("IfcWall", "IfcOpeningElement"):
@@ -231,8 +307,7 @@ class FillPartsTest(unittest.TestCase):
         self.valid(model)
 
     def test_refusals(self):
-        for words, define in (("only a door of one leaf that swings", dict(DOOR, operation="DOUBLE_DOOR_SINGLE_SWING", width=1.6)), ("only a door of one leaf that swings", dict(DOOR, operation="SLIDING_TO_LEFT")),
-                              ("has a transom", dict(DOOR, height=2.6, transom_offset=2.1)), ("has casings", dict(DOOR, casing_thickness=0.08)), ("only a window of one pane", dict(WINDOW, partitioning="DOUBLE_PANEL_VERTICAL"))):
+        for words, define in (("only a door whose leaves swing", dict(DOOR, operation="SLIDING_TO_LEFT")), ("only a door whose leaves swing", dict(DOOR, operation="DOUBLE_DOOR_SLIDING", width=1.6))):
             model, t, _ = model_of(define, count=1)
             before = model.to_string()
             refused(self, model, words, {"tool": "fill_to_parts", "type": t.GlobalId})
