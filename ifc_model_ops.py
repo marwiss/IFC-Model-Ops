@@ -20370,8 +20370,8 @@ class _RoomParts:
 
     def op_split_space(self, op):
         """A space that walls divide made one space for each room they now make of it (1.69.0). The larger part keeps the IfcSpace with
-        its GlobalId, name, properties, type and classes; every other part becomes a space of its own between the same heights, in the
-        same whole and zones (IfcZone), indoors or outdoors as the old one is, with the Name a room of `rooms` gives it (a ref each, the
+        its GlobalId, name, properties and type; every other part becomes a space of its own between the same heights, in the
+        same whole and under what the old one is under (said_of), indoors or outdoors as the old one is, with the Name a room of `rooms` gives it (a ref each, the
         largest first), else a number that is free (free_number). What the space contains follows the part it stands in, the
         floorings, ceilings and wall finishes are divided with it (part_coverings), and Qto_SpaceBaseQuantities and the space
         boundaries are made for each."""
@@ -20401,8 +20401,8 @@ class _RoomParts:
         contents = [e for e in self.held_by(space)[0] if not e.is_a("IfcCovering")]
         coverings = [c for c in self.coverings_of(space) if c.is_a("IfcCovering") and self.whole_of(c) is None]
         frame, whole = _cs_placement(storey.ObjectPlacement), self.whole_of(space) or storey
-        zones = [r for r in getattr(space, "HasAssignments", None) or () if r.is_a("IfcRelAssignsToGroup") and r.RelatingGroup is not None and r.RelatingGroup.is_a("IfcZone")]
         height = prism[2] - prism[1]
+        self.note_costs(space)
         self.draw_space(space, m, prism, pieces[0])
         parts = [(space, pieces[0])]
         for i, poly in enumerate(pieces[1:]):
@@ -20414,8 +20414,7 @@ class _RoomParts:
             if self.m.schema == "IFC4X3":  # as create_spaces: no INTERNAL to say it
                 pset = ifcopenshell.api.pset.add_pset(self.m, product=new, name="Pset_SpaceCommon")
                 ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties={"IsExternal": outside})
-            for rel in zones:
-                rel.RelatedObjects = list(rel.RelatedObjects) + [new]
+            self.said_of(space, new)
             self.still_reported(space, new)
             self.register(new, storey, ref=i < len(names))
             parts.append((new, poly))
@@ -22694,10 +22693,87 @@ class _Requests:
                     self.m.remove(r)
 
     def still_reported(self, e, piece):
-        """What e is divided into is what the requests and the orders of e are about, each piece of it (1.131.0)."""
+        """What e is divided into is what the requests and the orders of e are about, each piece of it (1.131.0), and what the cost items that
+        follow a quantity of e measure (part_costs)."""
+        self.note_costs(e, piece)
         for r in list(getattr(e, "HasAssignments", None) or ()):
             if r.is_a("IfcRelAssignsToControl") and (r.RelatingControl.is_a("IfcActionRequest") or r.RelatingControl.is_a("IfcProjectOrder")) and piece not in r.RelatedObjects:
                 r.RelatedObjects = list(r.RelatedObjects) + [piece]
+
+    # What says something of an object together with others, which each piece of it is under as well (said_of).
+    SAID_OF = ("IfcRelAssignsToActor", "IfcRelAssignsToControl", "IfcRelAssignsToGroup", "IfcRelAssignsToProcess", "IfcRelAssignsToResource",
+               "IfcRelAssociatesApproval", "IfcRelAssociatesClassification", "IfcRelAssociatesConstraint", "IfcRelAssociatesDocument", "IfcRelAssociatesLibrary")
+
+    def said_of(self, e, piece):
+        """A piece drawn anew beside e, not copied from it, put under what e is under (1.132.0): its groups, zones, systems and assets, tasks,
+        cost items, permits and other controls, actors and resources, and its classes, documents, objectives, approvals and library
+        references. A drawing's group and a drawing's labels are not among them (unshare_drawings)."""
+        for r in sorted(set(getattr(e, "HasAssignments", None) or ()) | set(getattr(e, "HasAssociations", None) or ()), key=lambda r: r.id()):
+            if any(r.is_a(c) for c in self.SAID_OF) and piece not in r.RelatedObjects \
+                    and not (r.is_a("IfcRelAssignsToGroup") and str(r.RelatingGroup.ObjectType or "").upper() == self.DRAWING):
+                r.RelatedObjects = list(r.RelatedObjects) + [piece]
+        for r in getattr(e, "ServicedBySystems", None) or ():
+            if piece not in r.RelatedBuildings:
+                r.RelatedBuildings = list(r.RelatedBuildings) + [piece]
+
+    def note_costs(self, e, piece=None):
+        """Which quantities of e its cost items follow (assign_cost's quantity_name), kept for part_costs with what they were before e was
+        divided, and with the piece of it."""
+        if self.m.schema == "IFC2X3":
+            return
+        items = [r.RelatingControl for r in getattr(e, "HasAssignments", None) or () if r.is_a("IfcRelAssignsToControl") and r.RelatingControl.is_a("IfcCostItem")]
+        for item in {i.id(): i for i in items if i.CostQuantities}.values():
+            ids = {q.id() for q in item.CostQuantities}
+            for s in self.quantity_sets(e):
+                for q in s.Quantities or ():
+                    if q.id() in ids and not any(c["item"] == item.id() and c["set"] == s.Name and c["name"] == q.Name and e.id() in c["ids"] for c in self.cost_parts):
+                        self.cost_parts.append({"item": item.id(), "set": s.Name, "name": q.Name, "was": q[3], "ids": [e.id()]})
+        if piece is not None:
+            for c in self.cost_parts:
+                if e.id() in c["ids"] and piece.id() not in c["ids"]:
+                    c["ids"].append(piece.id())
+
+    @staticmethod
+    def quantity_sets(e):
+        """An element's own quantity sets."""
+        given = [r.RelatingPropertyDefinition for r in getattr(e, "IsDefinedBy", None) or () if r.is_a("IfcRelDefinesByProperties")]
+        return [s for d in given for s in (d if isinstance(d, (list, tuple)) else (d,)) if s is not None and s.is_a("IfcElementQuantity")]
+
+    def part_costs(self):
+        """After the base quantities: a cost item that follows a quantity of an element that was divided follows that of every piece, so that
+        its sum is what it was (1.132.0). A piece whose quantity is what the undivided element's was, as its height is, or a measure of
+        another method, would count it twice: it leaves the item, which is said."""
+        def there(i, *classes):
+            try:
+                x = self.m.by_id(i)
+            except Exception:
+                return None  # deleted later in the change set
+            return x if any(x.is_a(c) for c in classes) else None
+        for c in self.cost_parts:
+            item, left = there(c["item"], "IfcCostItem"), []
+            for e in (there(i, "IfcObject") for i in c["ids"][1:]) if item is not None else ():
+                rels = [r for r in getattr(e, "HasAssignments", None) or () if r.is_a("IfcRelAssignsToControl") and r.RelatingControl == item] if e is not None else []
+                if not rels:
+                    continue
+                found = [q for s in self.quantity_sets(e) if s.Name == c["set"] for q in s.Quantities or () if q.Name == c["name"]]
+                have = {q.id() for q in item.CostQuantities or ()}
+                if any(q.id() in have for q in found):
+                    continue
+                if found and abs(found[0][3] - c["was"]) > 1e-6 * max(abs(c["was"]), 1e-6):
+                    item.CostQuantities = list(item.CostQuantities or ()) + [found[0]]
+                    self.touch(item)
+                    continue
+                left.append(e)
+                for r in rels:
+                    rest = [o for o in r.RelatedObjects if o != e]
+                    if rest:
+                        r.RelatedObjects = rest
+                    else:
+                        self.remove_relation(r)
+            if left:
+                self.touch(item)
+                self.note_once("%s %s not under the cost item %r, which would count %s twice; the item stays on the first piece, and assign_cost puts the others under it" % (
+                    _ifc_list([self.element_label(e) for e in left], 5), "is" if len(left) == 1 else "are", _ifc_text(item.Name) or "", c["name"]))
 
     def piece_of(self, e, copies=None):
         """copy_product for the other part of an element that is divided, with what it holds: unlike a copy it, and what is divided with it, is
@@ -24819,6 +24895,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         self.parted = set()  # pairs of walls whose join join_walls took apart, which the end of the change set leaves so
         self.bevels = {}  # (wall id, end) -> whether a mitred end of the wall was moved, and so cut square, for note_bevels
         self._outdoors = set()  # the walls round the outdoor spaces that create_spaces makes (external, P-411)
+        self.cost_parts = []  # the quantities that cost items follow of elements divided in the change set (note_costs, 1.132.0)
         self.left_pieces = set()  # the ids of the pieces of wall that copy_elements leaves behind (1.129.0)
         self.wholes_anew = set()  # the ids of the pavements whose courses are drawn anew (counted_anew, 1.129.0)
         self.taken_off = {}  # {(an element's id, the name of a set of its own): the names a step took out of it, None for the whole set} (not_taken, 1.102.0)
@@ -44594,7 +44671,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         for step, what in ((self.settle_joins, "the wall joins"), (self.join_walls, "the wall joins"), (self.check_openings, "the check of the openings in the joined walls"),
                            (self.fit_spaces, "the spaces along the moved walls"),
                            (self.fit_coverings, "the coverings of the rooms"), (self.fit_symbols, "the plan symbols of the doors and windows"),
-                           (self.fit_casings, "the casings of the doors"), (self.base_quantities, "the base quantities"),
+                           (self.fit_casings, "the casings of the doors"), (self.base_quantities, "the base quantities"), (self.part_costs, "the quantities of the cost items"),
                            (self.space_boundaries, "the space boundaries"), (self.tell_rooms, "the reading of the divided rooms"), (self.second_boundaries, "the second-level space boundaries")):
             try:
                 step()
