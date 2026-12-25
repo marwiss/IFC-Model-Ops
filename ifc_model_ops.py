@@ -841,7 +841,7 @@ def _cs_roof_tiers(shape, length, width, overhang, ridge, inset=None):
 
 def _cs_type_values(model, ifc_class, kind):
     """The PredefinedTypes define_type gives a type class in the file's schema: the class's enumeration without USERDEFINED, which
-    needs an ElementType, and without the values IFC4 and later deprecate (STANDARD and POLYGONAL for walls, rule IFC102); a roof
+    needs an ElementType, and without the values the schema deprecates (DEPRECATED_VALUES, such as STANDARD and POLYGONAL for walls, rule IFC102); a roof
     type is ROOF."""
     if kind == "roof":
         return ["ROOF"]
@@ -849,7 +849,7 @@ def _cs_type_values(model, ifc_class, kind):
     import ifcopenshell.util.attribute
     schema = ifcopenshell.schema_by_name(getattr(model, "schema_identifier", None) or model.schema)
     attr = next(a for a in schema.declaration_by_name(ifc_class).all_attributes() if a.name() == "PredefinedType")
-    deprecated = ("STANDARD", "POLYGONAL") if ifc_class == "IfcWallType" and model.schema != "IFC2X3" else ()
+    deprecated = DEPRECATED_VALUES.get(model.schema, {}).get(ifc_class, ())
     return [v for v in ifcopenshell.util.attribute.get_enum_items(attr) if v != "USERDEFINED" and v not in deprecated]
 
 
@@ -4343,8 +4343,8 @@ class _SolidForms:
 
     @staticmethod
     def solid_volume(e):
-        """The volume in m³ of an element's body less its openings, as IfcOpenShell's geometry kernel makes it; None when it makes none, or
-        when what is cut out of a solid along an alignment leaves faces that do not close (1.123.0)."""
+        """The volume in m³ of an element's body less its openings, as IfcOpenShell's geometry kernel makes it; None when it makes none, which the
+        log tells the reason of (ifc_model_ops), or when what is cut out of a solid along an alignment leaves faces that do not close (1.123.0)."""
         import ifcopenshell.geom
         settings = ifcopenshell.geom.settings()
         try:
@@ -4352,7 +4352,9 @@ class _SolidForms:
             made = ifcopenshell.geom.create_shape(settings, x)  # held while its geometry is read
             mesh = _kernel_mesh(made.geometry, _solids_along(of))
             return _mesh_volume(*mesh) * _kernel_scale(e) ** 3 if x is e or not _mesh_open(*mesh) else None
-        except Exception:
+        except Exception as exc:
+            import logging
+            logging.getLogger("ifc_model_ops").warning("the volume of %s #%d could not be counted: %s: %s", e.is_a(), e.id(), type(exc).__name__, exc)
             return None
 
     def clipped_quantities(self, e, name, method):
@@ -6316,7 +6318,8 @@ class _Costs:
                 else:
                     self.remove_relation(r)
             if not old and item.CostQuantities:
-                item.CostQuantities = [q for q in item.CostQuantities if q.id() not in theirs] or None
+                was = list(item.CostQuantities)
+                self.count_once(item, was, [q for q in was if q.id() not in theirs], {q.Name for q in was})
         else:
             if name:
                 self.take_quantities(item, elements, name)
@@ -6352,8 +6355,67 @@ class _Costs:
         kinds = {(q.is_a(), q.Unit.id() if q.Unit is not None else 0) for q in now + found}
         if len(kinds) > 1:
             raise DataspatiumError("the quantities of a cost item are added up, so they are of one kind and unit, not %s" % " and ".join(sorted({q.is_a() for q in now + found}) if len({q.is_a() for q in now + found}) > 1 else ["of several units"]))
-        have = {q.id() for q in now}
-        item.CostQuantities = now + [q for q in dict.fromkeys(found) if q.id() not in have]
+        self.count_once(item, now, now + [q for q in dict.fromkeys(found) if q not in now], {name})
+
+    def cost_covers(self, item):
+        """The elements a cost item covers, by id."""
+        return {o.id(): o for r in (item.Controls or ()) if r.is_a("IfcRelAssignsToControl") for o in r.RelatedObjects}
+
+    def own_volume(self, e):
+        """An element's volume in m³ as its quantities say it, the net one first, else as its body has it; None when neither tells."""
+        rank = lambda n: 0 if n.startswith("Net") else 3 if n.startswith("Gross") else 2 if n.startswith("Loose") else 1  # noqa: E731
+        said = sorted((rank(str(q.Name)), str(q.Name), q.VolumeValue) for q in map(self.m.by_id, self.element_quantities(e)) if q.is_a("IfcQuantityVolume"))
+        return said[0][2] * self.unit_scale("VOLUMEUNIT") if said else (self.solid_volume(e) or None) if getattr(e, "Representation", None) is not None else None
+
+    def told_by_parts(self, elements):
+        """(covers, unsure): the wholes among the elements, and among what holds them and is in them, that are counted in their parts, as _counted_in_parts has it."""
+        family, todo = {}, [e for e in elements if e.is_a("IfcElement")]
+        while todo:
+            e = todo.pop()
+            if e.id() in family or e.is_a("IfcFeatureElement"):
+                continue
+            above = self.whole_of(e)
+            family[e.id()] = above.id() if above is not None and above.is_a("IfcElement") else None
+            todo += ([above] if family[e.id()] is not None else []) + self.own_parts(e)
+        wholes = {i for i in family.values() if i is not None}
+        if not wholes:
+            return {}, set()
+        rows, shaped = [], lambda i: getattr(self.m.by_id(i), "Representation", None) is not None  # noqa: E731
+        for i, above in family.items():
+            inside, k = False, i  # only a whole with a body, and what is in one, is told by its volume
+            while k is not None and not inside:
+                inside, k = k in wholes and shaped(k), family[k]
+            rows.append({"id": i, "cls": self.m.by_id(i).is_a(), "parent": above, "body": shaped(i), "volume": self.own_volume(self.m.by_id(i)) if inside else None})
+        return _counted_in_parts(rows)
+
+    def count_once(self, item, was, now, names):
+        """The quantities `now` made a cost item's, less those that would count something twice (1.135.0): of a whole and the parts that make it up, the
+        parts' where all of them are there, else the whole's. What was left out so when the item had the quantities `was` is asked for again."""
+        held = self.cost_covers(item)
+        own = {i: self.element_quantities(e) for i, e in held.items() if e.is_a("IfcElement")}
+        for q in dict.fromkeys(list(was) + list(now)):
+            for s in self.m.get_inverse(q):
+                for r in (x for x in self.m.get_inverse(s) if s.is_a("IfcElementQuantity") and x.is_a("IfcRelDefinesByProperties")):
+                    own.update((o.id(), self.element_quantities(o)) for o in r.RelatedObjects if o.is_a("IfcElement"))
+        covers, unsure = self.told_by_parts([self.m.by_id(i) for i in own]) if own else ({}, set())
+        if covers:
+            before = {i for i, x in own.items() if any(q.id() in x for q in was)}
+            for i in [i for i in own if i in held and i not in before and i in _left_out(before | {i}, covers)]:
+                now = now + [q for n in sorted(names) for _, q in self.quantities_named(held[i], n) if q not in now]
+            there = {i for i, x in own.items() if any(q.id() in x for q in now)}
+            out = _left_out(there, covers)
+            gone = set().union(*(own[i] for i in out)) if out else set()
+            now = [q for q in now if q.id() not in gone]
+            label, told = (lambda ids: _ifc_list([self.element_label(self.m.by_id(i)) for i in sorted(ids)], 5)), _ifc_text(item.Name) or ""
+            wholes = {w for w in covers if w in out and any(p not in out for p in covers[w])}
+            alone = {w for w in covers if w in there and w not in out and any(p in out for p in covers[w])}
+            if wholes:
+                self.note_once("the cost item %r counts %s by the parts that make it up, so that nothing is counted twice" % (told, label(wholes)))
+            if alone:
+                self.note_once("the cost item %r counts %s and not the parts of it that are there, since not all that make it up are" % (told, label(alone)))
+            if unsure & (wholes | alone):
+                self.note_once("the volume of %s or of its parts is not known, so its parts were taken to be all of it in the cost item %r" % (label(unsure & (wholes | alone)), told))
+        item.CostQuantities = now or None
 
     def leave_costs(self, elements):
         """The quantities of elements about to be deleted taken out of the cost items that follow them, so that none counts what is
@@ -25471,6 +25533,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         self.derived = []  # [step, n, GlobalId] of each GlobalId derived, in order
         self.steps_done = 0  # the steps applied so far, so that a second apply numbers its steps on from the first
         self._after_steps = 0  # the GlobalIds derived for step 0, the work after the steps, over every apply
+        self.unmoved = []  # (id, its copy's id) of what copy_elements copied without moving it (note_unmoved)
         self.step_log = []  # what each step, and the work after the steps (step 0), did in IFC (step_record)
         self._step_touched = set()  # the ids of the elements touched since the last step_mark
         self.m = model
@@ -30325,8 +30388,6 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         by angle about the point `about` (None: not) and moved by (dx, dy, dz)."""
         dx, dy, dz = moved
         turns = about is not None
-        if not (dx or dy or dz or turns) and storey is None:
-            self.note_once("the copies lie where the elements they were copied from lie: move or mirror them next")
         d = (self.u(dx), self.u(dy), self.u(dz))
         top, copies = int(self.m.get_max_id() or 0), {}
         homed = {}  # by the id of what is copied: the storey its top one lies in
@@ -30344,6 +30405,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 pl.PlacementRelTo = host.ObjectPlacement
         self.copy_connections(copies)
         self.owner_copies(top)
+        if not (dx or dy or dz or turns) and storey is None:
+            self.unmoved += [(e.id(), copies[e.id()].id()) for e in tops]
         if storey is not None:
             for e in tops:
                 new, home = copies[e.id()], homes[e.id()]
@@ -45544,6 +45607,20 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 self.notes.append("%s could not be made: %s: %s" % (what, type(exc).__name__, exc))
         self.finish_properties()
         self.drop_template_links()
+        self.note_unmoved()
+
+    def note_unmoved(self):
+        """Say that copies lie where the elements they were copied from lie, unless a later step of the change set moved or deleted one of the two."""
+        def place(i):
+            try:
+                return _cs_placement(self.m.by_id(i).ObjectPlacement)
+            except Exception:
+                return None  # deleted, or without a placement
+        for pair in self.unmoved:
+            a, b = map(place, pair)
+            if a is not None and b is not None and all(abs(x - y) < 1e-6 for p, q in zip(a, b) for x, y in zip(p, q)):
+                self.note_once("the copies lie where the elements they were copied from lie: move or mirror them next")
+                return
 
     def drop_template_links(self):
         """An IfcRelDefinesByTemplate left without property sets (their elements deleted or their sets removed) goes, since IFC
@@ -50410,6 +50487,64 @@ def _ifc_topology(model, tolerance=None, storeys=None, shapes=False, places=None
         if shapes:
             rec["_storey"] = s
         out.append(rec)
+    return out
+
+
+# The classes a whole's body can be made of (1.135.0); every other part, a cladding, a reinforcing bar or a fitting, is added to the body. The same rule as
+# the app's sums (data/counted-once), so that a cost item has the quantity the app counts.
+BUILDING_PARTS = frozenset(("IfcBuildingElementPart", "IfcWall", "IfcSlab", "IfcRoof", "IfcPlate", "IfcMember", "IfcBeam", "IfcColumn", "IfcFooting", "IfcPile", "IfcCourse", "IfcCurtainWall",
+                            "IfcDoor", "IfcWindow", "IfcElementAssembly", "IfcBuildingElementProxy", "IfcStairFlight", "IfcRampFlight", "IfcRailing"))
+FILLED = 0.8  # the share of a whole's volume its parts are to have for them to be the body told once more
+
+
+def _counted_in_parts(rows):
+    """(covers, unsure) of elements {id, cls, parent, body, volume}: the wholes that are counted in their parts, each with those parts. A whole without a body is its
+    parts; one with a body is them when its building parts have FILLED of its volume, or, unsure, when a volume is not known."""
+    parts, by, covers, unsure = {}, {r["id"]: r for r in rows}, {}, set()
+    for r in rows:
+        if r["parent"] in by:
+            parts.setdefault(r["parent"], []).append(r)
+
+    def volume(r, seen):
+        if r["body"] or r["id"] not in parts or r["id"] in seen:
+            return r["volume"]
+        got = [volume(p, seen | {r["id"]}) for p in parts[r["id"]]]
+        return None if None in got else sum(got)
+    for r in rows:
+        own = parts.get(r["id"], [])
+        if own and not r["body"]:
+            covers[r["id"]] = [p["id"] for p in own]
+            continue
+        builds = [p for p in own if re.sub(r"(StandardCase|ElementedCase)$", "", p["cls"]) in BUILDING_PARTS and (p["body"] or p["id"] in parts)]
+        if builds:
+            got = [volume(p, frozenset()) for p in builds]
+            known = None not in got and r["volume"] is not None
+            if not known or sum(got) >= FILLED * r["volume"]:
+                covers[r["id"]] = [p["id"] for p in builds]
+                unsure |= set() if known else {r["id"]}
+    return covers, unsure
+
+
+def _left_out(ids, covers):
+    """What a sum over the elements `ids` leaves out, so that a whole and the parts it is counted in are not both in it: the whole where all of those parts are
+    there, else the parts, since the whole then says more."""
+    there, out = set(ids), set()
+
+    def told(i, seen):
+        return i in there or bool(covers.get(i)) and i not in seen and all(told(p, seen | {i}) for p in covers[i])
+
+    def drop(i, seen):
+        for p in covers.get(i, ()):
+            if p not in seen:
+                seen.add(p)
+                out.update({p} & there)
+                drop(p, seen)
+    for i, own in covers.items():
+        if i in there and own:
+            if all(told(p, {i}) for p in own):
+                out.add(i)
+            else:
+                drop(i, {i})
     return out
 
 
