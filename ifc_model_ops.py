@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.129.0"
+__version__ = "1.130.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -28661,7 +28661,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         added = {e.id() for e in along}
         loose = [p for e in flow + along for p in self.own_ports(e) if self.movable(p) and not self.placed_in(p, e)]  # placed in the storey by another program
         moved += [e for e in along + loose if all(e.id() != x.id() for x in moved)]
-        self.relocate(moved, lambda e, plane: self.shift(e, base if e.id() in added or e.is_a("IfcPort") else plane, d), "move")
+        self.relocate(moved, lambda e, plane: self.shift(e, base if e.id() in added or e.is_a("IfcPort") else plane, d), "move", 0.0)
         self.set_ends(ends)
         for run in runs:
             self.follow_run(run)
@@ -28867,12 +28867,15 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                                                                                     "; " + self.BY_NODES if e.is_a("IfcStructuralItem") or e.is_a("IfcStructuralActivity") else ""))
         return moved
 
-    def relocate(self, moved, place, verb):
+    def relocate(self, moved, place, verb, angle=None):
         """Move the elements of relocating by place(e, plane), each that is not placed in another of them, in the absolute matrix of
         its plane (plane_of): a wall's joins undone first (unjoin, draw_out), so that join_walls makes them anew, and its spaces fitted
-        afterwards (moving_wall, fit_spaces). An opening that moves without its wall must stay within the wall's body."""
+        afterwards (moving_wall, fit_spaces). An opening that moves without its wall must stay within the wall's body; with angle, how far place
+        turns (radians, 0 for a move), it goes along a curved wall (lay_along, 1.130.0)."""
         for e in moved:
             self.seat(e)
+        ids = {e.id() for e in moved}
+        spots = {e.id(): self.arc_spot(e) for e in moved if angle is not None and e.is_a("IfcOpeningElement") and self.host_of(e) is not None and self.host_of(e).id() not in ids}
         stood = {e.id(): _cs_placement(e.ObjectPlacement) for e in moved if any(r.RelatingPositioningElement.is_a("IfcAlignment") or r.RelatingPositioningElement.is_a("IfcReferent")
                                                                                 for r in getattr(e, "PositionedRelativeTo", None) or ())}
         for e in moved:
@@ -28895,6 +28898,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             for wall in (r.RelatingBuildingElement for r in (getattr(o, "VoidsElements", None) or ())):
                 if wall.id() in hosts:
                     continue
+                if spots.get(o.id()) is not None:
+                    self.lay_along(o, spots[o.id()], angle)
                 why = self.opening_outside(o, wall)
                 if why:
                     raise DataspatiumError("opening #%d %r would %s; move it within the wall with edit_element (offset, sill), or %s the wall with it"
@@ -28931,7 +28936,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         extra = added + self.laid_round(added) + [p for e in flow + added for p in self.own_ports(e) if self.movable(p) and not self.placed_in(p, e)]  # placed in the storey by another program
         extra = [e for e in extra if all(e.id() != x.id() for x in moved)]
         own = {e.id() for e in extra}
-        self.relocate(moved + extra, lambda e, plane: self.turn(e, base if e.id() in own else plane, c, a), "turn")
+        self.relocate(moved + extra, lambda e, plane: self.turn(e, base if e.id() in own else plane, c, a), "turn", a)
         if added:
             self.note_once("%s went along, connected to what turned" % _ifc_list([self.full_label(x) for x in added], 10))
         self.carry_along(going)
@@ -29353,6 +29358,9 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             new = copies[e.id()]
             if new.is_a("IfcOpeningElement"):
                 for wall in (r.RelatingBuildingElement for r in (getattr(new, "VoidsElements", None) or ())):
+                    spot = self.arc_spot(e) if wall == self.host_of(e) and (dx or dy or turns) else None
+                    if spot is not None:
+                        self.lay_along(new, spot, math.radians(angle) if turns else 0.0)
                     why = self.opening_outside(new, wall)
                     if why:
                         raise DataspatiumError("the copy of opening #%d %r would %s; copy it to a place within the wall, or copy the wall with it"
@@ -30114,7 +30122,81 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         if _is_piece(f):
             hole = self.hole(f.FillsVoids[0].RelatingOpeningElement)
             return self.plan_point(f, (hole["x"][1] - hole["x"][0]) / 2.0) if hole is not None else None
-        return self.plan_point(f, float(getattr(f, "OverallWidth", None) or 0.0) / 2.0)
+        opening = next((r.RelatingOpeningElement for r in (getattr(f, "FillsVoids", None) or ())), None)
+        alone = opening is not None and sum(1 for r in (opening.HasFillings or ()) if not _is_piece(r.RelatedBuildingElement)) == 1
+        mid = self.opening_middle(opening) if alone else None
+        return mid if mid is not None else self.plan_point(f, float(getattr(f, "OverallWidth", None) or 0.0) / 2.0)
+
+    def opening_middle(self, opening):
+        """Where the middle of an opening's own body stands in the world's plan, in metres, on the middle of its wall where the wall's form is read:
+        a door's or a window's placement may lie at either side or in the middle of it, as each program has it (1.130.0). None if unknown."""
+        wall = self.host_of(opening)
+        at, W = self.middle_in(opening, wall) if wall is not None else None, _cs_placement(getattr(wall, "ObjectPlacement", None))
+        if at is None or W is None:
+            return None
+        form = self.wall_form(wall) if wall.is_a("IfcWall") else None
+        if form is not None and form["arc"] is not None:
+            c, r = form["arc"]["c"], form["arc"]["r"]
+            k = r / (math.dist(at, c) or r)
+            at = (c[0] + (at[0] - c[0]) * k, c[1] + (at[1] - c[1]) * k)
+        elif form is not None and form["slant"] == 0.0:
+            at = (at[0], (form["y0"] + form["y1"]) / 2.0)
+        p = _cs_at(W, (at[0], at[1], 0.0))
+        return p[0] * self.scale, p[1] * self.scale
+
+    def middle_in(self, opening, wall):
+        """The middle of an opening's body in the plan of its wall's coordinates, file units: its box or circle (hole), on its own line, or the
+        extent of a body of another form (opening_extent); None when neither is read."""
+        hole = self.hole(opening)
+        W, O = _cs_placement(getattr(wall, "ObjectPlacement", None)), _cs_placement(getattr(opening, "ObjectPlacement", None))
+        if hole is not None and W is not None and O is not None:
+            return tuple(_cs_at(_cs_compose(_cs_invert(W), O), (sum(hole["x"]) / 2.0, 0.0, 0.0))[:2])
+        box = self.opening_extent(opening, wall)
+        return ((box[0] + box[1]) / 2.0, (box[4] + box[5]) / 2.0) if box is not None else None
+
+    # -- openings that move along a curved wall (1.130.0)
+    def arc_spot(self, opening):
+        """Where an opening stands in a curved wall that create_wall draws: (the wall, its arc, how far its middle is from the arc's centre and at
+        what angle), file units and radians, for lay_along; None in another wall."""
+        wall = self.host_of(opening)
+        form = self.wall_form(wall) if wall is not None and wall.is_a("IfcWall") else None
+        at = self.middle_in(opening, wall) if form is not None and form["arc"] is not None else None
+        if at is None:
+            return None
+        c = form["arc"]["c"]
+        return wall, form["arc"], math.dist(at, c), math.atan2(at[1] - c[1], at[0] - c[0])
+
+    def lay_along(self, opening, spot, angle=0.0):
+        """Turn an opening that has moved in the plan, from its place `spot` (arc_spot), with its curved wall, so that it lies across the wall as
+        before, its middle as far from the wall's line, and its doors and windows with it, as move_opening lays them. angle: how far the step
+        itself turned it (radians), which it keeps as nearly as the wall lets it, turned round or not. Refused, where its middle left the wall."""
+        wall, arc, was, stood = spot
+        at, c = self.middle_in(opening, wall), arc["c"]
+        off, now = math.dist(at, c), math.atan2(at[1] - c[1], at[0] - c[0])
+        along = (arc["sign"] * (now - arc["a0"])) % (2.0 * math.pi) * arc["r"]
+        length, hole, label = abs(arc["sweep"]) * arc["r"], self.hole(opening), "opening #%d %r" % (opening.id(), _ifc_text(opening.Name) or "")
+        if abs(off - was) > abs(arc["left"] - arc["right"]) / 2.0 + self.u(0.001) or (hole is None and along > length):
+            offset = (along - (hole["x"][1] - hole["x"][0]) / 2.0) * self.scale if hole is not None else None
+            fits = offset is not None and offset >= 0.0 and along * 2.0 * self.scale - offset <= length * self.scale
+            raise DataspatiumError("%s would stand %.3g m off the line of the curved wall %s; %s" % (
+                label, abs(off - was) * self.scale, self.element_label(wall),
+                "move_opening with offset %.4g lays it in the wall at the nearest place" % offset if fits else "move it along the wall with move_opening, or move the wall with it"))
+        wrap = lambda a: math.remainder(a, 2.0 * math.pi)  # noqa: E731
+        turns = [wrap(now - stood - angle)] + ([wrap(now - stood - angle + math.pi)] if abs(wrap(angle)) > 1e-9 else [])
+        turn = min(turns, key=abs)
+        if len(turns) > 1 and abs(turn) > math.pi / 4.0 - 1e-9:
+            raise DataspatiumError("%s would stand across the curved wall %s, turned %.3g degrees; turn the wall with it" % (label, self.element_label(wall), math.degrees(angle)))
+        if abs(turn) < 1e-9 and abs(off - was) < self.u(1e-6):
+            return
+        before, loose, pl = _cs_placement(opening.ObjectPlacement), self.loose_fillings(opening), opening.ObjectPlacement
+        cos, sin, k, W = math.cos(turn), math.sin(turn), was / off, _cs_placement(wall.ObjectPlacement)
+        to = (c[0] + (at[0] - c[0]) * k, c[1] + (at[1] - c[1]) * k)
+        t = [[cos, sin, 0.0], [-sin, cos, 0.0], [0.0, 0.0, 1.0], [to[0] - cos * at[0] + sin * at[1], to[1] - sin * at[0] - cos * at[1], 0.0]]
+        world = _cs_compose(W, _cs_compose(t, _cs_compose(_cs_invert(W), before)))
+        self.set_local(pl, _cs_compose(_cs_invert(_cs_placement(pl.PlacementRelTo)), world))
+        self.follow(opening, before, loose)
+        if hole is not None and len(turns) > 1 and turn != turns[0]:  # turned round: it reaches as far past the inner and the outer face as before
+            self.set_hole(self.hole(opening), y=(-hole["y"][1], -hole["y"][0]))
 
     def refill(self, f, done):
         """A door or window that moved along a wall the change set did not move (done: the walls fit_storey followed) bounds the wall's
@@ -30122,7 +30204,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         wall = self.host_of(f)
         if wall is None or wall.id() in done or not (f.is_a("IfcDoor") or f.is_a("IfcWindow")):
             return
-        mid = self.plan_point(f, float(getattr(f, "OverallWidth", None) or 0.0) / 2.0)
+        mid = self.fill_middle(f)
         tol = self.wall_thickness(wall) * self.scale / 2.0 + 0.05
         have = {b.RelatingSpace.id(): b for b in (getattr(f, "ProvidesBoundaries", None) or ()) if not self.is_second(b)}
         for b in list(getattr(wall, "ProvidesBoundaries", None) or ()):
@@ -32941,7 +33023,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         left, holders, going = [], {}, []  # ids of the placements and relationships the deleted products used, for afterwards
         for e in targets:
             eid = e.id()
-            parts = list({p.id(): p for p in self.parts_of(e) + self.nested_of(e) + ([] if contents == "move" else self.coverings_of(e)) + self.surface_features_of(e) + self.ports_of(e) + self.structure_below(e) + self.resources_nested(e)
+            parts = list({p.id(): p for p in self.parts_of(e) + self.nested_of(e) + ([] if contents == "move" else self.coverings_of(e)) + self.markings_of(e) + self.ports_of(e) + self.structure_below(e) + self.resources_nested(e)
                           if p.id() not in ids}.values())
             ids |= {p.id() for p in parts}
             # What fills their openings goes with them, or it hangs in the air: the element's own, since 1.127.1 its parts' too, such as the
@@ -33348,7 +33430,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         out = {r.RelatedOpeningElement.id() for r in (getattr(e, "HasOpenings", None) or ())}
         out |= {f.RelatedBuildingElement.id() for r in (getattr(e, "HasOpenings", None) or ()) for f in (getattr(r.RelatedOpeningElement, "HasFillings", None) or ())}
         out |= {f.RelatedBuildingElement.id() for f in (getattr(e, "HasFillings", None) or ())}
-        return out | {x.id() for x in self.parts_of(e) + self.nested_of(e) + self.coverings_of(e) + self.surface_features_of(e) + self.ports_of(e)}
+        return out | {x.id() for x in self.parts_of(e) + self.nested_of(e) + self.coverings_of(e) + self.markings_of(e) + self.ports_of(e)}
 
     @staticmethod
     def counted(items):
@@ -35373,6 +35455,10 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     def surface_features_of(self, e):
         """The surface features that adhere to an element (IfcRelAdheresToElement, IFC 4.3), which cannot exist without it."""
         return [f for r in (getattr(e, "HasSurfaceFeatures", None) or ()) for f in (r.RelatedSurfaceFeatures or ())]
+
+    def markings_of(self, e):
+        """The surface features on an element and on its parts and components, such as the lane line on a pavement's course, which go with it (1.130.0)."""
+        return [f for x in [e] + self.parts_of(e) + self.nested_of(e) for f in self.surface_features_of(x)]
 
     def flat_face(self, given, i):
         """create_surface_feature's face i as (its corners in metres, counter-clockwise seen from above where it is not upright, its area):
