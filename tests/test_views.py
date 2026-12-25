@@ -83,6 +83,29 @@ class ReferenceViewTest(unittest.TestCase):
         for o in self.copy.by_type("IfcOpeningElement"):
             self.assertEqual([r.RepresentationIdentifier for r in o.Representation.Representations], ["Reference"])
 
+    def test_a_hole_drilled_with_a_cylinder(self):
+        """The kernel leaves such a hole out without a word (P-1994, 1.128.0): the copy has it, with the body's own style, and so has its volume."""
+        import math
+        from ifcopenshell.util.representation import get_context
+        for name, less in (("IfcRightCircularCylinder", math.pi * 0.25 * 4), ("IfcRightCircularCone", math.pi * 0.25 * 7 / 3 * (1 - (3 / 7) ** 3))):
+            with self.subTest(name):
+                model, refs = building("MILLI")
+                plain, k = refs["new-8"], 1 / core.ChangeSet(model).scale
+                point = lambda *p: model.create_entity("IfcAxis2Placement3D", model.create_entity("IfcCartesianPoint", tuple(float(c * k) for c in p)))  # noqa: E731
+                block = model.create_entity("IfcBlock", point(0, 0, 0), 3 * k, 4 * k, 4 * k)
+                tool = model.create_entity(name, point(1.5, 2, 0), 7 * k, 0.5 * k)
+                [shape] = [r for r in plain.Representation.Representations if r.RepresentationIdentifier == "Body"]
+                item = model.create_entity("IfcBooleanResult", "DIFFERENCE", block, tool)
+                shape.Items, shape.RepresentationType, shape.ContextOfItems = [item], "CSG", get_context(model, "Model", "Body", "MODEL_VIEW")
+                style = model.create_entity("IfcSurfaceStyle", "Red", "BOTH", [model.create_entity("IfcSurfaceStyleShading", model.create_entity("IfcColourRgb", None, 1.0, 0.0, 0.0))])
+                model.create_entity("IfcStyledItem", item, [style], None)
+                self.assertAlmostEqual(core._view_volume(plain, False), 48 - less, 1)
+                copy, report = core.to_view(model)
+                made = copy.by_guid(plain.GlobalId)
+                self.assertEqual((body(made).RepresentationType, report["left"]), ("Tessellation", []))
+                self.assertAlmostEqual(volume(made), 48 - less, 1)
+                self.assertEqual(body(made).Items[0].StyledByItem[0].Styles[0].Name, "Red")
+
     def test_in_millimetres(self):
         model, refs = building("MILLI")
         copy, report = core.to_view(model)

@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.127.0"
+__version__ = "1.128.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1051,6 +1051,7 @@ LIMITS = {
     "max_section_holes": 20,
     "max_cross_sections": 500,
     "max_feature_faces": 5000,
+    "max_survey_points": 5000,
     "max_winders": 20,
     "max_spiral": 1080,
     "max_leader": 20,
@@ -1318,6 +1319,7 @@ OPERATION_FIELDS = {
     "relate_interference": "element other interference_type implied_order name:200 description:200 remove",
     "set_library": "ids library identification name location remove",
     "create_line": "name:200 points element description:200 object_type:200",
+    "create_annotation": "name:200 kind points faces element description:200 object_type:200",
     "set_line_events": "id superelevation(distance side value transition name:255) width(distance side value transition name:255) edges(side name:255)",
     "create_surface_feature": "name:200 element kind faces length object_type:200 description:200",
     "create_pavement": "ids name:200 kind object_type:200 description:200",
@@ -1596,6 +1598,39 @@ def _cs_ellipse(x0, z0, x1, z1, n=32):
     from shapely.geometry import Polygon
     k = math.sqrt(2.0 * math.pi / n / math.sin(2.0 * math.pi / n)) / 2.0
     return Polygon([((x0 + x1) / 2.0 + k * (x1 - x0) * math.cos(2.0 * math.pi * i / n), (z0 + z1) / 2.0 + k * (z1 - z0) * math.sin(2.0 * math.pi * i / n)) for i in range(n)])
+
+
+def _cs_noded(ring, nodes):
+    """A closed ring of (x, y) with the nodes (metres) that lie on its sides as corners of it, so that two faces share the edge between them."""
+    out = []
+    for a, b in zip(ring, ring[1:] + ring[:1]):
+        long, on = math.dist(a, b), []
+        for q in nodes:
+            t = ((q[0] - a[0]) * (b[0] - a[0]) + (q[1] - a[1]) * (b[1] - a[1])) / long if long > 0 else 0.0
+            if 1e-6 < t < long - 1e-6 and abs((q[0] - a[0]) * (b[1] - a[1]) - (q[1] - a[1]) * (b[0] - a[0])) / long < 1e-6:
+                on.append((t, q))
+        out += [a] + [q for _, q in sorted(on)] if long > 0 else []
+    return out
+
+
+def _cs_loops(rings):
+    """The edges that only one of the faces has whose rings of (x, y) are given, as closed loops, each the way its face goes round; None where
+    two loops meet in a corner."""
+    edges = {(a, b) for r in rings for a, b in zip(r, r[1:] + r[:1])}
+    lone = [(a, b) for a, b in edges if (b, a) not in edges]
+    after, loops = dict(lone), []
+    if len(after) != len(lone):
+        return None
+    for first in sorted(after):
+        if first not in after:
+            continue
+        loop = [first]
+        while after.get(loop[-1]) not in (None, first):
+            loop.append(after.pop(loop[-1]))
+        if after.pop(loop[-1], None) != first:
+            return None
+        loops.append(loop)
+    return loops
 
 
 def _cs_signed(points):
@@ -3525,13 +3560,13 @@ class _SolidForms:
     # -- falls toward drains (P-295)
     MAX_DRAINS, DRAIN_EDGE = LIMITS["slab_max_drains"], 0.05
 
-    def fall_solid(self, falls, pts, thickness):
+    def fall_solid(self, falls, pts, thickness, holes=()):
         """The body of a slab whose top falls toward drains (create_slab's falls), in the storey's plane with its edges at height 0, and
         what the report says of it: (IfcFacetedBrep, text). Every point of the slab falls to its nearest drain: the outline is parted
         along the lines midway between the drains, level at the edges' height as a ridge is, and each part is the triangles from its
         drain to its sides. fall is the least fall, in percent, along the longest way to a drain, depth the metres every drain lies
         below the edges, one of the two. underside level keeps the slab's underside plain, thickness thick at its edges; parallel lays it
-        thickness below the top, straight down."""
+        thickness below the top, straight down. holes (1.128.0) are the profile's, (x, y) corners each within the outline (holes_within)."""
         from shapely.geometry import Polygon
         if not isinstance(falls, dict):
             raise DataspatiumError("falls must be {drains, fall, depth, underside}")
@@ -3549,6 +3584,93 @@ class _SolidForms:
         poly = Polygon(pts)
         if not poly.is_valid or poly.area < 0.01:
             raise DataspatiumError("the outline of a slab with falls must be a polygon that does not cross itself, of at least 0.01 m²")
+        noded = self.fall_parts(drains, poly)
+        for i, d in enumerate(drains):
+            if any(Polygon(h).distance(_cs_shapely_point(d)) < self.DRAIN_EDGE for h in holes):
+                raise DataspatiumError("drain %d at [%g, %g] lies in a hole of the slab, or less than %g m from its edge" % (i + 1, d[0], d[1], self.DRAIN_EDGE))
+        depths = [depth if fall is None else fall / 100.0 * max(math.dist(d, p) for p in ring) for d, ring in zip(drains, noded)]
+        if level and max(depths) > thickness - 0.01:
+            raise DataspatiumError("the slab, %g m thick at its edges, is not deep enough for a drain %.3g m below them; make it thicker, the fall gentler, or its underside parallel" % (thickness, max(depths)))
+        sides = [(i, a, b) for i, ring in enumerate(noded) for a, b in zip(ring, ring[1:] + ring[:1])]
+        steep = max(h * math.dist(a, b) / ((a[0] - d[0]) * (b[1] - d[1]) - (a[1] - d[1]) * (b[0] - d[0])) for i, a, b in sides for d, h in [(drains[i], depths[i])])
+        if steep > math.tan(math.radians(self.MAX_SLAB_SLOPE)):
+            raise DataspatiumError("a drain close to the slab's edge makes its fall there steeper than %g degrees; give a smaller fall or depth" % self.MAX_SLAB_SLOPE)
+        points, z = {}, -thickness
+
+        def point(p, z):
+            if (p, z) not in points:
+                points[p, z] = self.point(self.u(p[0]), self.u(p[1]), self.u(z))
+            return points[p, z]
+        if holes:
+            faces = self.holed_falls(sides, drains, depths, holes, thickness, level)
+        else:
+            after = {a: b for _, a, b in sides if not any(x == b and y == a for _, x, y in sides)}  # the outline's sides: those no other part has
+            faces = [[(a, 0.0), (b, 0.0), (drains[i], -depths[i])] for i, a, b in sides] + [[(b, 0.0), (a, 0.0), (a, z), (b, z)] for a, b in after.items()]
+            if level:
+                first = next(iter(after))
+                ring = [first]
+                while after[ring[-1]] != first and len(ring) <= len(after):
+                    ring.append(after[ring[-1]])
+                faces.append([(p, z) for p in reversed(ring)])
+            else:
+                faces += [[(b, z), (a, z), (drains[i], z - depths[i])] for i, a, b in sides]
+            faces = [[f] for f in faces]
+        shell = self.m.createIfcClosedShell([self.m.createIfcFace([self.m.create_entity("IfcFaceBound" if k else "IfcFaceOuterBound", self.m.createIfcPolyLoop([point(p, h) for p, h in r]), True)
+                                                                   for k, r in enumerate(f)]) for f in faces])
+        gentle = min(h / max(math.dist(d, p) for p in ring) for d, h, ring in zip(drains, depths, noded))
+        return self.m.createIfcFacetedBrep(shell), "falls to %d drain%s %s m below its edges, %.3g %% at the least and %.3g %% at the most" % (
+            len(drains), "" if len(drains) == 1 else "s", ("%.4g" % depths[0]) if max(depths) - min(depths) < 5e-4 else "%.4g to %.4g" % (min(depths), max(depths)), 100.0 * gentle, 100.0 * steep)
+
+    def holed_falls(self, sides, drains, depths, holes, thickness, level):
+        """fall_solid's faces round holes through the slab (1.128.0), each its rings of ((x, y), height): the triangles of the top less the holes,
+        a side for each edge that only one of them has, and the underside."""
+        from shapely.geometry import Polygon
+        from shapely.geometry.polygon import orient
+        from shapely.ops import unary_union
+        cut, nodes, heights, top = unary_union([Polygon(h) for h in holes]), [], {}, []
+
+        def node(p):
+            for q in nodes:
+                if math.dist(p, q) < 1e-6:
+                    return q
+            nodes.append((round(p[0], 9) + 0.0, round(p[1], 9) + 0.0))
+            return nodes[-1]
+        for _, a, _b in sides:
+            heights[node(a)] = 0.0
+        for d, h in zip(drains, depths):
+            heights[node(d)] = -h
+        for h in holes:
+            for p in h:
+                node(p)
+        for i, a, b in sides:
+            d = drains[i]
+            part = Polygon([a, b, d]).difference(cut)
+            for g in getattr(part, "geoms", [part]):
+                if g.geom_type != "Polygon" or g.area < 1e-10:
+                    continue
+                g = orient(g)
+                rings = [[p for p, q in zip(r, r[1:] + r[:1]) if p != q] for r in ([node(p) for p in list(x.coords)[:-1]] for x in (g.exterior, *g.interiors))]
+                if len(rings[0]) > 2:
+                    top.append((a, b, d, depths[i], [r for r in rings if len(r) > 2]))
+        out = []
+        for a, b, d, h, rings in top:
+            rings = [_cs_noded(r, nodes) for r in rings]
+            out.append(rings)
+            for p in (p for r in rings for p in r):  # the height of the plane through a, b and the drain
+                heights.setdefault(p, round(-h * ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / ((b[0] - a[0]) * (d[1] - a[1]) - (b[1] - a[1]) * (d[0] - a[0])), 9) + 0.0)
+        loops = _cs_loops([r for f in out for r in f])
+        if loops is None:
+            raise DataspatiumError("the falls cannot be drawn round the holes of the slab, which meet each other in a corner")
+        low = lambda p: -thickness if level else heights[p] - thickness  # noqa: E731
+        faces = [[[(p, heights[p]) for p in r] for r in f] for f in out]
+        faces += [[[(b, heights[b]), (a, heights[a]), (a, low(a)), (b, low(b))]] for r in loops for a, b in zip(r, r[1:] + r[:1])]
+        under = [sorted(loops, key=_cs_signed, reverse=True)] if level else out
+        return faces + [[[(p, low(p)) for p in reversed(r)] for r in f] for f in under]
+
+    def fall_parts(self, drains, poly):
+        """The parts of a slab's outline (shapely, metres) by the drain they lie nearest, each a ring of (x, y) that has the corners the others
+        have on it; refused where a drain does not lie within the slab or sees not all of its part."""
+        from shapely.geometry import Polygon
         minx, miny, maxx, maxy = poly.bounds
         reach = 4.0 * (maxx - minx + maxy - miny) + 10.0
         rings = []
@@ -3569,6 +3691,7 @@ class _SolidForms:
             if part.geom_type != "Polygon":
                 part = None
             ring = list(part.exterior.coords)[:-1] if part is not None else []
+            ring = [p for p, q in zip(ring, ring[1:] + ring[:1]) if math.dist(p, q) >= 1e-6]  # a corner that an earlier parting left on the outline (1.128.0)
             if ring and not part.exterior.is_ccw:
                 ring.reverse()
             if part is None or any((a[0] - d[0]) * (b[1] - d[1]) - (a[1] - d[1]) * (b[0] - d[0]) < 1e-6 for a, b in zip(ring, ring[1:] + ring[:1])):
@@ -3583,52 +3706,13 @@ class _SolidForms:
                     return q
             corners.append((round(p[0], 9) + 0.0, round(p[1], 9) + 0.0))
             return corners[-1]
-        rings = [[corner(p) for p in ring] for ring in rings]
-        noded = []
-        for ring in rings:
-            out = []
-            for a, b in zip(ring, ring[1:] + ring[:1]):
-                long = math.dist(a, b)
-                on = []
-                for q in corners:
-                    t = ((q[0] - a[0]) * (b[0] - a[0]) + (q[1] - a[1]) * (b[1] - a[1])) / long if long > 0 else 0.0
-                    if 1e-6 < t < long - 1e-6 and abs((q[0] - a[0]) * (b[1] - a[1]) - (q[1] - a[1]) * (b[0] - a[0])) / long < 1e-6:
-                        on.append((t, q))
-                out += [a] + [q for _, q in sorted(on)] if long > 0 else []
-            noded.append(out)
-        depths = [depth if fall is None else fall / 100.0 * max(math.dist(d, p) for p in ring) for d, ring in zip(drains, noded)]
-        if level and max(depths) > thickness - 0.01:
-            raise DataspatiumError("the slab, %g m thick at its edges, is not deep enough for a drain %.3g m below them; make it thicker, the fall gentler, or its underside parallel" % (thickness, max(depths)))
-        sides = [(i, a, b) for i, ring in enumerate(noded) for a, b in zip(ring, ring[1:] + ring[:1])]
-        steep = max(h * math.dist(a, b) / ((a[0] - d[0]) * (b[1] - d[1]) - (a[1] - d[1]) * (b[0] - d[0])) for i, a, b in sides for d, h in [(drains[i], depths[i])])
-        if steep > math.tan(math.radians(self.MAX_SLAB_SLOPE)):
-            raise DataspatiumError("a drain close to the slab's edge makes its fall there steeper than %g degrees; give a smaller fall or depth" % self.MAX_SLAB_SLOPE)
-        after = {a: b for _, a, b in sides if not any(x == b and y == a for _, x, y in sides)}  # the outline's sides: those no other part has
-        points = {}
-
-        def point(p, z):
-            if (p, z) not in points:
-                points[p, z] = self.point(self.u(p[0]), self.u(p[1]), self.u(z))
-            return points[p, z]
-        z = -thickness
-        faces = [[(a, 0.0), (b, 0.0), (drains[i], -depths[i])] for i, a, b in sides] + [[(b, 0.0), (a, 0.0), (a, z), (b, z)] for a, b in after.items()]
-        if level:
-            first = next(iter(after))
-            ring = [first]
-            while after[ring[-1]] != first and len(ring) <= len(after):
-                ring.append(after[ring[-1]])
-            faces.append([(p, z) for p in reversed(ring)])
-        else:
-            faces += [[(b, z), (a, z), (drains[i], z - depths[i])] for i, a, b in sides]
-        shell = self.m.createIfcClosedShell([self.m.createIfcFace([self.m.createIfcFaceOuterBound(self.m.createIfcPolyLoop([point(p, h) for p, h in f]), True)]) for f in faces])
-        gentle = min(h / max(math.dist(d, p) for p in ring) for d, h, ring in zip(drains, depths, noded))
-        return self.m.createIfcFacetedBrep(shell), "falls to %d drain%s %s m below its edges, %.3g %% at the least and %.3g %% at the most" % (
-            len(drains), "" if len(drains) == 1 else "s", ("%.4g" % depths[0]) if max(depths) - min(depths) < 5e-4 else "%.4g to %.4g" % (min(depths), max(depths)), 100.0 * gentle, 100.0 * steep)
+        return [_cs_noded([corner(p) for p in ring], corners) for ring in rings]
 
     def falls_body(self, slab):
         """A slab of create_slab's form with falls, read from its body: {"top": its top's triangles, "under": its underside's polygons, "z":
-        its edges' height, "thickness", "level": whether its underside is, "deep": the lowest drain below the edges, "outline" (shapely)},
-        in its own coordinates (file units); None for another form."""
+        its edges' height, "thickness", "level": whether its underside is, "deep": the lowest drain below the edges, "outline" (shapely),
+        "holes": the corners of each hole through it, which its triangles run over (1.128.0)}, in its own coordinates (file units); None for
+        another form."""
         from shapely.geometry import Polygon
         _, item = self.body_item(slab)
         if item is None or item.is_a() != "IfcFacetedBrep" or not self.movable(slab):
@@ -3638,12 +3722,65 @@ class _SolidForms:
             return None
         top, under = [], []
         for f in item.Outer.CfsFaces:
-            if len(f.Bounds) != 1 or not f.Bounds[0].Bound.is_a("IfcPolyLoop"):
+            if not all(b.Bound.is_a("IfcPolyLoop") for b in f.Bounds):
                 return None
-            pts = [tuple(float(c) for c in p.Coordinates) for p in f.Bounds[0].Bound.Polygon]
-            up = sum(a[0] * b[1] - a[1] * b[0] for a, b in zip(pts, pts[1:] + pts[:1])) / 2.0
+            rings = [[tuple(float(c) for c in p.Coordinates) for p in b.Bound.Polygon] for b in sorted(f.Bounds, key=lambda b: not b.is_a("IfcFaceOuterBound"))]
+            up = _cs_signed(rings[0])
             if abs(up) * self.scale ** 2 > 1e-8:
-                (top if up > 0 else under).append(pts)
+                (top if up > 0 else under).append(rings)
+        if not top or not under:
+            return None
+        if all(len(f) == 1 for f in top + under):
+            got = self.plain_falls_body([f[0] for f in top], [f[0] for f in under])
+            if got is not None:
+                return got
+        return self.holed_falls_body(top, under)
+
+    def holed_falls_body(self, top, under):
+        """falls_body of a slab with holes through it (holed_falls), from the faces of its top and its underside, each its rings of points: the
+        triangles are those that fall_parts gives its outline and drains, when every corner of the top lies on them."""
+        from shapely.geometry import Polygon
+        s, tol = self.scale, self.u(1e-5)
+        z = {p[:2]: p[2] for f in top for r in f for p in r}
+        loops = _cs_loops([[p[:2] for p in r] for f in top for r in f])
+        outer = [r for r in loops or () if _cs_signed(r) > 0]
+        if len(outer) != 1 or len(loops) < 2 or not Polygon(outer[0]).is_valid:
+            return None
+        edge, high = {p for r in loops for p in r}, max(z.values())
+        drains = [p for p in z if p not in edge and z[p] < high - tol]
+        if any(abs(z[p] - high) > tol for p in outer[0]) or not 1 <= len(drains) <= self.MAX_DRAINS:
+            return None
+        try:
+            parts = self.fall_parts([(x * s, y * s) for x, y in drains], Polygon([(x * s, y * s) for x, y in outer[0]]))
+        except DataspatiumError:
+            return None
+        tris = [[(a[0] / s, a[1] / s, high), (b[0] / s, b[1] / s, high), d + (z[d],)] for d, ring in zip(drains, parts) for a, b in zip(ring, ring[1:] + ring[:1])]
+
+        def lies(p):
+            for a, b, d in tris:
+                whole = _cs_signed([a, b, d])
+                share = [_cs_signed([p, b, d]) / whole, _cs_signed([a, p, d]) / whole, _cs_signed([a, b, p]) / whole]
+                if min(share) > -1e-6 and abs(high + share[2] * (d[2] - high) - z[p]) <= tol:
+                    return True
+            return False
+        if not all(lies(p) for p in z):
+            return None
+        below = [p for f in under for r in f for p in r]
+        low = max(p[2] for p in below)
+        level = all(abs(p[2] - low) <= tol for p in below)
+        if low >= high - tol or not level and any(p[:2] not in z or abs(z[p[:2]] - p[2] - (high - low)) > tol for p in below):
+            return None
+        holes = []
+        for r in loops:
+            if r is not outer[0]:  # without the corners that only its sides' heights ask for
+                r = r[::-1]
+                holes.append([b for a, b, c in zip(r[-1:] + r[:-1], r, r[1:] + r[:1]) if abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) > self.u(1e-6) * math.dist(a, c)])
+        flat = [[p + (low,) for p in reversed(outer[0])]] if level else [[(p[0], p[1], p[2] - (high - low)) for p in reversed(t)] for t in tris]
+        return {"top": tris, "under": flat, "z": high, "thickness": high - low, "level": level, "deep": high - min(z.values()), "outline": Polygon(outer[0]), "holes": holes}
+
+    def plain_falls_body(self, top, under):
+        """falls_body of a slab without holes, from the polygons of its top and its underside."""
+        from shapely.geometry import Polygon
         tol = self.u(1e-6)
         high = max((p[2] for t in top for p in t), default=None)
         if len(top) < 3 or any(len(t) != 3 or sum(abs(p[2] - high) < tol for p in t) != 2 for t in top):
@@ -3667,7 +3804,7 @@ class _SolidForms:
             ring.append(rim[ring[-1]][0])
         if len(ring) < 3 or len(ring) != len(rim) or not Polygon(ring).is_valid:
             return None
-        return {"top": top, "under": under, "z": high, "thickness": high - low, "level": level, "deep": high - min(p[2] for t in top for p in t), "outline": Polygon(ring)}
+        return {"top": top, "under": under, "z": high, "thickness": high - low, "level": level, "deep": high - min(p[2] for t in top for p in t), "outline": Polygon(ring), "holes": []}
 
     def qto_falls(self, slab, f):
         """qto_slab for a slab with falls: its plan area and perimeter, the volume between its top and its underside, Width where that is the
@@ -3689,6 +3826,9 @@ class _SolidForms:
                 total += part.area * (_cs_plane_z(a, n, part.centroid.x, part.centroid.y) if abs(n[2]) > 1e-12 else a[2])
             return total
         area, volume = f["outline"].area * s * s, (under(f["top"], None) - under(f["under"], None)) * s ** 3
+        own = unary_union([Polygon(h) for h in f["holes"]]) if f["holes"] else None
+        if own is not None:
+            area, volume = area - own.area * s * s, volume - (under(f["top"], own) - under(f["under"], own)) * s ** 3
         values = {"Perimeter": ("length", f["outline"].length * s), "GrossArea": ("area", area), "GrossVolume": ("volume", volume)}
         if not f["level"]:
             values["Width"] = ("length", f["thickness"] * s)
@@ -3699,6 +3839,8 @@ class _SolidForms:
                 return values
             holes.append(got[0].intersection(Polygon([(x, y) for x, y in f["outline"].exterior.coords])))
         cut = unary_union(holes) if holes else None
+        if cut is not None and own is not None:
+            cut = cut.difference(own)
         gone = (cut.area * s * s, (under(f["top"], cut) - under(f["under"], cut)) * s ** 3) if cut is not None else (0.0, 0.0)
         values.update({"NetArea": ("area", area - gone[0]), "NetVolume": ("volume", volume - gone[1])})
         return values
@@ -4492,28 +4634,30 @@ class _SolidForms:
 
 
     # -- form changes: sloping slabs, openings in slabs and recesses (P-74)
-    def sloped_solid(self, pts, sloped, thickness, lift=0.0):
+    def sloped_solid(self, pts, sloped, thickness, lift=0.0, holes=()):
         """The body of a slab with a sloping top (slab_slope) over pts, in the storey's plane (metres), its top lift metres higher: the top
-        drawn in its plane and extruded straight down, so that its edges stay plumb."""
+        drawn in its plane and extruded straight down, so that its edges stay plumb, as those of its holes (1.128.0) do."""
         rise_to, angle, height = sloped
         pitch = math.radians(angle)
         fall = (-rise_to[0], -rise_to[1])
         sin, cos = math.sin(pitch), math.cos(pitch)
-        return self.plane_solid([(x, y, lift + height(x, y)) for x, y in pts], (fall[0] * sin, fall[1] * sin, cos), (-fall[1], fall[0], 0.0), thickness / cos, (0.0, -sin, -cos))
+        up = lambda r: [(x, y, lift + height(x, y)) for x, y in r]  # noqa: E731
+        return self.plane_solid(up(pts), (fall[0] * sin, fall[1] * sin, cos), (-fall[1], fall[0], 0.0), thickness / cos, (0.0, -sin, -cos), [up(h) for h in holes])
 
     def sloped_frame(self, slab):
         """A slab of create_slab's sloping form as edit_element reads it: {"rel": its placement in the storey, "outline", "sloped":
         slab_slope's (direction, angle, height above the slab's own zero), "thickness", "at": a point where its top lies at that
-        zero}, in metres in the storey's plane; else the refusal of cannot."""
+        zero, "holes": its profile's, with the arcs as chords (1.128.0)}, in metres in the storey's plane; else the refusal of cannot."""
         s = self.scale
         rep, item = self.body_item(slab)
         storey = self.container(slab)
         S, P = _cs_placement(storey.ObjectPlacement) if storey is not None else None, _cs_placement(getattr(slab, "ObjectPlacement", None))
-        pts = _cs_profile_points(item.SweptArea) if self.sloping_slab(slab) and item.SweptArea.is_a() == "IfcArbitraryClosedProfileDef" else []
+        pts = _cs_profile_points(item.SweptArea) if self.sloping_slab(slab) and item.SweptArea.is_a() in ("IfcArbitraryClosedProfileDef", "IfcArbitraryProfileDefWithVoids") else []
+        inner = [_cs_hole_corners(c) for c in getattr(item.SweptArea, "InnerCurves", None) or ()] if len(pts) > 2 else []
         why = None
         if S is None or P is None:
             why = "it is in no storey, or its placement cannot be read"
-        elif len(pts) < 3:
+        elif len(pts) < 3 or not all(inner):
             why = "its body is not one outline of straight edges in a sloping plane, extruded straight up or down"
         if why:
             raise self.cannot(slab, why, "create_slab")
@@ -4530,7 +4674,7 @@ class _SolidForms:
         low = min(top, key=lambda q: q[2])
         at = (low[0] - to[0] * low[2] / tan, low[1] - to[1] * low[2] / tan)
         return {"rel": rel, "rep": rep, "item": item, "outline": [q[:2] for q in top], "sloped": (to, math.degrees(math.atan(tan)), lambda x, y: (x * to[0] + y * to[1] - base) * tan),
-                "thickness": float(item.Depth) * s * abs(n[2]), "at": at}
+                "holes": [[tuple(c * s for c in _cs_at(M, (x, y, 0.0))[:2]) for x, y in _cs_chords(h)] for h in inner], "thickness": float(item.Depth) * s * abs(n[2]), "at": at}
 
     def edit_sloped_slab(self, slab, op):
         """edit_element on a slab whose top slopes, or that slope makes slope: outline over the same plane, slope as create_slab's, thickness
@@ -4538,9 +4682,9 @@ class _SolidForms:
         if self.sloping_slab(slab):
             f, lift = self.sloped_frame(slab), 0.0
         else:
-            g = self.slab_frame(slab)
+            g = self.slab_frame(slab, True)
             rep, item = self.body_item(slab)
-            f = {"rel": _cs_compose(g["M"], _cs_invert(_cs_axes(item.Position))), "rep": rep, "item": item, "outline": g["outline"], "corners": g["corners"], "thickness": g["thickness"], "sloped": None}
+            f = {"rel": _cs_compose(g["M"], _cs_invert(_cs_axes(item.Position))), "rep": rep, "item": item, "outline": g["outline"], "corners": g["corners"], "holes": g["holes"], "thickness": g["thickness"], "sloped": None}
             lift = g["top"] * self.scale
         thickness, typ = self.edit_thickness(slab, op, "slab", f["thickness"])
         pts = f["outline"]
@@ -4549,7 +4693,8 @@ class _SolidForms:
         elif _cs_curved(f.get("corners", ())):
             pts = self.straight_pieces(f["corners"], "the slab's top is not level")
         sloped = self.slab_slope(op["slope"], pts) if op.get("slope") is not None else f["sloped"]
-        solid = self.sloped_solid(pts, sloped, thickness, lift)
+        self.holes_within(pts, f["holes"], self.element_label(slab))
+        solid = self.sloped_solid(pts, sloped, thickness, lift, [self.straight_pieces(h, "the slab's top is not level") for h in f["holes"]])
         back = _cs_invert(f["rel"])
         back = _cs_compose(back, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, f["rel"][3][2]]])
         position = solid.Position
@@ -7234,16 +7379,32 @@ class _Shapes:
     def kept_holes(self, profile, corners, label):
         """The holes of a profile (its InnerCurves), which keep their places when its outline becomes `corners` (file units, in its own plane;
         1.127.0); refused where one would come outside the new outline or touch it, or cannot be read."""
-        from shapely.geometry import Polygon
         curves = list(getattr(profile, "InnerCurves", None) or ())
         rings = [_cs_hole_corners(c) for c in curves]
         if not all(rings):
             raise DataspatiumError("the profile of %s has a hole whose form cannot be read, so it keeps its outline" % label)
-        plane = lambda r: Polygon([(x * self.scale, y * self.scale) for x, y in _cs_chords(r)])  # noqa: E731
-        area = plane(corners)
-        if any(not area.contains(h) or h.distance(area.exterior) < OUTLINE_MERGE for h in map(plane, rings)):
-            raise DataspatiumError("a hole in the profile of %s would come outside the new outline or touch its edge: the holes keep their places, so give an outline round them" % label)
+        metres = lambda r: _cs_moved(r, lambda x, y: (x * self.scale, y * self.scale))  # noqa: E731
+        self.holes_within(metres(corners), [metres(r) for r in rings], label)
         return curves
+
+    @staticmethod
+    def holes_within(corners, holes, label):
+        """Refuse an outline that one of the holes, which keep their places, would come outside or touch (metres)."""
+        from shapely.geometry import Polygon
+        area = Polygon(_cs_chords(corners)) if holes else None
+        if any(not area.contains(h) or h.distance(area.exterior) < OUTLINE_MERGE for h in (Polygon(_cs_chords(r)) for r in holes)):
+            raise DataspatiumError("a hole in the profile of %s would come outside the new outline or touch its edge: the holes keep their places, so give an outline round them" % label)
+
+    def hole_curve(self, corners):
+        """A hole of a profile (file units) as a curve: a whole circle as an IfcCircle, else as outline_curve draws an outline."""
+        circle = _cs_whole_circle(corners)
+        if circle is None:
+            return self.outline_curve(corners)
+        return self.m.createIfcCircle(self.m.createIfcAxis2Placement2D(self.point(*[round(c, 9) + 0.0 for c in circle[0]]), None), round(circle[1], 9))
+
+    def holed_profile(self, outer, inner):
+        """An arbitrary profile of a curve and its holes' curves, of the class that takes them."""
+        return self.m.createIfcArbitraryProfileDefWithVoids("AREA", None, outer, inner) if inner else self.m.createIfcArbitraryClosedProfileDef("AREA", None, outer)
 
     def edit_shape(self, e, op):
         """edit_element on an element of one extruded profile (shape_frame). shape gives other sizes of its profile, a field at a time, or with
@@ -8204,7 +8365,8 @@ class _FormsBack:
         first = next(iter(depths))
         falls = {"drains": [plan(d) for d in depths], "fall": None if same else round(100.0 * depths[first] / longest[first], 6), "depth": round(depths[first], 9) if same else None,
                  "underside": "level" if got["level"] else "parallel"}
-        return {"falls": falls, "outline": [plan(p) for p in list(got["outline"].exterior.coords)[:-1]], "thickness": got["thickness"] * s, "zero": got["z"]}
+        return {"falls": falls, "outline": [plan(p) for p in list(got["outline"].exterior.coords)[:-1]], "holes": [[plan(p) for p in h] for h in got["holes"]],
+                "thickness": got["thickness"] * s, "zero": got["z"]}
 
     def slab_rel(self, slab):
         """A slab's placement in its storey's plane (file units); the refusal of cannot for one in no storey or that does not lie level there."""
@@ -8226,7 +8388,7 @@ class _FormsBack:
         if had is None and self.sloping_slab(slab):
             now = dict(self.sloped_frame(slab), zero=0.0)
         elif had is None:
-            now = self.slab_frame(slab)
+            now = self.slab_frame(slab, True)
             now["zero"] = now["top"]
             if level:
                 raise DataspatiumError("slab %s is level already" % self.element_label(slab))
@@ -8239,6 +8401,7 @@ class _FormsBack:
         thickness, typ = self.edit_thickness(slab, op, "slab", now["thickness"])
         corners = (now.get("corners") or now["outline"]) if op.get("outline") is None else self.shape_outline(op["outline"], True)
         pts = _cs_chords(corners) if falls is None else self.straight_pieces(corners, "the slab's top is not level")
+        self.holes_within(pts, now["holes"], self.element_label(slab))
         back = _cs_invert(rel)
         local = lambda x, y, z=0.0: [round(c, 9) + 0.0 for c in (*_cs_at(back, (x, y, rel[3][2]))[:2], z + now["zero"])]
         if falls is not None:
@@ -8247,13 +8410,14 @@ class _FormsBack:
                 raise DataspatiumError("the layers of slab %s are of one thickness all over: give falls.underside parallel" % self.element_label(slab))
             if any(h["kind"] != "through" for h in self.slab_holes(slab)):
                 raise DataspatiumError("slab %s has a recess, which would have no one depth under a top with falls; delete the recess first" % self.element_label(slab))
-            solid, told = self.fall_solid(falls, pts, thickness)
-            for p in {p.id(): p for f in solid.Outer.CfsFaces for p in f.Bounds[0].Bound.Polygon}.values():
+            solid, told = self.fall_solid(falls, pts, thickness, [self.straight_pieces(h, "the slab's top is not level") for h in now["holes"]])
+            for p in {p.id(): p for f in solid.Outer.CfsFaces for b in f.Bounds for p in b.Bound.Polygon}.values():
                 p.Coordinates = local(*p.Coordinates)
             self.notes.append("slab %s %s" % (_ifc_text(slab.Name), told))
         else:
             z = round(now["zero"] - self.u(thickness), 9)
-            profile = self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.outline_curve(_cs_moved(corners, lambda x, y: tuple(local(self.u(x), self.u(y))[:2]))))
+            flat = lambda r: _cs_moved(r, lambda x, y: tuple(local(self.u(x), self.u(y))[:2]))  # noqa: E731
+            profile = self.holed_profile(self.outline_curve(flat(corners)), [self.hole_curve(flat(h)) for h in now["holes"]])
             solid = self.m.createIfcExtrudedAreaSolid(profile, self.axis3(0, 0, z), self.direction(0, 0, 1), round(self.u(thickness), 9))
         self.replace_item(rep, item, solid)
         rep.RepresentationType = "Brep" if falls is not None else "SweptSolid"
@@ -18463,7 +18627,9 @@ class _Takeovers:
         scale = self.length_scale(lib["file"])
         frames = {}
         for x, _w in parts:
-            m = _cs_placement(getattr(x, "ObjectPlacement", None))
+            if getattr(x, "ObjectPlacement", None) is None:  # 1.128.0
+                raise DataspatiumError("%s %r in the library has no placement, so it has no place to be moved from and cannot be placed here" % (x.is_a(), _ifc_text(x.Name)))
+            m = _cs_placement(x.ObjectPlacement)
             if m is None:
                 raise DataspatiumError("the placement of %s %r in the library cannot be read, so it cannot be placed here" % (x.is_a(), _ifc_text(x.Name)))
             frames[x.id()] = [m[0], m[1], m[2], [c * scale for c in m[3]]]
@@ -22385,7 +22551,9 @@ class _SlabSplits:
             self.seat(x)
             self.own_shapes(x)
         falls = self.slab_falls(slab)
-        f = falls or (self.sloped_frame(slab) if self.sloping_slab(slab) else self.slab_frame(slab))
+        f = falls or (self.sloped_frame(slab) if self.sloping_slab(slab) else self.slab_frame(slab, True))
+        if f["holes"]:
+            raise self.cannot(slab, "its body is one outline with holes, which a cut would open", "create_slab")
         label, frame = self.element_label(slab), _cs_placement(self.container(slab).ObjectPlacement)
         self.straight_pieces(f.get("corners", ()), "the slab is split")
         rings = self.slab_cut(slab, [tuple(p) for p in f["outline"]], op.get("line"))
@@ -23761,9 +23929,15 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     Since 1.127.0 (catalogue 1.109.0):
         edit_element's outline keeps the holes of a profile that has them, and is refused where one would come outside it or touch its edge.
         a corner under 60 degrees where a wall leans or curves is mitred and its point cut off, as one of upright straight walls is.
+
+    Since 1.128.0 (catalogue 1.110.0):
+        create_annotation {name, kind, points, faces, element, description, object_type}: points or an area that say something and are no
+            building part, such as surveyed points or the ground a vehicle sweeps, as an IfcAnnotation.
+        edit_element's slope, falls and level, mirror_elements, extend_walls and change_type take a slab whose profile has holes, which keep
+            their places; split_slab refuses one.
     """
 
-    CREATES = ("create_wall", "create_line", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "create_surface_layer", "array_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
+    CREATES = ("create_wall", "create_line", "create_annotation", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "create_surface_layer", "array_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -26222,7 +26396,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             if f is None:
                 return None
             at = [_cs_at(m, (x, y, f["z"])) for x, y in list(f["outline"].exterior.coords)[:-1]]
-            return Polygon([(q[0] * s, q[1] * s) for q in at]), (at[0][2] - f["thickness"]) * s, at[0][2] * s
+            inner = [[(q[0] * s, q[1] * s) for q in (_cs_at(m, (x, y, f["z"])) for x, y in h)] for h in f["holes"]]
+            return Polygon([(q[0] * s, q[1] * s) for q in at], inner), (at[0][2] - f["thickness"]) * s, at[0][2] * s
         if len(items) != 1 or not items[0].is_a("IfcExtrudedAreaSolid"):
             return None
         profile = items[0].SweptArea
@@ -28377,13 +28552,26 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             elif self.edit_kind(e) == "slab":
                 holes = self.slab_holes(e)
                 if self.sloping_slab(e) or self.falls_body(e) is not None:  # catalogue 1.34.0: its exact mirror image, placed in its frame's and its shape mirrored
+                    if not self.movable(e):
+                        raise DataspatiumError("element %d has no local placement to mirror" % e.id())
                     plane, pl = self.plane_of(e), e.ObjectPlacement
                     R = _cs_compose(plane, _cs_compose(reflection, _cs_invert(plane)))
                     self.set_local(pl, _cs_compose(_cs_invert(_cs_placement(pl.PlacementRelTo)), _cs_compose(R, _cs_compose(_cs_placement(pl), self.MIRROR_X))))
                     self.mirror_shape(e, 0.0)
                 else:
-                    f = self.slab_frame(e)
-                    self.edit_slab(e, {"outline": _cs_moved(_cs_reversed(f["corners"]), lambda x, y: mirrored((x, y)))})
+                    f = self.slab_frame(e, True)
+                    image = lambda r: _cs_moved(_cs_reversed(r), lambda x, y: mirrored((x, y)))  # noqa: E731
+                    if f["holes"]:  # 1.128.0: both drawn anew, since edit_slab keeps the holes where they are
+                        back, held = _cs_invert(f["M"]), self.hold_nested([e])
+                        own = lambda r: _cs_moved(image(r), lambda x, y: tuple(round(c, 9) for c in _cs_at(back, (self.u(x), self.u(y), f["M"][3][2]))[:2]))  # noqa: E731
+                        profile = self.own(f["item"], "SweptArea")
+                        old = [profile.OuterCurve, *profile.InnerCurves]
+                        profile.OuterCurve, profile.InnerCurves = self.outline_curve(own(f["corners"])), [self.hole_curve(own(h)) for h in f["holes"]]
+                        for x in old:
+                            self.drop(x)
+                        self.settle_nested(held, [e])
+                    else:
+                        self.edit_slab(e, {"outline": image(f["corners"])})
                 for h in holes:  # its openings where their mirror images lie (1.33.0)
                     h["plan"] = _cs_moved(_cs_reversed(h["plan"]), lambda x, y: mirrored((x, y)))
                 self.refit_slab_holes(e, holes)
@@ -30278,14 +30466,14 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         fx, fy = fall
         return self.plane_solid(pts, (fx * sin, fy * sin, cos), (-fy, fx, 0.0), thickness / cos, (0.0, sin, cos))
 
-    def plane_solid(self, pts, normal, xdir, depth, direction=(0.0, 0.0, 1.0)):
+    def plane_solid(self, pts, normal, xdir, depth, direction=(0.0, 0.0, 1.0), holes=()):
         """An IfcExtrudedAreaSolid of a planar polygon through 3D points (metres, in the element's coordinates): the profile in the
         plane through the first point with Axis normal and RefDirection xdir (its y is normal x xdir), extruded depth metres along
-        direction, given in the plane's axes (default: straight out of the plane, toward normal)."""
+        direction, given in the plane's axes (default: straight out of the plane, toward normal). holes are polygons in the same plane."""
         ydir = _cs_cross(normal, xdir)
         o = pts[0]
-        face = [[self.u(_cs_dot([q[k] - o[k] for k in range(3)], axis)) for axis in (xdir, ydir)] for q in pts]
-        profile = self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.closed(face))
+        face = lambda ring: self.closed([[self.u(_cs_dot([q[k] - o[k] for k in range(3)], axis)) for axis in (xdir, ydir)] for q in ring])  # noqa: E731
+        profile = self.holed_profile(face(pts), [face(h) for h in holes])
         position = self.m.createIfcAxis2Placement3D(self.point(self.u(o[0]), self.u(o[1]), self.u(o[2])), self.direction(*normal), self.direction(*xdir))
         return self.m.createIfcExtrudedAreaSolid(profile, position, self.direction(*direction), self.u(depth))
 
@@ -30626,7 +30814,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             return
         if kind != "slab":
             raise DataspatiumError("%s #%d %r is not a slab: extend_walls extends walls to a slab" % (slab.is_a(), slab.id(), _ifc_text(getattr(slab, "Name", None)) or ""))
-        g = self.slab_frame(slab)
+        from shapely.geometry import Polygon
+        g = self.slab_frame(slab, True)
         P = _cs_placement(slab.ObjectPlacement)
         walls = self.elements(op)
         if len({w.id() for w in walls}) != len(walls):
@@ -30639,9 +30828,10 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             B = _cs_compose(_cs_compose(_cs_invert(f["S"]), P), _cs_axes(g["item"].Position))  # the slab's body in the wall's storey
             under = B[3][2]
             T = _cs_compose(_cs_invert(f["S"]), _cs_placement(self.container(slab).ObjectPlacement))
-            outline = [(q[0] * self.scale, q[1] * self.scale) for q in (_cs_at(T, (x / self.scale, y / self.scale, 0.0)) for x, y in g["outline"])]
+            there = lambda r: [(q[0] * self.scale, q[1] * self.scale) for q in (_cs_at(T, (x / self.scale, y / self.scale, 0.0)) for x, y in _cs_chords(r))]  # noqa: E731
+            outline = there(g["corners"])
             mid = f.get("through") or ((f["start"][0] + f["end"][0]) / 2.0, (f["start"][1] + f["end"][1]) / 2.0)
-            if not _cs_in_or_near(outline, mid, f["thickness"] / 2.0 + 0.001):
+            if not _cs_in_or_near(outline, mid, f["thickness"] / 2.0 + 0.001) or any(Polygon(there(h)).contains(_cs_shapely_point(mid)) for h in g["holes"]):
                 raise DataspatiumError("wall #%d does not stand under slab #%d" % (w.id(), slab.id()))
             height = (under - f["z"] - f["form"]["base"]) * self.scale
             if height < self.MIN_WALL:
@@ -31088,7 +31278,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         inv = _cs_invert(_cs_placement(target))
         for x in [opening] + [fr.RelatedBuildingElement for fr in (getattr(opening, "HasFillings", None) or ())]:
             pl = getattr(x, "ObjectPlacement", None)
-            if pl is None or not pl.is_a("IfcLocalPlacement") or pl.PlacementRelTo is None or pl.PlacementRelTo.id() != old.ObjectPlacement.id():
+            if pl is None or not pl.is_a("IfcLocalPlacement") or pl.PlacementRelTo is None or pl.PlacementRelTo != old.ObjectPlacement:
                 continue
             world = _cs_placement(pl)
             pl.PlacementRelTo = target
@@ -34578,7 +34768,6 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         kept), 3D in the Model context's Annotation sub-context (GeometricSet), placed at its first point. element says what it belongs to
         (line_belongs): a spatial structure element contains it, an element, a zone or an alignment has it assigned (IfcRelAssignsToProduct);
         null is the site. object_type (its ObjectType) says what the line is, in IFC 4.3 with PredefinedType USERDEFINED, without it NOTDEFINED."""
-        import ifcopenshell.guid
         name = str(op.get("name") or "").strip()[:self.IFC_TEXT]
         if not name:
             raise DataspatiumError("a line needs a name")
@@ -34586,23 +34775,72 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         product, home = self.line_belongs(op.get("element"))
         said = {k: str(op.get(k) or "").strip()[:self.IFC_TEXT] or None for k in ("description", "object_type")}
         x0, y0, z0 = pts[0]
-        parent = getattr(home, "ObjectPlacement", None)
         e = self.root("IfcAnnotation", name)
         e.Description, e.ObjectType = said["description"], said["object_type"]
         if _ifc_enum_items(self.check_class("IfcAnnotation")) is not None:
             self.predefined(e, "USERDEFINED" if said["object_type"] else "NOTDEFINED")
-        e.ObjectPlacement = (self.project_placement(parent, x0, y0, z0) if _cs_placement(parent) is not None
-                             else self.placement(None, self.u(x0), self.u(y0), self.u(z0)))
         curve = self.annotation_curve([(self.u(x - x0), self.u(y - y0), self.u(z - z0)) for x, y, z in pts])
-        e.Representation = self.m.createIfcProductDefinitionShape(None, None, [self.m.createIfcShapeRepresentation(
-            self.model_annotation_context(), "Annotation", "GeometricSet", [self.m.createIfcGeometricCurveSet([curve])])])
+        self.lay_annotation(e, pts[0], self.m.createIfcGeometricCurveSet([curve]), "GeometricSet", product, home)
+        self.notes.append("the line %r of %d points is %g m long and falls %g m, in %s" % (
+            name, len(pts), round(sum(math.dist(a, b) for a, b in zip(pts, pts[1:])), 3), round(z0 - pts[-1][2], 3) + 0.0, self.home_label(home)))
+
+    MAX_SURVEY_POINTS = LIMITS["max_survey_points"]
+
+    def op_create_annotation(self, op):
+        """Points or an area that say something and are no building part (1.128.0): an IfcAnnotation with a ref, named (name), of points (points,
+        [x, y, z] in metres in the project's coordinates, such as those a surveyor measured) or of an area (faces, create_surface_feature's
+        flat ones, such as the ground a vehicle sweeps). kind survey is what was surveyed: PredefinedType SURVEY in IFC 4.3, and in the
+        earlier schemas, which have none, ObjectType SURVEY unless object_type says another; null is as create_line's. element is create_line's,
+        to which a vehicle's area is assigned when it names the vehicle. The points of one step are one annotation, without names of their own."""
+        name = str(op.get("name") or "").strip()[:self.IFC_TEXT]
+        if not name:
+            raise DataspatiumError("an annotation needs a name")
+        kind = op.get("kind")
+        if kind not in (None, "survey"):
+            raise DataspatiumError("kind must be survey, or null")
+        given = op.get("points")
+        if (given is None) == (op.get("faces") is None):
+            raise DataspatiumError("give points or faces, one of them")
+        area = None
+        if given is None:
+            at, points, faces, area = self.feature_faces(op["faces"])
+        else:
+            if not isinstance(given, (list, tuple)) or not 1 <= len(given) <= self.MAX_SURVEY_POINTS:
+                raise DataspatiumError("points must be 1 to %d points [x, y, z] in metres in the project's coordinates" % self.MAX_SURVEY_POINTS)
+            points = []
+            for i, p in enumerate(given):
+                if not isinstance(p, (list, tuple)) or len(p) != 3 or any(isinstance(c, bool) or not isinstance(c, (int, float)) or not math.isfinite(c) for c in p):
+                    raise DataspatiumError("point %d must be [x, y, z] in metres in the project's coordinates" % (i + 1))
+                points.append(tuple(float(c) for c in p))
+            at = points[0]
+        product, home = self.line_belongs(op.get("element"))
+        said = {k: str(op.get(k) or "").strip()[:self.IFC_TEXT] or None for k in ("description", "object_type")}
+        e = self.root("IfcAnnotation", name)
+        e.Description, e.ObjectType = said["description"], said["object_type"]
+        if _ifc_enum_items(self.check_class("IfcAnnotation")) is not None:
+            self.predefined(e, "SURVEY" if kind else "USERDEFINED" if said["object_type"] else "NOTDEFINED")
+        elif kind and not said["object_type"]:
+            e.ObjectType = "SURVEY"
+        if area is None:
+            item = self.m.createIfcGeometricSet([self.point(*[round(self.u(c - o), 9) + 0.0 for c, o in zip(p, at)]) for p in points])
+        else:
+            item = self.feature_item(points, faces)
+        self.lay_annotation(e, at, item, "GeometricSet" if area is None else "SurfaceModel", product, home)
+        self.notes.append("the annotation %r has %s, in %s" % (name, "%d point%s" % (len(points), "" if len(points) == 1 else "s") if area is None else "an area of %g m²" % round(area, 3), self.home_label(home)))
+
+    def lay_annotation(self, e, at, item, kind, product, home):
+        """Give an annotation its shape (item, of the representation type kind, in file units from the point at, in metres in the project's coordinates),
+        its place and what line_belongs says it belongs to."""
+        import ifcopenshell.guid
+        parent = getattr(home, "ObjectPlacement", None)
+        e.ObjectPlacement = (self.project_placement(parent, *at) if _cs_placement(parent) is not None
+                             else self.placement(None, *[self.u(c) for c in at]))
+        e.Representation = self.m.createIfcProductDefinitionShape(None, None, [self.m.createIfcShapeRepresentation(self.model_annotation_context(), "Annotation", kind, [item])])
         self.contain(e, home)
         self.register(e, home)
         if product is not None:
             self.register(self.m.create_entity("IfcRelAssignsToProduct", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[e], RelatingProduct=product), ref=False)
             self.touch_old(product)
-        self.notes.append("the line %r of %d points is %g m long and falls %g m, in %s" % (
-            name, len(pts), round(sum(math.dist(a, b) for a, b in zip(pts, pts[1:])), 3), round(z0 - pts[-1][2], 3) + 0.0, self.home_label(home)))
 
     # -- markings and other surface features (1.110.0)
     FACE_FLAT = 0.001  # metres a corner may lie from its face's plane
@@ -40489,7 +40727,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         thickness is that of the type's layers, or one of the two is not known, which a note says. Another thickness is left to
         edit_element, which refuses what it cannot draw."""
         try:
-            self.wall_frame(e) if kind == "wall" else self.slab_frame(e)
+            self.wall_frame(e) if kind == "wall" else self.slab_frame(e, True)
             return False
         except DataspatiumError:
             pass
@@ -40829,7 +41067,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     def slab_form(self, slab):
         """Whether a slab is of create_slab's form, which edit_slab changes (slab_frame)."""
         try:
-            self.slab_frame(slab)
+            self.slab_frame(slab, True)
         except DataspatiumError:
             return False
         return True
@@ -47699,7 +47937,8 @@ def _topo_footprint(wall, settings):
     import ifcopenshell.geom
     import ifcopenshell.util.shape as shape_util
     import shapely
-    made = ifcopenshell.geom.create_shape(settings, wall)  # held while its geometry is read
+    _of, own = _by_itself(wall)
+    made = ifcopenshell.geom.create_shape(settings, own)  # held, with its file, while its geometry is read
     verts = shape_util.get_vertices(made.geometry) * _kernel_scale(wall)
     if len(verts) < 2:
         return None, None
@@ -47891,7 +48130,8 @@ class _Yards:
                     if self.settings is None:
                         self.settings = ifcopenshell.geom.settings()
                         self.settings.set("use-world-coords", True)  # with the openings: a slab does not cover its own hole
-                    made = ifcopenshell.geom.create_shape(self.settings, e)  # held while its geometry is read
+                    _of, own = _by_itself(e)
+                    made = ifcopenshell.geom.create_shape(self.settings, own)  # held, with its file, while its geometry is read
                     g = made.geometry
                     out = shape_util.get_vertices(g)[shape_util.get_faces(g)] * _kernel_scale(e)
                 except Exception:
@@ -52098,7 +52338,7 @@ class _ReferenceCopy:
         self.m, self.changed, self.removed, self.left = model, {}, {}, {}
         self.scale = float(ifcopenshell.util.unit.calculate_unit_scale(model) or 1.0)
         self.settings = ifcopenshell.geom.settings()
-        self.sets, self.maps = {}, {}
+        self.sets, self.maps, self.copy, self.copied = {}, {}, None, 0
 
     def tell(self, where, kind, n=1):
         if n:
@@ -52338,12 +52578,21 @@ class _ReferenceCopy:
             return self.m.createIfcArbitraryProfileDefWithVoids("AREA", p.ProfileName, made[0], made[1:])
         return self.m.createIfcArbitraryClosedProfileDef("AREA", p.ProfileName, made[0])
 
+    def drawn(self, inst):
+        """What the kernel is to read for inst's shape: itself, or, where its shape takes a cylinder, a cone or a solid along an alignment that the
+        kernel makes wrong, the same in the model's copy (_csg_copy; 1.128.0), where each instance and its style have the ids they have here."""
+        if _by_itself(inst)[1] is inst:
+            return inst
+        if self.copy is None or inst.id() > self.copied:
+            self.copied, self.copy = int(self.m.get_max_id() or 0), _csg_copy(self.m)
+        return self.copy.by_id(inst.id())
+
     def faces(self, inst):
         """The kernel's triangles of a product, with its openings cut out, or of an item, as [(IfcTriangulatedFaceSet, its style)], one of each
         style, in the shape's own coordinates; [] when it makes none."""
         import ifcopenshell.geom
         try:
-            held = ifcopenshell.geom.create_shape(self.settings, inst)
+            held = ifcopenshell.geom.create_shape(self.settings, self.drawn(inst))
         except Exception:
             return []
         g = getattr(held, "geometry", held)
@@ -52841,7 +53090,8 @@ def _view_volume(e, whole):
     settings = ifcopenshell.geom.settings()
     settings.set("disable-opening-subtractions", bool(whole))
     try:
-        held = ifcopenshell.geom.create_shape(settings, e)
+        _of, own = _by_itself(e)
+        held = ifcopenshell.geom.create_shape(settings, own)
     except Exception:
         return None
     v, f, k = held.geometry.verts, held.geometry.faces, _kernel_scale(e)

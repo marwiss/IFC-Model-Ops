@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.109.0",
+  "catalogue": "1.110.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -27,7 +27,8 @@
     "max_along": {"value": 2000, "unit": "count", "applies": "both", "where": "array_along: count, the original included"},
     "max_section_holes": {"value": 20, "unit": "count", "applies": "both", "where": "create_element: shape.alignment.sections.holes; edit_sections: sections.holes"},
     "max_cross_sections": {"value": 500, "unit": "count", "applies": "both", "where": "create_element: shape.alignment.sections; edit_sections and grade_terrain: sections"},
-    "max_feature_faces": {"value": 5000, "unit": "count", "applies": "both", "where": "create_surface_feature: faces"},
+    "max_feature_faces": {"value": 5000, "unit": "count", "applies": "both", "where": "create_surface_feature: faces; create_annotation: faces"},
+    "max_survey_points": {"value": 5000, "unit": "count", "applies": "both", "where": "create_annotation: points"},
     "max_winders": {"value": 20, "unit": "count", "applies": "both", "where": "create_element and edit_element: the winding steps of a turn (stair.winders)"},
     "max_spiral": {"value": 1080, "unit": "deg", "applies": "both", "where": "create_element and edit_element: how far a spiral stair turns (stair.spiral.angle)"},
     "max_leader": {"value": 20, "unit": "count", "applies": "both", "where": "create_drawing and update_drawing: the points of a label's leader"},
@@ -16902,6 +16903,49 @@
         {
           "tool": {"id": "0yW1V6Kv5Ex9tqN$jYcN2H", "surface": {"points": [[0, 0, 10], [7, 0, 10.1], [7, 4, 10.1], [0, 4, 10]], "triangles": [[0, 1, 2], [0, 2, 3]]}, "thickness": null, "underside": null, "length": null},
           "operation": {"tool": "edit_surface_layer", "id": "0yW1V6Kv5Ex9tqN$jYcN2H", "surface": {"points": [[0, 0, 10], [7, 0, 10.1], [7, 4, 10.1], [0, 4, 10]], "triangles": [[0, 1, 2], [0, 2, 3]]}, "thickness": null, "underside": null, "length": null}
+        }
+      ]
+    },
+    {
+      "name": "create_annotation",
+      "since": "1.110.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Write points or an area that tell of something, such as surveyed points or the ground a vehicle sweeps (IfcAnnotation).",
+      "description": "Write points or an area that tell of something and are no part that is built, as an IfcAnnotation named name, with a ref. Give points or faces, one of them. points is 1 to 5000 points [x, y, z] in metres in the project's coordinates, such as those a surveyor measured; they are one annotation and have no names of their own, so give those that belong together, such as one code of a survey, a step. faces is an area, such as the ground a vehicle sweeps in a turn: 1 to 5000 flat faces, each a ring of 3 to 500 corners [x, y, z], under create_surface_feature's rules. kind survey is what was surveyed: PredefinedType SURVEY in IFC 4.3, and in IFC4 and IFC2X3, whose annotations have no PredefinedType, ObjectType SURVEY unless object_type says another. kind null is anything else, and object_type then says what, such as Swept path. element says what it belongs to, as for create_line: a spatial element contains it, and an element, an alignment or a spatial zone has it assigned to it (IfcRelAssignsToProduct), such as the IfcVehicle whose sweep the area is; null is the site. The shape is an 'Annotation' representation in the Model context's 'Annotation' sub-context, of type GeometricSet for points and SurfaceModel for an area. IFC has no base quantities for an annotation, so a note says the area. In IFC 4.3 set_properties adds Pset_AnnotationSurveyArea, with how the points were measured. create_line draws a line, also a line of sight, whose distances and angles set_properties writes in Pset_AnnotationLineOfSight. set_attributes changes its texts and delete_elements removes it. Answers the ref of the annotation.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "create_annotation"},
+          "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "kind": {"type": ["string", "null"], "enum": ["survey", null]},
+          "points": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "minItems": 1, "maxItems": 5000},
+          "faces": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "minItems": 3, "maxItems": 500}, "minItems": 1, "maxItems": 5000},
+          "element": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "object_type": {"type": ["string", "null"], "maxLength": 200}
+        },
+        "required": ["tool", "name"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "kind": {"type": ["string", "null"], "enum": ["survey", null]},
+          "points": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}},
+          "faces": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}}},
+          "element": {"type": ["integer", "string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "object_type": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["text_length", "max_outline", "max_feature_faces", "max_survey_points"],
+      "examples": [
+        {
+          "tool": {"name": "Checked heights", "kind": "survey", "points": [[0, 3.5, 0.12], [6, 0.4, 0.05]], "faces": null, "element": null, "description": "Measured before the work", "object_type": null},
+          "operation": {"tool": "create_annotation", "name": "Checked heights", "kind": "survey", "points": [[0, 3.5, 0.12], [6, 0.4, 0.05]], "faces": null, "element": null, "description": "Measured before the work", "object_type": null}
         }
       ]
     }

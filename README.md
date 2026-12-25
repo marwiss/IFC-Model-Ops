@@ -61,9 +61,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   (installed as `ifc_model_ops.json` beside the module), which `ifc_model_ops.catalogue()` reads. It has no dependencies: install
   IfcOpenShell yourself (the core is tested with 0.9.0.post1 and 0.9.1). Lock a tag, for example with uv:
 
-      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.127.0"
+      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.128.0"
 
-  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.127.0"`. The licence's attribution
+  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.128.0"`. The licence's attribution
   (below) applies to every program that installs it.
 - **A material's class** (1.8.0, catalogue 1.4.0): `set_classification` and `remove_classification` take `materials`, the names
   of the model's materials, beside `ids` or instead of them. IfcRelAssociatesClassification relates no resource, and
@@ -1210,6 +1210,14 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **An underside tried where edges cross** (1.127.0): `create_surface_layer` and `edit_surface_layer` try the underside against the surface where
   their triangles' edges cross as well, so that nothing can come up through a folded surface.
 - **Mirrored assemblies** (1.127.0): a mirrored whole is updated the right way, and a mirrored door without a type has its hinges on the right side.
+- **Slabs with holes that slope, fall and are mirrored** (1.128.0, catalogue 1.110.0): `edit_element`'s `slope`, `falls` and `level`, `mirror_elements`,
+  `extend_walls` and `change_type` take a slab whose profile has holes. They keep their places and stay plumb; a round one is drawn in straight
+  pieces where the top is not level. `split_slab` refuses such a slab.
+- **Surveyed points and swept areas** (1.128.0, catalogue 1.110.0): `create_annotation` writes points or an area that say something and are no building
+  part as an `IfcAnnotation`, SURVEY for what was surveyed; a swept area can be assigned to its vehicle. A line of sight is `create_line`'s, with its
+  distances and angles in Pset_AnnotationLineOfSight by `set_properties`.
+- **Bodies cut with a cylinder or a cone** (1.128.0) are also measured cut in courtyards, wall lines and the copies after a view.
+- **Elements without a placement** (1.128.0): `append_element` and `mirror_elements` refuse an element that has none in words, and `split_slab` takes a slab without one.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
@@ -1266,7 +1274,7 @@ alone. Its tools:
 example with Claude Code `claude mcp add ifc-model-ops -- ifc-model-ops-mcp` where the package is installed, or without
 installing it:
 
-    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.127.0" ifc-model-ops-mcp
+    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.128.0" ifc-model-ops-mcp
 
 Errors, in both, are objects `{code, message, step, field, hint}`. `code` is one of `validation_error`, `unknown_operation`,
 `limit_exceeded` (a limit of the catalogue, named in the hint), `not_found`, `model_error`, `already_applied`, `invalid_path`,
