@@ -54958,7 +54958,7 @@ class _Suspects:
             opening = self.fills.get(b.e.id())
             host = self.bodies.get(self.host[opening.id()].id()) if opening is not None and opening.id() in self.host else None
             sill = self.sill(b, host)
-            if host is not None and sill is not None and sill > 0.5 and b.height < 1.7:
+            if host is not None and sill is not None and min(sill, b.lo - host.lo) > 0.5 and b.height < 1.7:
                 self.say("door_or_window", b.e, "a door that sits high in the wall and is low", "likely", "IfcWindow", height=b.height, sill=sill)
         for b in self.of["IfcWindow"]:
             if not (0.6 <= b.length <= 1.3 and 1.9 <= b.height <= 2.5) or b.steep < 0.5:
