@@ -260,6 +260,21 @@ class TypePartsTest(unittest.TestCase):
             self.assertAlmostEqual(volume(e), volume(a), 6)
         self.valid(model)
 
+    def test_a_part_of_another_type_in_its_place(self):
+        """A part that another program gave another type of its class keeps its GlobalId in every occurrence, and maps the new type's shape."""
+        model, t, (a, b, c) = self.signs("IFC4X3")
+        run(model, piece("IfcMember", "Thick post", [5, 5], 0, 0.1, 0.1, 3), {"tool": "define_type_from_element", "id": "new-1", "name": "Thick"})
+        thick = next(x for x in model.by_type("IfcMemberType") if x.Name == "Thick")
+        core.ChangeSet(model).give_part_type(self.part(a, "Post"), thick)
+        guid = self.part(b, "Post").GlobalId
+        run(model, self.update(a))
+        self.assertEqual({el.get_type(self.part(e, "Post")) for e in (a, b, c, t)}, {thick})
+        self.assertEqual(self.part(b, "Post").GlobalId, guid)
+        for e in (b, c):
+            self.assertAlmostEqual(volume(e), volume(a), 6)
+        self.tied(model, t)
+        self.valid(model)
+
     def test_what_a_type_cannot_follow(self):
         model, t, (a, b, c) = self.signs("IFC4X3")
         cs = run(model, piece("IfcMember", "Pole", [5, 5], 0, 0.1, 0.1, 3), wall((0, 0), (4, 0)))
