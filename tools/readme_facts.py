@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 FACTS = re.compile(r"Version (\S+) has (\d+) operations \(catalogue ([\d.]+)\)")
-INSTALL = re.compile(r"(ifc-model-ops@v)(\d[\d.]*\d)")
+INSTALL = re.compile(r"((?i:ifc-model-ops)@v)(\d[\d.]*\d)")
 INSTALL_LINES = 3
 
 

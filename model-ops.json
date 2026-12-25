@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.121.0",
+  "catalogue": "1.122.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -12,7 +12,8 @@
     "guid_pattern": "^[0-9A-Za-z_$]{22}$",
     "ref_pattern": "^new-[1-9][0-9]*$",
     "additive": "Operations and fields are only ever added, never changed or removed; a reader ignores no field it knows and refuses an operation with a field it does not know.",
-    "examples": "The examples of all operations, taken in the catalogue's order, are one change set: a ref new-n in an example names what an earlier example created. An example that names an element of another model by its GlobalId or STEP id, takes a type from a library, or makes rooms (create_spaces) is not of that change set, and its refs are not counted."
+    "examples": "The examples of all operations, taken in the catalogue's order, are one change set: a ref new-n in an example names what an earlier example created. An example that names an element of another model by its GlobalId or STEP id, takes a type from a library, or makes rooms (create_spaces) is not of that change set, and its refs are not counted.",
+    "reads": "What the core answers without changing a model stands in reads, by the name its function has in Python, on the command line and in the MCP server. It is never a step of a change set. An argument that is null takes its default. The examples are asked of the conformance case provhuset: start.ifc is the model that new_model gives it, and house.ifc the model after its steps."
   },
   "limits": {
     "max_history_years": {"value": 200, "unit": "count", "applies": "both", "where": "set_performance_history: the values of one kind"},
@@ -17589,6 +17590,843 @@
           "action": {"type": "string"}
         }
       }
+    }
+  ],
+  "reads": [
+    {
+      "name": "find_elements",
+      "since": "1.143.0",
+      "effect": "read",
+      "takes": "model",
+      "summary": "Find elements by class, name, storey and type.",
+      "description": "Find the elements of a model by class with its subclasses (IfcElement without the openings when null; IfcSpace, IfcWallType or any other class with a GlobalId when asked for), by a part of the name, by storey and by a part of the type's name: all that are given at once, with no regard to capitals. Answers how many there are, how many of each class, and the first of them in the file's order; limit and offset give the next. Nothing is changed.",
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ifc_class": {"type": ["string", "null"], "description": "An IFC class, such as IfcDoor."},
+          "name": {"type": ["string", "null"], "description": "A part of the name."},
+          "storey": {"type": ["string", "null"], "description": "The whole name of a storey, with no regard to capitals."},
+          "type_name": {"type": ["string", "null"], "description": "A part of the type's name."},
+          "limit": {"type": ["integer", "null"], "minimum": 0, "maximum": 200, "description": "The most listed (50)."},
+          "offset": {"type": ["integer", "null"], "minimum": 0, "description": "How many to pass over first (0)."}
+        },
+        "required": ["ifc_class", "name", "storey", "type_name", "limit", "offset"],
+        "additionalProperties": false
+      },
+      "returns": {
+        "type": "object",
+        "properties": {
+          "count": {"type": "integer", "description": "How many were found in all."},
+          "classes": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "How many of each class."},
+          "elements": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {"type": "integer"},
+                "global_id": {"type": ["string", "null"]},
+                "ifc_class": {"type": "string"},
+                "name": {"type": ["string", "null"]},
+                "predefined_type": {"type": ["string", "null"]},
+                "storey": {"type": ["string", "null"]},
+                "type": {"type": ["string", "null"]}
+              },
+              "required": ["id", "global_id", "ifc_class", "name", "predefined_type", "storey", "type"],
+              "additionalProperties": false
+            },
+            "maxItems": 200
+          },
+          "more": {"type": "integer", "description": "How many follow after those listed."}
+        },
+        "required": ["count", "classes", "elements", "more"],
+        "additionalProperties": false
+      },
+      "examples": [
+        {"tool": {"ifc_class": "IfcDoor", "name": null, "storey": "Plan 1", "type_name": null, "limit": null, "offset": null}},
+        {"tool": {"ifc_class": null, "name": "window", "storey": null, "type_name": null, "limit": 5, "offset": 5}},
+        {"tool": {"ifc_class": "IfcWallType", "name": null, "storey": null, "type_name": null, "limit": null, "offset": null}}
+      ]
+    },
+    {
+      "name": "read_element",
+      "since": "1.143.0",
+      "effect": "read",
+      "takes": "model",
+      "summary": "Read what the file says of one element.",
+      "description": "Read one element, type, room, storey or other object with a GlobalId: its attributes in the file's units, its storey, type, materials and classifications, its own and its type's property sets and its quantities in metres, and its relationships. Long texts and lists are cut, and at most 40 sets with 40 values each are given; cut says so. Nothing is changed.",
+      "tool": {
+        "type": "object",
+        "properties": {"id": {"type": ["integer", "string"], "description": "Its STEP id or GlobalId."}},
+        "required": ["id"],
+        "additionalProperties": false
+      },
+      "returns": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "integer"},
+          "global_id": {"type": ["string", "null"]},
+          "ifc_class": {"type": "string"},
+          "name": {"type": ["string", "null"]},
+          "predefined_type": {"type": ["string", "null"]},
+          "storey": {"type": ["string", "null"]},
+          "type": {"type": ["string", "null"]},
+          "attributes": {
+            "type": "object",
+            "additionalProperties": {"type": ["string", "number", "boolean", "array", "object", "null"]},
+            "description": "Those with a plain value, by name."
+          },
+          "properties": {
+            "type": "object",
+            "additionalProperties": {"type": "object", "additionalProperties": {"type": ["string", "number", "boolean", "array", "object", "null"]}},
+            "description": "Each set by its name, with its values by theirs."
+          },
+          "quantities": {
+            "type": "object",
+            "additionalProperties": {"type": "object", "additionalProperties": {"type": ["string", "number", "boolean", "array", "object", "null"]}},
+            "description": "Each set by its name, with its values by theirs."
+          },
+          "type_properties": {
+            "type": "object",
+            "additionalProperties": {"type": "object", "additionalProperties": {"type": ["string", "number", "boolean", "array", "object", "null"]}},
+            "description": "Each set by its name, with its values by theirs."
+          },
+          "cut": {"type": "boolean", "description": "Whether there are more sets or values than are given."},
+          "materials": {"type": "array", "items": {"type": "string"}, "maxItems": 20},
+          "classifications": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {"system": {"type": ["string", "null"]}, "code": {"type": ["string", "null"]}, "name": {"type": ["string", "null"]}},
+              "required": ["system", "code", "name"],
+              "additionalProperties": false
+            },
+            "maxItems": 20
+          },
+          "relations": {
+            "type": "object",
+            "description": "Those there are: one object, or how many and the first 20 of them.",
+            "properties": {
+              "inside": {
+                "type": "object",
+                "properties": {
+                  "id": {"type": "integer"},
+                  "global_id": {"type": ["string", "null"]},
+                  "ifc_class": {"type": "string"},
+                  "name": {"type": ["string", "null"]}
+                },
+                "required": ["id", "global_id", "ifc_class", "name"],
+                "additionalProperties": false
+              },
+              "part_of": {
+                "type": "object",
+                "properties": {
+                  "id": {"type": "integer"},
+                  "global_id": {"type": ["string", "null"]},
+                  "ifc_class": {"type": "string"},
+                  "name": {"type": ["string", "null"]}
+                },
+                "required": ["id", "global_id", "ifc_class", "name"],
+                "additionalProperties": false
+              },
+              "type": {
+                "type": "object",
+                "properties": {
+                  "id": {"type": "integer"},
+                  "global_id": {"type": ["string", "null"]},
+                  "ifc_class": {"type": "string"},
+                  "name": {"type": ["string", "null"]}
+                },
+                "required": ["id", "global_id", "ifc_class", "name"],
+                "additionalProperties": false
+              },
+              "parts": {
+                "type": "object",
+                "properties": {
+                  "count": {"type": "integer"},
+                  "elements": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {"type": "integer"},
+                        "global_id": {"type": ["string", "null"]},
+                        "ifc_class": {"type": "string"},
+                        "name": {"type": ["string", "null"]}
+                      },
+                      "required": ["id", "global_id", "ifc_class", "name"],
+                      "additionalProperties": false
+                    },
+                    "maxItems": 20
+                  }
+                },
+                "required": ["count", "elements"],
+                "additionalProperties": false
+              },
+              "contents": {
+                "type": "object",
+                "properties": {
+                  "count": {"type": "integer"},
+                  "elements": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {"type": "integer"},
+                        "global_id": {"type": ["string", "null"]},
+                        "ifc_class": {"type": "string"},
+                        "name": {"type": ["string", "null"]}
+                      },
+                      "required": ["id", "global_id", "ifc_class", "name"],
+                      "additionalProperties": false
+                    },
+                    "maxItems": 20
+                  }
+                },
+                "required": ["count", "elements"],
+                "additionalProperties": false
+              },
+              "openings": {
+                "type": "object",
+                "properties": {
+                  "count": {"type": "integer"},
+                  "elements": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {"type": "integer"},
+                        "global_id": {"type": ["string", "null"]},
+                        "ifc_class": {"type": "string"},
+                        "name": {"type": ["string", "null"]}
+                      },
+                      "required": ["id", "global_id", "ifc_class", "name"],
+                      "additionalProperties": false
+                    },
+                    "maxItems": 20
+                  }
+                },
+                "required": ["count", "elements"],
+                "additionalProperties": false
+              },
+              "voids": {
+                "type": "object",
+                "properties": {
+                  "count": {"type": "integer"},
+                  "elements": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {"type": "integer"},
+                        "global_id": {"type": ["string", "null"]},
+                        "ifc_class": {"type": "string"},
+                        "name": {"type": ["string", "null"]}
+                      },
+                      "required": ["id", "global_id", "ifc_class", "name"],
+                      "additionalProperties": false
+                    },
+                    "maxItems": 20
+                  }
+                },
+                "required": ["count", "elements"],
+                "additionalProperties": false
+              },
+              "fills": {
+                "type": "object",
+                "properties": {
+                  "count": {"type": "integer"},
+                  "elements": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {"type": "integer"},
+                        "global_id": {"type": ["string", "null"]},
+                        "ifc_class": {"type": "string"},
+                        "name": {"type": ["string", "null"]}
+                      },
+                      "required": ["id", "global_id", "ifc_class", "name"],
+                      "additionalProperties": false
+                    },
+                    "maxItems": 20
+                  }
+                },
+                "required": ["count", "elements"],
+                "additionalProperties": false
+              },
+              "filled_by": {
+                "type": "object",
+                "properties": {
+                  "count": {"type": "integer"},
+                  "elements": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {"type": "integer"},
+                        "global_id": {"type": ["string", "null"]},
+                        "ifc_class": {"type": "string"},
+                        "name": {"type": ["string", "null"]}
+                      },
+                      "required": ["id", "global_id", "ifc_class", "name"],
+                      "additionalProperties": false
+                    },
+                    "maxItems": 20
+                  }
+                },
+                "required": ["count", "elements"],
+                "additionalProperties": false
+              },
+              "occurrences": {
+                "type": "object",
+                "properties": {
+                  "count": {"type": "integer"},
+                  "elements": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {"type": "integer"},
+                        "global_id": {"type": ["string", "null"]},
+                        "ifc_class": {"type": "string"},
+                        "name": {"type": ["string", "null"]}
+                      },
+                      "required": ["id", "global_id", "ifc_class", "name"],
+                      "additionalProperties": false
+                    },
+                    "maxItems": 20
+                  }
+                },
+                "required": ["count", "elements"],
+                "additionalProperties": false
+              },
+              "groups": {
+                "type": "object",
+                "properties": {
+                  "count": {"type": "integer"},
+                  "elements": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {"type": "integer"},
+                        "global_id": {"type": ["string", "null"]},
+                        "ifc_class": {"type": "string"},
+                        "name": {"type": ["string", "null"]}
+                      },
+                      "required": ["id", "global_id", "ifc_class", "name"],
+                      "additionalProperties": false
+                    },
+                    "maxItems": 20
+                  }
+                },
+                "required": ["count", "elements"],
+                "additionalProperties": false
+              },
+              "connected": {
+                "type": "object",
+                "properties": {
+                  "count": {"type": "integer"},
+                  "elements": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {"type": "integer"},
+                        "global_id": {"type": ["string", "null"]},
+                        "ifc_class": {"type": "string"},
+                        "name": {"type": ["string", "null"]}
+                      },
+                      "required": ["id", "global_id", "ifc_class", "name"],
+                      "additionalProperties": false
+                    },
+                    "maxItems": 20
+                  }
+                },
+                "required": ["count", "elements"],
+                "additionalProperties": false
+              },
+              "bounds": {
+                "type": "object",
+                "properties": {
+                  "count": {"type": "integer"},
+                  "elements": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {"type": "integer"},
+                        "global_id": {"type": ["string", "null"]},
+                        "ifc_class": {"type": "string"},
+                        "name": {"type": ["string", "null"]}
+                      },
+                      "required": ["id", "global_id", "ifc_class", "name"],
+                      "additionalProperties": false
+                    },
+                    "maxItems": 20
+                  }
+                },
+                "required": ["count", "elements"],
+                "additionalProperties": false
+              },
+              "bounded_by": {
+                "type": "object",
+                "properties": {
+                  "count": {"type": "integer"},
+                  "elements": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {"type": "integer"},
+                        "global_id": {"type": ["string", "null"]},
+                        "ifc_class": {"type": "string"},
+                        "name": {"type": ["string", "null"]}
+                      },
+                      "required": ["id", "global_id", "ifc_class", "name"],
+                      "additionalProperties": false
+                    },
+                    "maxItems": 20
+                  }
+                },
+                "required": ["count", "elements"],
+                "additionalProperties": false
+              }
+            },
+            "required": [],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "id",
+          "global_id",
+          "ifc_class",
+          "name",
+          "predefined_type",
+          "storey",
+          "type",
+          "attributes",
+          "properties",
+          "quantities",
+          "type_properties",
+          "cut",
+          "materials",
+          "classifications",
+          "relations"
+        ],
+        "additionalProperties": false
+      },
+      "examples": [{"tool": {"id": "2URDdD0Ek1X8xPSrd8IFjh"}}]
+    },
+    {
+      "name": "list_rooms",
+      "since": "1.143.0",
+      "effect": "read",
+      "takes": "model",
+      "summary": "List the rooms with their area and height, and what lies in them.",
+      "description": "List the rooms (IfcSpace) of a model or of one storey, by storey and name: name, long name, area in square metres (the quantity, else measured on the shape) and height in metres. contents true also reads the shapes, which takes longer, and says by class what lies in each room: what the file places there, and what else has the middle of its shape there; what bounds the rooms is only among it when the file places it in the room. Nothing is changed.",
+      "tool": {
+        "type": "object",
+        "properties": {
+          "storey": {"type": ["string", "null"], "description": "The whole name of a storey, with no regard to capitals."},
+          "contents": {"type": ["boolean", "null"], "description": "Whether to say what lies in each room (false)."},
+          "limit": {"type": ["integer", "null"], "minimum": 0, "maximum": 200, "description": "The most listed (50)."},
+          "offset": {"type": ["integer", "null"], "minimum": 0, "description": "How many to pass over first (0)."}
+        },
+        "required": ["storey", "contents", "limit", "offset"],
+        "additionalProperties": false
+      },
+      "returns": {
+        "type": "object",
+        "properties": {
+          "count": {"type": "integer", "description": "How many rooms there are in all."},
+          "rooms": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {"type": "integer"},
+                "global_id": {"type": ["string", "null"]},
+                "ifc_class": {"type": "string"},
+                "name": {"type": ["string", "null"]},
+                "long_name": {"type": ["string", "null"]},
+                "predefined_type": {"type": ["string", "null"]},
+                "storey": {"type": ["string", "null"]},
+                "area": {"type": ["number", "null"], "description": "In square metres."},
+                "height": {"type": ["number", "null"], "description": "In metres."},
+                "contents": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "object",
+                    "properties": {
+                      "count": {"type": "integer"},
+                      "elements": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "id": {"type": "integer"},
+                            "global_id": {"type": ["string", "null"]},
+                            "ifc_class": {"type": "string"},
+                            "name": {"type": ["string", "null"]}
+                          },
+                          "required": ["id", "global_id", "ifc_class", "name"],
+                          "additionalProperties": false
+                        },
+                        "maxItems": 20
+                      }
+                    },
+                    "required": ["count", "elements"],
+                    "additionalProperties": false
+                  },
+                  "description": "By class; only there when contents was asked for."
+                }
+              },
+              "required": ["id", "global_id", "ifc_class", "name", "long_name", "predefined_type", "storey", "area", "height"],
+              "additionalProperties": false
+            },
+            "maxItems": 200
+          },
+          "more": {"type": "integer", "description": "How many follow after those listed."},
+          "unread": {"type": "integer", "description": "How many shapes could not be read."}
+        },
+        "required": ["count", "rooms", "more", "unread"],
+        "additionalProperties": false
+      },
+      "examples": [
+        {"tool": {"storey": null, "contents": null, "limit": null, "offset": null}},
+        {"tool": {"storey": "Plan 1", "contents": true, "limit": null, "offset": null}}
+      ]
+    },
+    {
+      "name": "suspect_classes",
+      "since": "1.142.0",
+      "effect": "read",
+      "takes": "model",
+      "summary": "List what seems to have the wrong class, and the steps that would change it.",
+      "description": "List the elements and places of a model whose IFC class looks wrong from their shape, place, relationships and names, such as a door leaf drawn as a proxy, a slab that stands or walls that close round no IfcSpace. Each finding is a suspicion for a person to look at, with its reason, its certainty and the class proposed. steps are the change_class steps and room_steps the create_spaces steps that would make the changes, each to take or leave: drop the ids that are right. Nothing is changed.",
+      "tool": {
+        "type": "object",
+        "properties": {
+          "rules": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "string",
+              "enum": [
+                "fills_opening",
+                "leaf_in_wall",
+                "door_or_window",
+                "slab_stands",
+                "wall_lies",
+                "beam_or_column",
+                "solid_room",
+                "room_missing",
+                "space_misplaced",
+                "name_says"
+              ]
+            },
+            "description": "Only these rules (all)."
+          },
+          "limit": {"type": ["integer", "null"], "minimum": 0, "maximum": 1000, "description": "The most findings given (200; 100 from the MCP server)."}
+        },
+        "required": ["rules", "limit"],
+        "additionalProperties": false
+      },
+      "returns": {
+        "type": "object",
+        "properties": {
+          "schema": {"type": "string"},
+          "rules": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "title": {"type": "string"},
+                "count": {"type": "integer"},
+                "tried": {"type": ["boolean", "string"], "description": "true, or why the rule could not be tried."}
+              },
+              "required": ["title", "count", "tried"],
+              "additionalProperties": false
+            },
+            "description": "Each rule tried, by its name."
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "A finding; what was measured is there when it was, in metres.",
+              "properties": {
+                "rule": {
+                  "type": "string",
+                  "enum": [
+                    "fills_opening",
+                    "leaf_in_wall",
+                    "door_or_window",
+                    "slab_stands",
+                    "wall_lies",
+                    "beam_or_column",
+                    "solid_room",
+                    "room_missing",
+                    "space_misplaced",
+                    "name_says"
+                  ]
+                },
+                "id": {"type": ["integer", "null"], "description": "The STEP id; null for a place."},
+                "global_id": {"type": ["string", "null"]},
+                "ifc_class": {"type": ["string", "null"]},
+                "name": {"type": ["string", "null"]},
+                "storey": {"type": ["string", "null"]},
+                "reason": {"type": "string"},
+                "certainty": {"type": "string", "enum": ["high", "likely", "uncertain"]},
+                "proposed_class": {"type": ["string", "null"], "description": "null when no class is to be changed."},
+                "proposed_predefined_type": {"type": ["string", "null"]},
+                "width": {"type": ["number", "null"]},
+                "height": {"type": ["number", "null"]},
+                "thickness": {"type": ["number", "null"]},
+                "length": {"type": ["number", "null"]},
+                "sill": {"type": ["number", "null"]},
+                "area": {"type": ["number", "null"], "description": "In square metres."},
+                "share": {"type": ["number", "null"]},
+                "at": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "x, y and z in the world's axes, in metres."},
+                "others": {"type": "array", "items": {"type": "integer"}, "description": "The STEP ids it was seen against."}
+              },
+              "required": ["rule", "id", "global_id", "ifc_class", "name", "storey", "reason", "certainty", "proposed_class", "proposed_predefined_type"],
+              "additionalProperties": false
+            }
+          },
+          "more": {"type": "integer", "description": "How many follow after those listed."},
+          "steps": {"type": "array", "items": {"type": "object"}, "description": "Steps of change_class."},
+          "room_steps": {"type": "array", "items": {"type": "object"}, "description": "Steps of create_spaces."},
+          "bodies": {"type": "integer", "description": "How many bodies were read."},
+          "unread": {"type": "array", "items": {"type": ["string", "null"]}, "description": "The GlobalIds of elements whose body could not be read."}
+        },
+        "required": ["schema", "rules", "findings", "more", "steps", "room_steps", "bodies", "unread"],
+        "additionalProperties": false
+      },
+      "examples": [{"tool": {"rules": null, "limit": null}}, {"tool": {"rules": ["name_says", "slab_stands"], "limit": 20}}]
+    },
+    {
+      "name": "compare_versions",
+      "since": "1.125.0",
+      "effect": "read",
+      "takes": "versions",
+      "summary": "Compare two versions of a model, element by element.",
+      "description": "Compare two versions of an IFC file by GlobalId: the elements only b has (added), only a has (removed) and those that differ (changed), with what differs, how far in metres and degrees an element moved, and the wall that an opening, a door or a window is in. replaced names the elements that were removed and added again under another GlobalId, by class, place and shape, and by Tag where several stand so; they are in added and removed all the same. When every GlobalId both have has the same STEP id (by is step), the rows that say each change are named too. Nothing is changed in either file.",
+      "tool": {
+        "type": "object",
+        "properties": {
+          "a": {"type": "string", "description": "The earlier version: the path of an .ifc file, or for the MCP server also an open session."},
+          "b": {"type": "string", "description": "The later version, in the same way."},
+          "by_guid": {"type": ["boolean", "null"], "description": "Compare by GlobalId alone, without STEP ids (false)."},
+          "whole": {
+            "type": ["boolean", "null"],
+            "description": "true always reads the whole files and false only what the changed rows concern; null chooses, and the answer is the same."
+          },
+          "entries": {
+            "type": ["integer", "null"],
+            "minimum": 0,
+            "maximum": 10000,
+            "description": "The most elements each list names (10000; 200 from the MCP server); truncated says when there are more."
+          }
+        },
+        "required": ["a", "b", "by_guid", "whole", "entries"],
+        "additionalProperties": false
+      },
+      "returns": {
+        "type": "object",
+        "properties": {
+          "by": {"type": "string", "enum": ["step", "guid"]},
+          "unit_scale": {
+            "type": "object",
+            "properties": {
+              "a": {"type": ["number", "null"], "description": "How many metres the file's unit of length is; null when it cannot be read."},
+              "b": {"type": ["number", "null"], "description": "How many metres the file's unit of length is; null when it cannot be read."}
+            },
+            "required": ["a", "b"],
+            "additionalProperties": false
+          },
+          "added": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "guid": {"type": ["string", "null"], "description": "Its GlobalId."},
+                "type": {"type": "string", "description": "Its class."},
+                "name": {"type": ["string", "null"]},
+                "storey": {"type": ["string", "null"]},
+                "host": {
+                  "type": ["string", "null"],
+                  "description": "The GlobalId of the element an opening, a door or a window is in; only there when there is one."
+                },
+                "step_ids": {"type": "array", "items": {"type": "integer"}, "description": "The STEP ids in b that say the change, when by is step."},
+                "step_ids_count": {"type": "integer"},
+                "step_ids_removed": {"type": "array", "items": {"type": "integer"}, "description": "The STEP ids of a that b has not."},
+                "step_ids_removed_count": {"type": "integer"}
+              },
+              "required": ["guid", "type", "name", "storey"],
+              "additionalProperties": false
+            }
+          },
+          "removed": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "guid": {"type": ["string", "null"], "description": "Its GlobalId."},
+                "type": {"type": "string", "description": "Its class."},
+                "name": {"type": ["string", "null"]},
+                "storey": {"type": ["string", "null"]},
+                "host": {
+                  "type": ["string", "null"],
+                  "description": "The GlobalId of the element an opening, a door or a window is in; only there when there is one."
+                },
+                "step_ids": {"type": "array", "items": {"type": "integer"}, "description": "The STEP ids in b that say the change, when by is step."},
+                "step_ids_count": {"type": "integer"},
+                "step_ids_removed": {"type": "array", "items": {"type": "integer"}, "description": "The STEP ids of a that b has not."},
+                "step_ids_removed_count": {"type": "integer"}
+              },
+              "required": ["guid", "type", "name", "storey"],
+              "additionalProperties": false
+            }
+          },
+          "changed": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "guid": {"type": ["string", "null"], "description": "Its GlobalId."},
+                "type": {"type": "string", "description": "Its class."},
+                "name": {"type": ["string", "null"]},
+                "storey": {"type": ["string", "null"]},
+                "host": {
+                  "type": ["string", "null"],
+                  "description": "The GlobalId of the element an opening, a door or a window is in; only there when there is one."
+                },
+                "attributes": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "path": {"type": "string"},
+                      "old": {"type": ["string", "number", "boolean", "array", "object", "null"]},
+                      "new": {"type": ["string", "number", "boolean", "array", "object", "null"]}
+                    },
+                    "required": ["path", "old", "new"],
+                    "additionalProperties": false
+                  },
+                  "description": "What differs: an attribute by its name, a property as Pset.Property, ObjectPlacement (a 4 by 4 matrix in the file's unit), Representation (a print of the shape), Container and Type."
+                },
+                "moved": {
+                  "type": "object",
+                  "description": "How it went; only there when it did.",
+                  "properties": {
+                    "vector": {
+                      "type": "array",
+                      "items": {"type": "number"},
+                      "minItems": 3,
+                      "maxItems": 3,
+                      "description": "x, y and z in the project's coordinates, in metres."
+                    },
+                    "distance": {"type": "number", "description": "In metres."},
+                    "turned": {"type": "number", "description": "In degrees."}
+                  },
+                  "required": ["vector", "distance", "turned"],
+                  "additionalProperties": false
+                },
+                "step_ids": {"type": "array", "items": {"type": "integer"}, "description": "The STEP ids in b that say the change, when by is step."},
+                "step_ids_count": {"type": "integer"},
+                "step_ids_removed": {"type": "array", "items": {"type": "integer"}, "description": "The STEP ids of a that b has not."},
+                "step_ids_removed_count": {"type": "integer"}
+              },
+              "required": ["guid", "type", "name", "storey", "attributes"],
+              "additionalProperties": false
+            }
+          },
+          "replaced": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {"old": {"type": "string"}, "new": {"type": "string"}},
+              "required": ["old", "new"],
+              "additionalProperties": false
+            },
+            "description": "GlobalIds."
+          },
+          "replaced_count": {"type": "integer"},
+          "truncated": {"type": "boolean", "description": "Whether a list was cut."},
+          "unplaced": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "step_id": {"type": "integer"},
+                "type": {"type": ["string", "null"]},
+                "side": {"type": "string", "enum": ["a", "b"]},
+                "change": {"type": "string", "enum": ["added", "removed", "changed"]}
+              },
+              "required": ["step_id", "type", "side", "change"],
+              "additionalProperties": false
+            },
+            "description": "Rows that changed and that no element reaches."
+          },
+          "unplaced_count": {"type": "integer"},
+          "shared": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "step_id": {"type": "integer"},
+                "type": {"type": ["string", "null"]},
+                "side": {"type": "string", "enum": ["a", "b"]},
+                "change": {"type": "string", "enum": ["added", "removed", "changed"]},
+                "objects": {"type": "integer"}
+              },
+              "required": ["step_id", "type", "side", "change", "objects"],
+              "additionalProperties": false
+            },
+            "description": "Rows that changed and that very many elements reach."
+          },
+          "shared_count": {"type": "integer"},
+          "same": {"type": "integer", "description": "How many elements are the same in both."},
+          "dangling": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "side": {"type": "string"},
+                "step_id": {"type": "integer"},
+                "entity": {"type": "string"},
+                "guid": {"type": ["string", "null"]},
+                "attribute": {"type": ["string", "null"]},
+                "missing": {"type": "integer"}
+              },
+              "required": ["side", "step_id", "entity", "guid", "attribute", "missing"],
+              "additionalProperties": false
+            },
+            "description": "References to rows the file has not."
+          },
+          "dangling_count": {"type": "integer"},
+          "nameless": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {"side": {"type": "string"}, "step_id": {"type": "integer"}, "type": {"type": "string"}},
+              "required": ["side", "step_id", "type"],
+              "additionalProperties": false
+            },
+            "description": "Objects without a GlobalId that can be read, which are not compared; only there when there are any."
+          },
+          "nameless_count": {"type": "integer"},
+          "read": {"type": "string", "enum": ["part", "whole"]},
+          "why": {"type": ["string", "null"], "description": "Why the whole files were read."}
+        },
+        "required": ["by", "unit_scale", "added", "removed", "changed", "replaced", "truncated", "unplaced", "shared", "same", "dangling", "read", "why"],
+        "additionalProperties": false
+      },
+      "examples": [
+        {"tool": {"a": "start.ifc", "b": "house.ifc", "by_guid": null, "whole": null, "entries": null}},
+        {"tool": {"a": "start.ifc", "b": "house.ifc", "by_guid": true, "whole": null, "entries": 50}}
+      ]
     }
   ]
 }

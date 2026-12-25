@@ -21,6 +21,7 @@ import ifcopenshell.guid  # noqa: E402
 import ifcopenshell.util.element  # noqa: E402
 from test_core import base_model, examples  # noqa: E402
 from test_merge import federation  # noqa: E402
+from test_reads import wrong  # noqa: E402
 
 # the operations before which the quantities are measured, so that there are some to lose
 MEASURED_FIRST = {"compute_quantities", "edit_element", "delete_elements", "change_type", "change_class", "split_wall", "split_slab", "split_along", "move_opening", "swap_fill",
@@ -44,6 +45,7 @@ class Versions(unittest.TestCase):
         if part:
             self.assertEqual(read, ("part", None), where)
         self.assertEqual(quick, whole, where)
+        self.assertEqual(wrong("compare_versions", {**whole, "read": "whole", "why": "asked"}), [], where)  # as the catalogue says (1.146.0)
         return whole
 
     def rows(self, text, pattern, change, count=1):

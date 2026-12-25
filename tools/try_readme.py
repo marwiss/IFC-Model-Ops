@@ -88,7 +88,7 @@ def main():
     args = p.parse_args()
     text = (ROOT / "README.md").read_text(encoding="utf-8")
     if args.ref:
-        text = re.sub(r"(ifc-model-ops@)v\d[\d.]*\d", lambda m: m.group(1) + args.ref, text)
+        text = re.sub(r"((?i:ifc-model-ops)@)v\d[\d.]*\d", lambda m: m.group(1) + args.ref, text)
     part = parts(text)
     if args.talk:
         made = asyncio.run(talk(part["server"], Path(args.talk), json.loads(part["steps"])))

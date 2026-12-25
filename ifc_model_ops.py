@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# ifc-model-ops, https://github.com/marwiss/ifc-model-ops: the core. Licensed under AGPL-3.0-or-later with the additional terms of
+# ifc-model-ops, https://github.com/marwiss/IFC-Model-Ops: the core. Licensed under AGPL-3.0-or-later with the additional terms of
 # section 7 in README.md (the attribution every work that contains this file shows its users); Dataspatium uses its copy under its
 # own licence (README.md, "Dataspatium").
 """The core of ifc-model-ops: the operations of the catalogue (model-ops.json, form ``dataspatium-tools/1``) on an IFC model with
@@ -43,7 +43,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.145.0"
+__version__ = "1.146.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -54963,6 +54963,7 @@ def _read_text(v):
 
 
 def _read_window(limit, offset, most=READ_MOST):
+    limit, offset = 50 if limit is None else limit, 0 if offset is None else offset
     for name, v in (("limit", limit), ("offset", offset)):
         if isinstance(v, bool) or not isinstance(v, int) or v < 0:
             raise ModelOpsError("%s must be a whole number, 0 or more" % name)
@@ -55070,8 +55071,9 @@ def find_elements(model, ifc_class=None, name=None, storey=None, type_name=None,
             "more": max(0, len(found) - offset - limit)}
 
 
-def read_element(model, ref):
-    """One element, type, room or other object with a GlobalId, by its STEP id or GlobalId (1.143.0): what `find_elements` says of it, and
+def read_element(model, id=None, ref=None):
+    """One element, type, room or other object with a GlobalId, by its STEP id or GlobalId (1.143.0; `ref` is the older name of `id`): what
+    `find_elements` says of it, and
 
         "attributes" (those with a plain value, in the file's units), "properties" and "quantities" ({set: {name: value}} of its own, in metres as
         `read_properties` gives them), "type_properties", "materials" (names), "classifications" ([{"system", "code", "name"}]) and
@@ -55079,7 +55081,9 @@ def read_element(model, ref):
         "occurrences", "groups", "connected", "bounds" (the rooms it bounds) and "bounded_by" ({"count", "elements"}, at most 20 named)
 
     Long texts and lists are cut, and at most 40 sets with 40 values each are given; "cut" says so."""
-    said = entity_attributes(model, ref)
+    if (ref if id is None else id) is None:
+        raise ModelOpsError("read_element needs the id of an element")
+    said = entity_attributes(model, ref if id is None else id)
     e, r = model.by_id(said["id"]), _Reader(model)
     if not e.is_a("IfcRoot") or e.is_a("IfcRelationship") or e.is_a("IfcPropertyDefinition"):
         raise ModelOpsError("%s is no object of the model: give the id of an element, a type or a spatial element" % e.is_a())
@@ -55093,14 +55097,14 @@ def read_element(model, ref):
     out["cut"] = any(len(sets) > READ_SETS or any(len(v) > READ_SETS for v in sets.values()) for sets in whole.values())
     out["materials"] = list(dict.fromkeys(_read_text(_ifc_text(m.Name)) for m in ue.get_materials(e) if getattr(m, "Name", None)))[:READ_REFS]
     out["classifications"] = []
-    for c in list(uc.get_references(e))[:READ_REFS]:
+    for c in sorted(uc.get_references(e), key=lambda c: c.id())[:READ_REFS]:
         system = uc.get_classification(c)
         out["classifications"].append({"system": _ifc_text(getattr(system, "Name", None)), "code": _ifc_text(getattr(c, "Identification", None) or getattr(c, "ItemReference", None)), "name": _read_text(_ifc_text(getattr(c, "Name", None)))})
 
     def of(cls, one, other):
         """What stands at the other end of the relationships of a class that name this object."""
         found = []
-        for rel in model.get_inverse(e):
+        for rel in sorted(model.get_inverse(e), key=lambda rel: rel.id()):  # in the file's order, so that the answer is the same each time
             if rel.is_a(cls):
                 near = getattr(rel, one, None)
                 if e in near if isinstance(near, tuple) else near == e:
@@ -55547,10 +55551,10 @@ class _Suspects:
             opening = self.fills.get(b.e.id())
             host = self.bodies.get(self.host[opening.id()].id()) if opening is not None and opening.id() in self.host else None
             sill = self.sill(b, host)
-            if host is not None and sill is not None and min(sill, b.lo - host.lo) > 0.5 and b.height < 1.7:
+            if host is not None and sill is not None and min(sill, b.lo - host.lo) > 0.5 and b.height < 1.9:
                 self.say("door_or_window", b.e, "a door that sits high in the wall and is low", "likely", "IfcWindow", height=b.height, sill=sill)
         for b in self.of["IfcWindow"]:
-            if not (0.6 <= b.length <= 1.3 and 1.9 <= b.height <= 2.5) or b.steep < 0.5:
+            if not (0.6 <= b.length <= 2.1 and 1.9 <= b.height <= 2.8) or b.steep < 0.5:
                 continue
             sill = self.sill(b)
             if sill is None or sill > 0.1:
@@ -55783,6 +55787,9 @@ def suspect_classes(model, limit=200, rules=None):
 
     `rules` (of SUSPECT_RULES) limits the rules. The parts of a type and of a whole are not judged by their shape, nor a sloping
     slab, a low plinth, a shaft without a floor, a courtyard or a space that is outside."""
+    limit = 200 if limit is None else limit
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+        raise ModelOpsError("limit must be a whole number, 0 or more")
     wrong = [r for r in rules or () if r not in SUSPECT_RULES]
     if wrong:
         raise ModelOpsError("%s is no rule: use %s" % (wrong[0], ", ".join(SUSPECT_RULES)))
@@ -55798,7 +55805,9 @@ def suspect_classes(model, limit=200, rules=None):
 
 
 def catalogue():
-    """The catalogue (model-ops.json) as a dict, for a host that generates its tools or checks steps from it (1.7.1). It lies beside
+    """The catalogue (model-ops.json) as a dict, for a host that generates its tools or checks steps from it (1.7.1). Since 1.146.0 (catalogue
+    1.122.0) its ``reads`` are what the module answers without changing anything (find_elements, read_element, list_rooms, suspect_classes and
+    compare_versions), each with its arguments and the form of its answer; ``operations`` are still only what changes a model. It lies beside
     the module: as ``model-ops.json`` in the repository and in a copy of it, as ``ifc_model_ops.json`` where the package is
     installed (pyproject.toml). Raises FileNotFoundError when a copy of the module was taken without it."""
     import json
@@ -60172,6 +60181,8 @@ def _version_value(value, depth=_VERSION_DEPTH):
         return {"type": value.is_a(), **{k: _version_value(v, depth - 1) for k, v in info.items() if k != "type" and v is not None}}
     if isinstance(value, (tuple, list)):
         return [_version_value(x, depth) for x in value]
+    if isinstance(value, dict):  # a property made of others, as get_psets gives it, without its STEP id
+        return {k: _version_value(v, depth) for k, v in value.items() if k != "id"}
     return round(value, 9) if isinstance(value, float) else value
 
 
@@ -60455,6 +60466,7 @@ def compare_versions(a, b, *, whole=None, by_guid=False, entries=VERSION_ENTRIES
     change reaches a large part of the model (``many``), when the instances stand in another order (``order``), and for a file whose rows
     cannot be told apart (``form``, ``twice``, ``schema``, ``dangling``) or read by themselves (``unread``, 1.126.0: one with too few arguments). The answer is the same either way. whole True always reads the whole files
     (``asked``), and False a part of them however large it is."""
+    entries = VERSION_ENTRIES if entries is None else entries
     rows = []
     try:
         for source in (a, b):
