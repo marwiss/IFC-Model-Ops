@@ -8180,7 +8180,7 @@ class _CurtainGrid:
                 out.append((source, i is None, a + wa / 2.0 - lo["at"] - lo["width"] / 2.0, b - wb / 2.0 - hi["at"] + hi["width"] / 2.0))
             return out
         bays, rows = fields(v, g["v"]), fields(h, g["h"])
-        plan, going = [], []  # (the part, whether a copy of it, its new sides (x0, x1, z0, z1), its numbers before and after)
+        plan, going = [], []  # (the part, whether a copy of it, its new sides (x0, x1, z0, z1), its numbers before and after); "piece": what a line divides
         side = lambda p, dx0, dx1, dz0, dz1: (p["box"][0] + dx0, p["box"][1] + dx1, p["box"][4] + dz0, p["box"][5] + dz1)
         for n, (i, at, _, like) in enumerate(v):
             move = at - g["v"][like]["at"]
@@ -8192,7 +8192,7 @@ class _CurtainGrid:
             for b, (source, fresh, dx0, dx1) in enumerate(bays):
                 p = g["transoms"].get((source, like))
                 if p is not None:
-                    new = fresh or i is None
+                    new = "piece" if fresh and i is not None else fresh or i is None
                     kept |= set() if new else {(source, like)}
                     plan.append((p, new, side(p, dx0, dx1, move, move), (source, like), (b, n), None))
         going += [p for k, p in g["transoms"].items() if k not in kept]
@@ -8202,7 +8202,7 @@ class _CurtainGrid:
                 p = g["panels"].get((source, low))
                 if p is None:
                     continue
-                new, sides = new_bay or new_row, side(p, dx0, dx1, dz0, dz1)
+                new, sides = "piece" if new_bay or new_row else False, side(p, dx0, dx1, dz0, dz1)
                 if new and not p["part"].is_a("IfcPlate"):
                     raise DataspatiumError("a new line would divide %s, which is an %s: give its field a plate first (panels, ifc_class IfcPlate)" % (self.element_label(p["part"]), p["part"].is_a()))
                 if p["item"] is None and any(abs(a - c) > 1e-6 for a, c in zip(sides, side(p, 0, 0, 0, 0))):
@@ -8213,7 +8213,7 @@ class _CurtainGrid:
         storey, panels, made = self.container(cw), {}, []
         for p, new, sides, before, after, cell in plan:  # the copies first, while what they are copies of is as it was
             if new:
-                made.append((self.copy_product(p["part"], {}), p["part"], sides, before, after, cell))
+                made.append((self.piece_of(p["part"]) if new == "piece" else self.copy_product(p["part"], {}), p["part"], sides, before, after, cell))
         for p, new, sides, before, after, cell in plan:
             if not new:
                 made.append((p["part"], None, sides, before, after, cell))
@@ -13221,6 +13221,7 @@ class _Alignments:
         """A copy of a whole without a shape, with parts taken over from it, where they lie."""
         import ifcopenshell.guid
         new = self.copy_class(e)
+        self.still_reported(e, new)
         outer = next((r for r in (getattr(e, "Decomposes", None) or ()) if r.is_a("IfcRelAggregates")), None)
         if outer is not None and self.whole_of(new) is None:
             outer.RelatedObjects = list(outer.RelatedObjects) + [new]
@@ -13441,7 +13442,7 @@ class _Alignments:
         for f, parts, lengths in plans:
             mine = {parts: f} if not isinstance(parts, dict) else {}
             for k in parts if isinstance(parts, dict) else ():
-                mine[k] = self.copy_product(f, {}) if mine else f
+                mine[k] = self.piece_of(f) if mine else f
             for k, x in mine.items():
                 if x != f or k:
                     for r in list(getattr(x, "AdheresToElement", None) or ()):
@@ -13542,7 +13543,7 @@ class _Alignments:
         for a, b in plan["stretches"][1:]:
             e.Representation = None  # the parts are drawn on the line's own curve, which a copied shape would copy
             try:
-                new = self.copy_product(e, {})
+                new = self.piece_of(e)
             finally:
                 e.Representation = shape
             for rel in list(getattr(new, "HasOpenings", None) or ()):  # the element's own go with their part instead
@@ -17363,7 +17364,7 @@ class _Pipes:
         e, pts = run["e"], run["pts"]
         frames = self.run_frames(pts, run["x"])
         ports = self.own_ports(e)
-        copy = self.copy_product(e, {})
+        copy = self.piece_of(e)
         for p in self.own_ports(copy):
             self.remove_object(p)
         middle = [(a[k] + b[k]) / 2.0 for k in range(3)]
@@ -18031,7 +18032,7 @@ class _Networks:
                 self.remove_object(x)
         parts = [(c, n) for c, n in zip(self.parts_of(e), self.parts_of(copy)) if c.is_a("IfcCovering")]
         for r, c in [(r, c) for r in list(getattr(e, "HasCoverings", None) or ()) for c in r.RelatedCoverings]:
-            new = self.copy_product(c, {})
+            new = self.piece_of(c)
             for x in [x for x in self.m.get_inverse(new) if x.is_a("IfcRelCoversBldgElements")]:  # copy_class puts the copy beside the original
                 x.RelatedCoverings = [y for y in x.RelatedCoverings if y.id() != new.id()]
             self.m.create_entity(r.is_a(), GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingBuildingElement=copy, RelatedCoverings=[new])
@@ -20353,7 +20354,7 @@ class _RoomParts:
                 if kind not in self.ROOM_COVERINGS + ("CLADDING",) or area is None:
                     raise DataspatiumError("it is not drawn as create_coverings draws it")
                 homes = [(s, p) for s, p in parts if kind == "CLADDING" or self.covering_pieces(area.intersection(p))]
-                copies = [self.copy_product(c, {}) for _ in homes[1:]]
+                copies = [self.piece_of(c) for _ in homes[1:]]
                 for e, (s, _) in zip([c] + copies, homes):
                     if s != parts[0][0]:
                         self.uncover(e)
@@ -20415,6 +20416,7 @@ class _RoomParts:
                 ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties={"IsExternal": outside})
             for rel in zones:
                 rel.RelatedObjects = list(rel.RelatedObjects) + [new]
+            self.still_reported(space, new)
             self.register(new, storey, ref=i < len(names))
             parts.append((new, poly))
         for e in contents:
@@ -22691,6 +22693,21 @@ class _Requests:
                 else:
                     self.m.remove(r)
 
+    def still_reported(self, e, piece):
+        """What e is divided into is what the requests and the orders of e are about, each piece of it (1.131.0)."""
+        for r in list(getattr(e, "HasAssignments", None) or ()):
+            if r.is_a("IfcRelAssignsToControl") and (r.RelatingControl.is_a("IfcActionRequest") or r.RelatingControl.is_a("IfcProjectOrder")) and piece not in r.RelatedObjects:
+                r.RelatedObjects = list(r.RelatedObjects) + [piece]
+
+    def piece_of(self, e, copies=None):
+        """copy_product for the other part of an element that is divided, with what it holds: unlike a copy it, and what is divided with it, is
+        still what the requests and the orders of e are about."""
+        copies = {} if copies is None else copies
+        new = self.copy_product(e, copies)
+        for i, twin in copies.items():
+            self.still_reported(self.m.by_id(i), twin)
+        return new
+
     def procedures_given(self, op):
         """create_task's procedures checked: the names of a task's points, in order."""
         given = op.get("procedures")
@@ -23369,7 +23386,7 @@ class _SlabSplits:
             else:
                 stays.append((p, by_rel))
         copies, nested = {}, self.hold_nested([slab])
-        new = self.copy_product(slab, copies)
+        new = self.piece_of(slab, copies)
         for rel in list(getattr(new, "HasOpenings", None) or ()):  # the copy's openings: the slab's own move over instead
             o = rel.RelatedOpeningElement
             for fr in list(getattr(o, "HasFillings", None) or ()):
@@ -23403,7 +23420,7 @@ class _SlabSplits:
                     self.reparent(p, new.ObjectPlacement)
             self.touch(p)
         for p, by_rel in both:
-            twin = self.copy_product(p, {}) if by_rel else copies[p.id()]
+            twin = self.piece_of(p) if by_rel else copies[p.id()]
             if by_rel:  # the copy came with its original's place in the slab's relationship
                 for r in [r for r in self.m.get_inverse(twin) if r.is_a("IfcRelCoversBldgElements")]:
                     self.leave_list(r, "RelatedCoverings", twin)
@@ -31567,7 +31584,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             raise DataspatiumError("%s reaches across %.4g m along wall #%d, where it would be split: split it elsewhere, or %s"
                                    % (label, at, wall.id(), "move the opening first with edit_element (offset)" if own else "ask the person what to do with the opening"))
         roof, own = (self.reached_roof(wall), self.own_top(wall)) if self.wall_clips(wall) else (None, None)
-        new = self.copy_product(wall, {})
+        new = self.piece_of(wall)
         for rel in list(getattr(new, "HasOpenings", None) or ()):  # the copy's openings: the wall's own move over instead
             o = rel.RelatedOpeningElement
             for fr in list(getattr(o, "HasFillings", None) or ()):

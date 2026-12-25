@@ -73,6 +73,42 @@ class RequestTest(Case):
                 self.assertEqual((len(model.by_type("IfcProjectOrder")), [x for x in model.by_type("IfcRelAssignsToControl") if not x.RelatedObjects]), (1, []))
                 self.assertEqual(rule_errors(model), [])
 
+    def test_a_divided_element(self):
+        """Each piece of a divided element is what the request and the order were about, and a copy still is not, in the three schemas."""
+        corners = [[0, 10], [8, 10], [8, 14], [0, 14]]
+        room = [dict(WALL, start=a, end=b) for a, b in zip(corners, corners[1:] + corners[:1])] + [{"tool": "create_spaces", "storey": "Plan 1", "rooms": None, "height": 2.4}]
+        line = {"tool": "create_alignment", "name": "Line", "start": [0, 30], "direction": 0, "start_height": 0, "horizontal": [{"type": "line", "length": 90}],
+                "vertical": [{"type": "gradient", "length": 90, "start_gradient": 0}]}
+        curtain = {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcCurtainWall", "curtain": {"start": [0, 40], "end": [4, 40], "height": 3, "base": 0, "bays": 2, "rows": 1}}
+        for schema in SCHEMAS:
+            pipe = {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcFlowSegment" if schema == "IFC2X3" else "IfcPipeSegment", "shape": {"profile": "circle", "radius": 0.05, "path": [[0, 20, 1], [6, 20, 1]]}}
+            cases = [([WALL], "IfcWall", lambda i: [{"tool": "split_wall", "id": i, "at": 2}]),
+                     ([{"tool": "create_slab", "storey": "Plan 1", "outline": corners, "thickness": 0.2}], "IfcSlab", lambda i: [{"tool": "split_slab", "id": i, "line": [[4, 9], [4, 15]]}]),
+                     ([pipe], pipe["ifc_class"], lambda i: [{"tool": "split_segment", "id": i, "at": 2}]),
+                     (room, "IfcSpace", lambda i: [dict(WALL, start=[4, 10], end=[4, 14]), {"tool": "split_space", "id": i, "rooms": None}]),
+                     ([curtain], "IfcPlate", lambda i: [{"tool": "edit_curtain_wall", "id": model.by_type("IfcCurtainWall")[0].GlobalId, "lines": [{"direction": "vertical", "at": 1.0}]}])]
+            if schema.startswith("IFC4X3"):
+                kerb = {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcKerb", "shape": {"profile": "rectangle", "x": 0.2, "y": 0.4, "alignment": {"id": "Line"}}}
+                cases.append(([line, kerb], "IfcKerb", lambda i: [{"tool": "split_along", "id": i, "at": [30, 60]}]))
+            for steps, cls, divide in cases:
+                with self.subTest(schema=schema, cls=cls):
+                    model, cs = self.start(schema, steps)
+                    e = model.by_type(cls)[0]
+                    cs.apply([request(ids=[e.GlobalId])])
+                    [r] = model.by_type("IfcActionRequest")
+                    cs.apply([order(ids=[e.GlobalId], requests=[r.GlobalId])])
+                    [o] = model.by_type("IfcProjectOrder")
+                    before = {x.id() for x in model.by_type(cls)}
+                    cs.apply(divide(e.GlobalId))
+                    pieces = {e.id()} | {x.id() for x in model.by_type(cls)} - before
+                    self.assertGreater(len(pieces), 1)
+                    self.assertEqual({x.id() for x in self.controlled(r)}, pieces | {o.id()})
+                    self.assertEqual({x.id() for x in self.controlled(o)}, pieces)
+                    self.assertEqual(rule_errors(model), [])
+                    if cls in ("IfcWall", "IfcSlab"):
+                        cs.apply([{"tool": "copy_elements", "ids": [e.GlobalId], "dx": 0, "dy": 50}])
+                        self.assertEqual({x.id() for x in self.controlled(o)}, pieces, "a copy is not reported")
+
     def test_ifc2x3(self):
         """IFC2X3 has a request and an order with an identification of their own, and says what it lacks."""
         model, cs = self.start("IFC2X3", [WALL, dict(PLAN), request(ids=["new-1"]), {"tool": "create_task", "name": "Mend", "identification": "1"},
