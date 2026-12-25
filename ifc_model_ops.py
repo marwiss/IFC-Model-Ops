@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.139.0"
+__version__ = "1.140.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1192,7 +1192,7 @@ OPERATION_FIELDS = {
     "create_coverings": "ids predefined_type type thickness height side name:200 base top",
     "create_slab_opening": "slab_id outline at width length depth side name:200 stair clear_height margin diameter",
     "define_type_from_element": "id name:200",
-    "update_type_from_element": "id",
+    "update_type_from_element": "id type",
     "create_separation_line": "storey start end name:200",
     "create_terrain": "grid(origin step rows) points triangles name:200",
     "cut_terrain": "id outline level slope margin within keep earthworks",
@@ -1339,6 +1339,8 @@ OPERATION_FIELDS = {
     "fill_wall_opening": "id status type load_bearing name:200",
     "create_action_request": "name:200 identification:200 description:2000 long_description predefined_type status:200 ids",
     "create_project_order": "name:200 identification:200 description:2000 long_description predefined_type status:200 ids requests tasks",
+    "create_type": "name:200 ifc_class predefined_type object_type:200 description:2000",
+    "move_origin": "id point x_axis z_axis",
 }
 # ---- the operations' fields: end ----
 
@@ -25498,6 +25500,503 @@ class _SlabSplits:
             self.touch(other)
 
 
+class _Origins:
+    """The origin of a type or an object moved, and its axes turned, while everything stands where it stood (1.140.0; Dataspatium's P-2707): what a type draws is
+    written anew in the new frame, and each occurrence's placement takes the difference. A frame is a matrix as _cs_axes gives it, in file units."""
+
+    # What a representation item is made of: the attributes that hold its placement, and those that hold its points or what in turn has them.
+    ITEM_FRAMES = {"IfcSweptAreaSolid": "Position", "IfcCsgPrimitive3D": "Position", "IfcElementarySurface": "Position", "IfcSweptSurface": "Position", "IfcConic": "Position",
+                   "IfcPolygonalBoundedHalfSpace": "Position", "IfcTextLiteral": "Placement"}
+    ITEM_PIECES = {"IfcPolyline": ("Points",), "IfcIndexedPolyCurve": ("Points",), "IfcTessellatedFaceSet": ("Coordinates",), "IfcPolyLoop": ("Polygon",), "IfcVertexPoint": ("VertexGeometry",),
+                   "IfcBSplineCurve": ("ControlPointsList",), "IfcBSplineSurface": ("ControlPointsList",), "IfcLine": ("Pnt", "Dir"), "IfcTrimmedCurve": ("BasisCurve", "Trim1", "Trim2"),
+                   "IfcBooleanResult": ("FirstOperand", "SecondOperand"), "IfcCsgSolid": ("TreeRootExpression",), "IfcHalfSpaceSolid": ("BaseSurface",), "IfcBoxedHalfSpace": ("Enclosure",),
+                   "IfcSweptDiskSolid": ("Directrix",), "IfcManifoldSolidBrep": ("Outer", "Voids"), "IfcConnectedFaceSet": ("CfsFaces",), "IfcFaceBasedSurfaceModel": ("FbsmFaces",),
+                   "IfcShellBasedSurfaceModel": ("SbsmBoundary",), "IfcFace": ("Bounds",), "IfcFaceSurface": ("FaceSurface",), "IfcFaceBound": ("Bound",), "IfcEdgeLoop": ("EdgeList",),
+                   "IfcOrientedEdge": ("EdgeElement",), "IfcEdge": ("EdgeStart", "EdgeEnd"), "IfcEdgeCurve": ("EdgeGeometry",), "IfcVertexLoop": ("LoopVertex",), "IfcGeometricSet": ("Elements",),
+                   "IfcCompositeCurve": ("Segments",), "IfcCompositeCurveSegment": ("ParentCurve",), "IfcCurveBoundedPlane": ("BasisSurface",), "IfcRectangularTrimmedSurface": ("BasisSurface",),
+                   "IfcAnnotationFillArea": ("OuterBoundary", "InnerBoundaries"), "IfcBoundingBox": (), "IfcMappedItem": ()}
+    # What lies along a line that the app does not turn, though the class above it can be.
+    ITEM_STAYS = ("IfcSurfaceCurveSweptAreaSolid", "IfcFixedReferenceSweptAreaSolid", "IfcDirectrixCurveSweptAreaSolid", "IfcGradientCurve", "IfcSegmentedReferenceCurve", "IfcSubedge", "IfcCurveSegment")
+    ITEM_USERS = ("IfcStyledItem", "IfcPresentationLayerAssignment", "IfcTextureCoordinate", "IfcIndexedColourMap")
+
+    @staticmethod
+    def pieces_of(value):
+        """The instances in an attribute's value, lists in lists too; a value with a type alone, as a trim's parameter, is none."""
+        if isinstance(value, (list, tuple)):
+            return [y for x in value for y in _Origins.pieces_of(x)]
+        return [value] if hasattr(value, "is_a") and value.id() else []
+
+    def item_frames(self, items):
+        """What a set of items is made of that has a place, each once: {id: (instance, attributes)}, or the class of the first that the app cannot turn."""
+        out, left = {}, list(items)
+        while left:
+            x = left.pop()
+            if x.id() in out or x.is_a() in ("IfcCartesianPoint", "IfcCartesianPointList2D", "IfcCartesianPointList3D", "IfcVector"):
+                continue
+            known = [k for k in self.ITEM_PIECES if x.is_a(k)] + [k for k in self.ITEM_FRAMES if x.is_a(k)]
+            if not known or any(x.is_a(k) for k in self.ITEM_STAYS if _ifc_declaration(self.schema_def(), k) is not None):
+                return x.is_a()
+            keys = [a for k in known for a in self.ITEM_PIECES.get(k, ()) if not (x.is_a("IfcOrientedEdge") and k == "IfcEdge")]
+            out[x.id()] = (x, keys)
+            left += [y for a in keys for y in self.pieces_of(getattr(x, a, None))]
+        return out
+
+    def used_outside(self, frames, reps):
+        """Whether something else than these representations uses what they are made of, as where a file has written what is alike once."""
+        mine = {r.id() for r in reps}
+        return any(u.id() not in frames and u.id() not in mine and not any(u.is_a(k) for k in self.ITEM_USERS if _ifc_declaration(self.schema_def(), k) is not None)
+                   for x, _ in frames.values() for u in self.m.get_inverse(x))
+
+    @staticmethod
+    def is_level(M):
+        """Whether a frame's z is the old one's, so that what is drawn in the plane alone can follow."""
+        return abs(M[2][2] - 1.0) < 1e-12
+
+    def has_flat(self, items):
+        """Whether any of the items is drawn in the plane, with points of two coordinates."""
+        for x, keys in self.item_frames(items).values():
+            place = next((getattr(x, a, None) for k, a in self.ITEM_FRAMES.items() if x.is_a(k)), None)
+            if place is not None and place.is_a("IfcAxis2Placement2D") or any(y.is_a("IfcCartesianPointList2D") or y.is_a("IfcCartesianPoint") and len(y.Coordinates) == 2
+                                                                               for a in keys for y in self.pieces_of(getattr(x, a, None))):
+                return True
+            if x.is_a("IfcMappedItem") and x.MappingTarget.is_a("IfcCartesianTransformationOperator2D"):
+                return True
+        return False
+
+    def turn_items(self, reps, M):
+        """The items of representations, which nothing else uses (used_outside), given their coordinates in another frame: M takes the old ones to the new. Points and
+        placements are made anew, each once, so that no other user of one follows."""
+        made, old = {}, []
+
+        def point(c):
+            c = [float(v) for v in c]
+            return [round(v, 9) + 0.0 for v in _cs_at(M, (c + [0.0])[:3])][:len(c)]
+
+        def anew(x):
+            if x.id() in made:
+                return made[x.id()]
+            if x.is_a("IfcCartesianPoint"):
+                n = self.point(*point(x.Coordinates))
+            elif x.is_a("IfcCartesianPointList"):
+                import ifcopenshell.util.element as el
+                n = el.copy(self.m, x)
+                n.CoordList = [point(c) for c in x.CoordList]
+            elif x.is_a("IfcVector"):
+                n = self.m.createIfcVector(self.direction(*self.turned_ratios(M, x.Orientation.DirectionRatios)), x.Magnitude)
+            else:
+                return x
+            made[x.id()] = n
+            old.append(x)
+            return n
+
+        def over(value):
+            if isinstance(value, (list, tuple)):
+                return [over(v) for v in value]
+            return anew(value) if hasattr(value, "is_a") and value.id() else value
+        frames = self.item_frames([i for r in reps for i in (r.Items or ())])
+        for x, keys in frames.values():
+            for k, a in self.ITEM_FRAMES.items():
+                if x.is_a(k):
+                    was = getattr(x, a)
+                    setattr(x, a, self.placement_of(_cs_compose(M, _cs_axes(was)), was is not None and was.is_a("IfcAxis2Placement2D")))
+                    old.append(was)
+            for a in keys:
+                was = getattr(x, a, None)
+                if any(y.is_a("IfcCartesianPoint") or y.is_a("IfcCartesianPointList") or y.is_a("IfcVector") for y in self.pieces_of(was)):
+                    setattr(x, a, over(was))
+            if x.is_a("IfcMappedItem"):
+                self.set_operator(x, _cs_compose(M, self.operator_matrix(x.MappingTarget)))
+            elif x.is_a("IfcBoundingBox"):
+                c = [float(v) for v in x.Corner.Coordinates]
+                ends = [_cs_at(M, [c[0] + i * float(x.XDim), c[1] + j * float(x.YDim), c[2] + k * float(x.ZDim)]) for i in (0, 1) for j in (0, 1) for k in (0, 1)]
+                low, high = [min(p[k] for p in ends) for k in range(3)], [max(p[k] for p in ends) for k in range(3)]
+                old.append(x.Corner)
+                x.Corner = self.point(*[round(v, 9) + 0.0 for v in low])
+                x.XDim, x.YDim, x.ZDim = [round(b - a, 9) for a, b in zip(low, high)]
+            elif getattr(x, "Normals", None) and x.is_a("IfcTessellatedFaceSet"):
+                x.Normals = [self.turned_ratios(M, n) for n in x.Normals]
+        for r in reps:  # points that are items themselves
+            if any(i.is_a("IfcCartesianPoint") for i in r.Items or ()):
+                r.Items = over(r.Items)
+        for x in old:
+            try:
+                self.drop(x)
+            except RuntimeError:
+                continue  # gone with another
+
+    @staticmethod
+    def turned_ratios(M, ratios):
+        r = [float(v) for v in ratios]
+        return [round(v, 12) + 0.0 for v in _cs_turn(M, (r + [0.0])[:3])][:len(r)]
+
+    @staticmethod
+    def operator_matrix(t):
+        """A mapped item's target as a matrix whose axes are as long as their scales, one of the plane too."""
+        if t.is_a("IfcCartesianTransformationOperator2D"):
+            x = _cs_unit(([float(c) for c in t.Axis1.DirectionRatios] + [0.0])[:3]) if t.Axis1 is not None else [1.0, 0.0, 0.0]
+            y = [-x[1], x[0], 0.0]
+            if t.Axis2 is not None and _cs_dot(y, ([float(c) for c in t.Axis2.DirectionRatios] + [0.0])[:3]) < 0:
+                y = [-c for c in y]
+            k = float(t.Scale) if t.Scale is not None else 1.0
+            ky = float(getattr(t, "Scale2", None) or k)
+            return [[c * k for c in x], [c * ky for c in y], [0.0, 0.0, 1.0], ([float(c) for c in t.LocalOrigin.Coordinates] + [0.0])[:3]]
+        m, k = _cs_operator(t)
+        for i, key in ((1, "Scale2"), (2, "Scale3")):
+            if getattr(t, key, None) is not None:
+                m[i] = [c / k * float(getattr(t, key)) for c in m[i]]
+        return m
+
+    @staticmethod
+    def square_axes(m):
+        """The lengths of a matrix's axes when they are square to each other, else None."""
+        size = [math.sqrt(_cs_dot(a, a)) for a in m[:3]]
+        return size if all(abs(_cs_dot(m[i], m[j])) <= 1e-9 * size[i] * size[j] for i, j in ((0, 1), (0, 2), (1, 2))) else None
+
+    def set_operator(self, item, m):
+        """A mapped item's target written from a matrix with square axes, uniform where they are of one length."""
+        was, size = item.MappingTarget, self.square_axes(m)
+        axes = [[round(c / s, 12) + 0.0 for c in a] for a, s in zip(m, size)]
+        size = [round(s, 12) for s in size]
+        at = [round(c, 9) + 0.0 for c in m[3]]
+        if was.is_a("IfcCartesianTransformationOperator2D"):
+            even = abs(size[0] - size[1]) < 1e-9
+            new = self.m.create_entity("IfcCartesianTransformationOperator2D" + ("" if even else "nonUniform"), Axis1=self.direction(*axes[0][:2]), Axis2=self.direction(*axes[1][:2]), LocalOrigin=self.point(*at[:2]), Scale=size[0])
+            if not even:
+                new.Scale2 = size[1]
+        else:
+            even = max(size) - min(size) < 1e-9
+            new = self.m.create_entity("IfcCartesianTransformationOperator3D" + ("" if even else "nonUniform"), Axis1=self.direction(*axes[0]), Axis2=self.direction(*axes[1]), LocalOrigin=self.point(*at), Scale=size[0], Axis3=self.direction(*axes[2]))
+            if not even:
+                new.Scale2, new.Scale3 = size[1:]
+        item.MappingTarget = new
+        self.drop(was)
+
+    def carried(self, T, N):
+        """What a placement takes when what it draws through the target T gets the frame N: T N T⁻¹, a rigid frame, or None where T stretches it unevenly."""
+        size = self.square_axes(T)
+        back = [[T[i][j] / size[i] ** 2 for i in range(3)] for j in range(3)]
+        back.append([-c for c in _cs_turn(back, T[3])])
+        D = _cs_compose(T, _cs_compose(N, back))
+        if any(abs(_cs_dot(D[i], D[j]) - (1.0 if i == j else 0.0)) > 1e-9 for i in range(3) for j in range(i, 3)):
+            return None
+        return D
+
+    ORIGIN_STAYS = {"line": "it stands along an alignment, on a grid or without a place of its own", "stretched": "its shape is stretched unevenly", "mixed": "its shapes are placed each in its own way",
+                    "shape": "it has a shape of its own that the app cannot turn", "held": "something placed in it cannot follow", "joint": "its joint to another element cannot follow"}
+
+    def joints_of(self, o):
+        """[(geometry, attributes)] of how an element meets others or bounds a room, in the element's own coordinates."""
+        out = []
+        for r in self.m.get_inverse(o) if o.id() else ():
+            for key in ("ConnectionGeometry", "InterferenceGeometry"):
+                g = getattr(r, key, None)
+                if g is None or not r.is_a("IfcRelationship"):
+                    continue
+                first = o in (getattr(r, "RelatingElement", None), getattr(r, "RelatingSpace", None))
+                keys = [a for a in ("PointOn", "CurveOn", "SurfaceOn", "VolumeOn") for a in [a + ("RelatingElement" if first else "RelatedElement")] if getattr(g, a, None) is not None]
+                if keys or g.is_a("IfcConnectionPointEccentricity"):
+                    out.append((r, key, keys))
+        return out
+
+    def origin_follows(self, o, N, maps):
+        """(what the placement of an occurrence, or of an object, takes, None), or (None, why it cannot take it: a key of ORIGIN_STAYS); maps are the ids of the type's maps."""
+        if not self.movable(o):
+            return None, "line"
+        items = [i for r in self.shape_reps(o) for i in (r.Items or ())]
+        D = None
+        for i in items:
+            if i.is_a("IfcMappedItem") and i.MappingSource.id() in maps:
+                d = self.carried(self.operator_matrix(i.MappingTarget), N)
+                if d is None:
+                    return None, "stretched"
+                if D is not None and any(abs(a - b) > (1e-9 if k < 3 else self.u(1e-6)) for k in range(4) for a, b in zip(d[k], D[k])):
+                    return None, "mixed"
+                D = d if D is None else D
+        D = N if D is None else D
+        own = [i for i in items if not (i.is_a("IfcMappedItem") and i.MappingSource.id() in maps)]
+        frames = self.item_frames(own)
+        if isinstance(frames, str) or not self.is_level(D) and self.has_flat(own):
+            return None, "shape"
+        pl = o.ObjectPlacement
+        if len(pl.PlacesObject) == 1 and any(not p.is_a("IfcLocalPlacement") or not p.RelativePlacement.is_a("IfcAxis2Placement3D") for p in self.m.get_inverse(pl) if p.is_a("IfcObjectPlacement") and p.PlacementRelTo == pl):
+            return None, "held"
+        for r, key, keys in self.joints_of(o):
+            g = getattr(r, key)
+            if not keys or g.is_a("IfcConnectionPointEccentricity") or isinstance(self.item_frames([y for a in keys for y in [getattr(g, a)] if not y.is_a("IfcCartesianPoint")]), str):
+                return None, "joint"
+        return D, None
+
+    @staticmethod
+    def shape_reps(o):
+        """An element's representations, those of its shape aspects too."""
+        shape = getattr(o, "Representation", None)
+        if shape is None:
+            return []
+        return list({r.id(): r for r in list(shape.Representations or ()) + [r for a in (getattr(shape, "HasShapeAspects", None) or ()) for r in a.ShapeRepresentations]}.values())
+
+    @staticmethod
+    def map_reps(rm):
+        """What a representation map draws, its shape aspects too."""
+        return list({r.id(): r for r in [rm.MappedRepresentation] + [r for a in (getattr(rm, "HasShapeAspects", None) or ()) for r in a.ShapeRepresentations]}.values())
+
+    def origin_refused(self, x):
+        """Why the origin of a type or an object is not one's to move, or None."""
+        import ifcopenshell.util.element as el
+        name = self.full_label(x) if not x.is_a("IfcTypeObject") else "type %r" % (_ifc_text(x.Name) or "")
+        if x.is_a("IfcTypeObject"):
+            if x.is_a() in self.FILL_TYPES or any(o.is_a("IfcDoor") or o.is_a("IfcWindow") for o in el.get_types(x)):
+                return "%s is a door's or a window's, whose origin is the corner of its opening from which IFC measures its lining and the way it opens" % name
+            if self.formless(x):
+                return "%s has no form yet, so it has no origin to move" % name
+            material = el.get_material(x, should_inherit=False)
+            if material is not None and material.is_a() in ("IfcMaterialLayerSet", "IfcMaterialProfileSet"):
+                return "%s has layers or a profile, which IFC lays along each element's own line, so there is no origin of the type to move" % name
+            return None
+        if not x.is_a("IfcElement") or x.is_a("IfcFeatureElement") or _is_placeholder(x):
+            return "%s is neither a type nor a building element, so its origin is not moved" % name
+        if x.is_a("IfcDoor") or x.is_a("IfcWindow"):
+            return "%s is placed by the corner of its opening, from which IFC measures its lining and the way it opens" % name
+        t = el.get_type(x)
+        if t is not None and (self.mapped_from(x, t) or self.own_parts(t)):
+            return "%s has its origin from its type %r: name the type, and all its occurrences follow" % (name, _ifc_text(t.Name) or "")
+        material = el.get_material(x, should_inherit=False)
+        if self.edit_kind(x) not in (None, "shape") or material is not None and material.is_a() in ("IfcMaterialLayerSetUsage", "IfcMaterialProfileSetUsage"):
+            return "%s is drawn along its own line, by its layers, its profile or its measures, from which its origin follows" % name
+        if getattr(x, "Representation", None) is None and not self.own_parts(x):
+            return "%s has neither a shape nor parts, so it has no origin of its own to move: transform_elements moves it" % name
+        return None
+
+    def new_frame(self, op):
+        """The frame an operation asks for, in the old coordinates (file units): point in metres, x_axis and z_axis directions, each left as it is when null."""
+        got = {}
+        for key in ("point", "x_axis", "z_axis"):
+            v = op.get(key)
+            if v is None:
+                continue
+            if not isinstance(v, (list, tuple)) or len(v) != 3 or not all(_terrain_number(c) for c in v):
+                raise DataspatiumError("%s must be [x, y, z] in the coordinates the type or the object has now%s" % (key, ", in metres" if key == "point" else ""))
+            got[key] = [float(c) for c in v]
+        if not got:
+            raise DataspatiumError("give point, x_axis, z_axis or more of them: where the origin is to be and which way its axes are to point")
+        for key in ("x_axis", "z_axis"):
+            if key in got and math.sqrt(_cs_dot(got[key], got[key])) < 1e-9:
+                raise DataspatiumError("%s has no length, so it points nowhere" % key)
+        p = got.get("point", [0.0, 0.0, 0.0])
+        if max(abs(c) for c in p) > self.MAX_DEPTH:
+            raise DataspatiumError("point is at most %g m from the origin it has now" % self.MAX_DEPTH)
+        z = _cs_unit(got.get("z_axis", [0.0, 0.0, 1.0]))
+        for x in [got["x_axis"]] if "x_axis" in got else [[1.0, 0.0, 0.0], [0.0, -z[2] or -1.0, z[1]]]:  # the x it has, or where z lies along it, one square to it
+            x = _cs_unit(x)
+            flat = [a - _cs_dot(x, z) * b for a, b in zip(x, z)]
+            if math.sqrt(_cs_dot(flat, flat)) > 1e-6:
+                x = _cs_unit(flat)
+                return [x, list(_cs_cross(z, x)), z, [self.u(c) for c in p]]
+        raise DataspatiumError("x_axis points along the z axis; the two must be square to each other")
+
+    def origin_plan(self, x, N):
+        """What moving an origin changes, and the refusal of what cannot be done, before anything is written: {x, N, maps: [(map, its matrix)], follow: [(element, what
+        its placement takes)], keep: [(element, why)], items: the mapped items whose target takes the frame instead}."""
+        import ifcopenshell.util.element as el
+        why = self.origin_refused(x)
+        if why:
+            raise DataspatiumError(why)
+        plan = {"x": x, "N": N, "maps": [], "follow": [], "keep": [], "items": []}
+        if not x.is_a("IfcTypeObject"):
+            D, stays = self.origin_follows(x, N, ())
+            if stays:
+                raise DataspatiumError("the origin of %s cannot be moved: %s" % (self.full_label(x), self.ORIGIN_STAYS[stays]))
+            plan["follow"].append((x, D))
+            return plan
+        name, back = _ifc_text(x.Name) or "", _cs_invert(N)
+        maps, done = {rm.id(): rm for rm in (x.RepresentationMaps or ())}, set()
+        for rm in maps.values():
+            items = [i for r in self.map_reps(rm) for i in (r.Items or ())]
+            frames = self.item_frames(items)
+            if isinstance(frames, str):
+                raise DataspatiumError("the shape of type %r holds an %s, which the app cannot give other coordinates" % (name, frames))
+            M = _cs_compose(back, _cs_axes(rm.MappingOrigin))
+            if not self.is_level(M) and self.has_flat(items):
+                raise DataspatiumError("type %r has a symbol drawn in the plane, which cannot be tilted: keep the z axis" % name)
+            plan["maps"].append((rm, M))
+        held = self.own_parts(x)
+        if any(not self.movable(h) for h in held):
+            raise DataspatiumError("a part of type %r has no place of its own to give other coordinates" % name)
+        for o in el.get_types(x):
+            D, stays = self.origin_follows(o, N, maps)
+            if stays is None:
+                plan["follow"].append((o, D))
+                done.add(o.id())
+            elif held:
+                raise DataspatiumError("%s of type %r cannot follow: %s" % (self.full_label(o), name, self.ORIGIN_STAYS[stays]))
+            else:
+                plan["keep"].append((o, stays))
+        for rm in maps.values():
+            for i in getattr(rm, "MapUsage", None) or ():
+                owners = [o for r in self.m.get_inverse(i) if r.is_a("IfcShapeRepresentation") for s in (getattr(r, "OfProductRepresentation", None) or ()) for o in (getattr(s, "ShapeOfProduct", None) or ())]
+                if owners and all(o.id() in done for o in owners):
+                    continue
+                if any(o.id() in done for o in owners):
+                    raise DataspatiumError("an occurrence of type %r that can follow shares its shape with one that cannot" % name)
+                if self.square_axes(_cs_compose(self.operator_matrix(i.MappingTarget), N)) is None:
+                    raise DataspatiumError("type %r is drawn stretched unevenly somewhere, which other axes would skew: move the origin alone, or leave it" % name)
+                plan["items"].append(i)
+        return plan
+
+    def type_apart(self, x):
+        """A type's representation maps given shapes that nothing else uses, before their coordinates change."""
+        import ifcopenshell.util.element as el
+        import types
+        reps = [r for rm in x.RepresentationMaps or () for r in self.map_reps(rm)]
+        frames = self.item_frames([i for r in reps for i in (r.Items or ())])
+        if not self.used_outside(frames, reps) and all(len(r.RepresentationMap) == 1 and not r.OfProductRepresentation for rm in x.RepresentationMaps or () for r in [rm.MappedRepresentation]):
+            return
+        for rm in x.RepresentationMaps:
+            old = rm.MappedRepresentation
+            new = el.copy_deep(self.m, old, exclude=["IfcGeometricRepresentationContext", "IfcRepresentationMap"])
+            was, now = types.SimpleNamespace(Representations=[old]), types.SimpleNamespace(Representations=[new])
+            self.share_profiles(was, now)
+            self.carry_looks(was, now)
+            pairs = {a.id(): b for a, b in zip(old.Items, new.Items)}
+            for a in getattr(rm, "HasShapeAspects", None) or ():
+                kept = [r for r in a.ShapeRepresentations if any(i.id() in pairs for i in r.Items)]
+                if kept:
+                    a.ShapeRepresentations = [self.m.createIfcShapeRepresentation(r.ContextOfItems, r.RepresentationIdentifier, r.RepresentationType, [pairs[i.id()] for i in r.Items if i.id() in pairs]) for r in kept]
+                    for r in kept:
+                        self.drop(r)
+            rm.MappedRepresentation = new
+            self.drop(old)
+
+    def turn_joint(self, o, r, key, keys, back):
+        """The side of a relationship's geometry that is in an element's coordinates given the element's new ones."""
+        import ifcopenshell.util.element as el
+        import types
+        g = getattr(r, key)
+        if self.m.get_total_inverses(g) > 1:
+            g = el.copy(self.m, g)
+            setattr(r, key, g)
+        for a in keys:
+            was = getattr(g, a)
+            holder = types.SimpleNamespace(Items=[was])
+            if was.is_a("IfcCartesianPoint"):
+                setattr(g, a, self.point(*[round(c, 9) + 0.0 for c in _cs_at(back, [float(c) for c in was.Coordinates])]))
+                self.drop(was)
+                continue
+            if self.used_outside(self.item_frames([was]), [g]) or getattr(g, a.replace("Relating", "Related") if "Relating" in a else a.replace("Related", "Relating"), None) == was:
+                new = el.copy_deep(self.m, was)
+                setattr(g, a, new)
+                self.drop(was)
+                holder.Items = [new]
+            self.turn_items([holder], back)
+
+    def op_move_origin(self, op):
+        """The origin of a type, or of an element whose shape or parts are its own, moved to `point` and its axes turned to `x_axis` and `z_axis`, all given in the
+        coordinates it has now (1.140.0). Nothing moves in the world: the shape, or the type's parts, are written in the new coordinates with the maps' own origin left
+        at zero, and the placement of every occurrence, and of every part of another type that is of it, takes the difference, through its mapped item's
+        target, so that a mirrored or a scaled one stands too. What is placed in an occurrence (its parts, openings, ports, coverings), its shapes of its own and its
+        joints to others are counted anew with it. An occurrence whose placement is not its own to change, such as one along an alignment, keeps its origin and
+        its mapped item takes the difference instead. Everything is read and refused before anything is written (origin_plan; origin_facts tells it to a form)."""
+        x, N = self.entity(op.get("id")), self.new_frame(op)
+        if all(abs(a - b) < (1e-12 if k < 3 else self.u(1e-9)) for k, row in enumerate(_cs_axes(None)) for a, b in zip(N[k], row)):
+            raise DataspatiumError("the origin is there already, with those axes")
+        plan = self.origin_plan(x, N)
+        back, maps = _cs_invert(N), {rm.id() for rm, _ in plan["maps"]}
+        if maps:
+            self.type_apart(x)
+            for rm, M in plan["maps"]:
+                self.turn_items(self.map_reps(rm), M)
+                was, rm.MappingOrigin = rm.MappingOrigin, self.placement_of(_cs_axes(None), rm.MappingOrigin is not None and rm.MappingOrigin.is_a("IfcAxis2Placement2D"))
+                self.drop(was)
+        for h in self.own_parts(x) if x.is_a("IfcTypeObject") else ():
+            self.set_local(h.ObjectPlacement, _cs_compose(back, _cs_axes(h.ObjectPlacement.RelativePlacement)))
+        for i in plan["items"]:
+            self.set_operator(i, _cs_compose(self.operator_matrix(i.MappingTarget), N))
+        for o, D in plan["follow"]:
+            self.reseat(o, D, maps)
+            self.touch(o)
+        if x.is_a("IfcTypeObject"):
+            self.touch(x)
+            self.notes.append("the origin of type %r is moved; the placements of its %d occurrences were counted anew, and nothing has moved" % (_ifc_text(x.Name) or "", len([o for o, _ in plan["follow"] if not _is_placeholder(o)])))
+            if plan["keep"]:
+                self.notes.append("%d occurrences keep their own origin and are drawn from the type's new one: %s" % (len(plan["keep"]), _ifc_list(["%s (%s)" % (self.element_label(o), self.ORIGIN_STAYS[why]) for o, why in plan["keep"]], 5)))
+            if any(r.is_a("IfcRelAssociatesLibrary") for r in (getattr(x, "HasAssociations", None) or ())):
+                self.notes.append("type %r is from a library, whose own type has the old origin: update_type would bring it back" % (_ifc_text(x.Name) or ""))
+        else:
+            self.notes.append("the origin of %s is moved, and nothing has moved" % self.element_label(x))
+
+    def reseat(self, o, D, maps):
+        """An element's placement given the frame D in its own coordinates, and all that is said in those coordinates counted anew, so that nothing moves."""
+        back = _cs_invert(D)
+        own = [r for r in self.shape_reps(o) if any(not (i.is_a("IfcMappedItem") and i.MappingSource.id() in maps) for i in (r.Items or ()))]
+        if own:
+            if self.own_shape(o) or self.used_outside(self.item_frames([i for r in own for i in r.Items]), self.shape_reps(o)) and self.own_shape(o, True):
+                own = [r for r in self.shape_reps(o) if any(not (i.is_a("IfcMappedItem") and i.MappingSource.id() in maps) for i in (r.Items or ()))]
+            import types
+            self.turn_items([types.SimpleNamespace(Items=[i for i in r.Items if not (i.is_a("IfcMappedItem") and i.MappingSource.id() in maps)]) if any(i.is_a("IfcMappedItem") for i in r.Items) else r for r in own], back)
+        for r, key, keys in self.joints_of(o):
+            self.turn_joint(o, r, key, keys, back)
+        pl = o.ObjectPlacement
+        local = _cs_axes(pl.RelativePlacement)
+        if len(pl.PlacesObject) > 1:  # the others, and what is placed in it, stay as they are
+            o.ObjectPlacement = self.m.createIfcLocalPlacement(pl.PlacementRelTo, self.placement_of(_cs_compose(local, D), False))
+            return
+        below = self.placements_on(pl)
+        self.set_local(pl, _cs_compose(local, D))
+        for p in below:
+            self.set_local(p, _cs_compose(back, _cs_axes(p.RelativePlacement)))
+
+    def own_box(self, x):
+        """[low, high] in metres of what a type or an element draws, its parts too, in its own coordinates; None for what cannot be measured."""
+        import ifcopenshell.geom
+        import ifcopenshell.util.element as el
+        pts, s = [], self.scale
+        if x.is_a("IfcTypeObject"):
+            shapes = [(rm.MappedRepresentation, _cs_axes(rm.MappingOrigin)) for rm in (x.RepresentationMaps or ())]
+        else:
+            shapes = [(r, _cs_axes(None)) for r in (x.Representation.Representations if getattr(x, "Representation", None) is not None else ())]
+        for r, m in shapes:
+            if (r.RepresentationIdentifier or "Body") != "Body":
+                continue
+            found = [_cs_item_points(i) for i in (r.Items or ())]
+            if all(found):
+                pts += [[c * s for c in _cs_at(m, p)] for f in found for p in f]
+                continue
+            try:
+                v = ifcopenshell.geom.create_shape(ifcopenshell.geom.settings(), r).verts
+            except Exception:
+                return None
+            k = _kernel_scale(x) / s
+            pts += [[c * s for c in _cs_at(m, [q * k for q in v[i:i + 3]])] for i in range(0, len(v), 3)]
+        for p in self.own_parts(x):
+            box = self.own_box(p if getattr(p, "Representation", None) is not None or not _is_placeholder(p) else el.get_type(p)) if el.get_type(p) is not None or not _is_placeholder(p) else None
+            if box is None:
+                continue
+            at = _cs_placement(p.ObjectPlacement) if x.is_a("IfcTypeObject") else self.place_in(p, x)
+            at = at[:3] + [[c * s for c in at[3]]]
+            pts += [_cs_at(at, [box[i][0], box[j][1], box[k][2]]) for i in (0, 1) for j in (0, 1) for k in (0, 1)]
+        return [[round(min(q[k] for q in pts), 6) + 0.0 for k in range(3)], [round(max(q[k] for q in pts), 6) + 0.0 for k in range(3)]] if pts else None
+
+    def origin_facts(self, given, point=None, x_axis=None, z_axis=None):
+        """What move_origin would do with a type or an element (its GlobalId, id or ref), for a form to say before anything is written: {id, name, kind: type or element, box:
+        [[x, y, z], [x, y, z]], its least and greatest corner in metres from the origin it has now or null, occurrences: how many the type has, parts: how
+        many parts of other types are of it, follow: how many of both get their placement counted anew, kept: [{id, why}] of those that keep their
+        origin and are drawn from the new one (why: a key of ORIGIN_STAYS), refused: null, or why it cannot be done}. Without a point and axes the origin alone is taken to move."""
+        import ifcopenshell.util.element as el
+        x = self.entity(given)
+        typed = x.is_a("IfcTypeObject")
+        all_ = list(el.get_types(x)) if typed else []
+        out = {"id": x.GlobalId, "name": _ifc_text(x.Name) or "", "kind": "type" if typed else "element", "box": None, "occurrences": sum(not _is_placeholder(o) for o in all_),
+               "parts": sum(_is_placeholder(o) for o in all_), "follow": 0, "kept": [], "refused": None}
+        try:
+            out["refused"] = self.origin_refused(x)
+            if out["refused"] is None:
+                out["box"] = self.own_box(x)
+                plan = self.origin_plan(x, self.new_frame({"point": point if point is not None or x_axis is not None or z_axis is not None else [1.0, 1.0, 1.0], "x_axis": x_axis, "z_axis": z_axis}))
+                out["follow"], out["kept"] = len(plan["follow"]) if typed else 0, [{"id": o.GlobalId, "why": why} for o, why in plan["keep"]]
+        except DataspatiumError as exc:
+            out["refused"] = str(exc)
+        return out
+
+
 class _Created(list):
     """The records of what a change set has created, in order, with those of one STEP id at hand (1.98.0): many steps ask it of every
     element they touch, and a list searched for each of them takes four times as long for twice the elements."""
@@ -25521,7 +26020,7 @@ class _Created(list):
         return self._of.get(i, ())
 
 
-class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _WallPieces, _NestedHeld, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Networks, _Insulation, _Takeovers, _Framing, _LayerParts, _SlabParts, _Rebars, _RoomFinishes, _RoomParts, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays, _Wholes, _Alike, _Requests, _References, _ServiceLives, _SlabSplits):
+class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _WallPieces, _NestedHeld, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Networks, _Insulation, _Takeovers, _Framing, _LayerParts, _SlabParts, _Rebars, _RoomFinishes, _RoomParts, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays, _Wholes, _Alike, _Requests, _References, _ServiceLives, _SlabSplits, _Origins):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -26799,9 +27298,17 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
         update_type gives a type the library's form, profile and parts too, by update_type_from_element's rule for what an occurrence keeps, and updates the
             types of its parts that came from the same library; library_update_facts tells a form what it would do.
         lift_type keeps where a type came from before, and a library's terms (libraries: terms) are its IfcLibraryInformation's Description.
+
+    Since 1.140.0 (catalogue 1.119.0):
+        create_type {name, ifc_class, predefined_type, object_type, description}: a type with a name and a class but no form yet, a proxy's without a class.
+        change_class {ids}: a type named by itself changes its class with its occurrences, or alone when it has none.
+        update_type_from_element {type}: a type without a form gets the element's, and so do its occurrences that have none.
+        create_element refuses to place a type without a form.
+        move_origin {id, point, x_axis, z_axis}: the origin of a type or an element moved and its axes turned, while everything stands where it stood; origin_facts
+            tells a form how many placements are counted anew, and why when it cannot be done.
     """
 
-    CREATES = ("create_wall", "fill_wall_opening", "create_line", "create_annotation", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "create_surface_layer", "array_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification", "create_action_request", "create_project_order")
+    CREATES = ("create_type", "create_wall", "fill_wall_opening", "create_line", "create_annotation", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "create_surface_layer", "array_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification", "create_action_request", "create_project_order")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -32050,12 +32557,12 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
                 return True
         return False
 
-    def own_shape(self, e):
+    def own_shape(self, e, always=False):
         """Give e a shape of its own, alike, when it shares its shape or a part of it with another object (shape_shared), before it is
         changed, so that the others keep theirs (1.66.0); whether it did."""
         import ifcopenshell.util.element as el
         old = getattr(e, "Representation", None)
-        if old is None or not old.is_a("IfcProductDefinitionShape") or not self.shape_shared(old):
+        if old is None or not old.is_a("IfcProductDefinitionShape") or not (always or self.shape_shared(old)):
             return False
         new = el.copy_deep(self.m, old, exclude=["IfcGeometricRepresentationContext", "IfcRepresentationMap"])
         self.share_profiles(old, new)
@@ -44813,23 +45320,22 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
         without a shape of its own gets a type that is made of its parts (type_parts_of)."""
         self.type_from_element(self.entity(op.get("id")), op.get("name"))
 
-    def type_from_element(self, e, given=None, ref=True):
-        """op_define_type_from_element for an element, whose type is returned; ref false for one made on the way to another."""
+    def type_from_element(self, e, given=None, ref=True, into=None, dry=False):
+        """op_define_type_from_element for an element, whose type is returned; ref false for one made on the way to another; into, a type without a form
+        that gets the element's instead of a new one (give_form); dry checks alone, and tells what the form is: shape, parts or layers."""
         import ifcopenshell.util.element as el
         label = "%s %s" % (e.is_a(), self.element_label(e))
         if not e.is_a("IfcElement") or e.is_a("IfcFeatureElement"):
             raise DataspatiumError("%s is not a building element: a type is made from an element, not from an opening, the spatial structure or a type" % label)
         old = el.get_type(e)
-        if old is not None:
+        if old is not None and old != into:
             raise DataspatiumError("%s has a type already, %s %r; change_type gives it another" % (label, old.is_a(), _ifc_text(old.Name) or ""))
-        cls = self.type_class_of(e)
-        name = str(given or getattr(e, "Name", None) or "").strip()[:255]
-        if not name:
-            raise DataspatiumError("the type needs a name: give name, or name the element first")
-        twin = next((t for t in self.m.by_type(cls) if str(t.Name or "").strip().lower() == name.lower()), None)
-        if twin is not None:
-            raise DataspatiumError("the model has an %s of the same name already (GlobalId %s, id %d); give the element that type with change_type, or choose another name"
-                                   % (cls, twin.GlobalId, twin.id()))
+        ecls, cls = (e.is_a(), self.type_class_of(e)) if into is None else self.form_classes(e, into)
+        name = str(given or getattr(e if into is None else into, "Name", None) or "").strip()[:255]
+        if into is None:
+            if not name:
+                raise DataspatiumError("the type needs a name: give name, or name the element first")
+            self.type_name_free(cls, name, "give the element that type with change_type, or choose another name")
         rels = [r for r in (getattr(e, "HasAssociations", None) or ()) if r.is_a("IfcRelAssociatesMaterial")]
         material = rels[0].RelatingMaterial if rels else None
         usage = material if material is not None and (material.is_a("IfcMaterialLayerSetUsage") or material.is_a("IfcMaterialProfileSetUsage")) else None
@@ -44847,6 +45353,15 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
             for r in reps:
                 if not r.is_a("IfcShapeRepresentation") or any(i.is_a("IfcMappedItem") for i in (r.Items or ())):
                     raise DataspatiumError("%s maps a shape already, or has a representation that is not a shape; its shape cannot become a type's" % label)
+        held = el.get_material(into, should_inherit=False) if into is not None else None
+        if into is not None:
+            if held is not None and usage is not None:
+                raise DataspatiumError("type %r has a material already, and %s is drawn from layers or a profile that would be the type's: take the type's material off first" % (name, label))
+            if any(el.get_type(p) is not None and into.id() in self.types_within(el.get_type(p)) for p in parts):
+                raise DataspatiumError("%s holds something of the type %r itself, and a type cannot be a part of itself" % (label, name))
+            fills = {x.id(): self.class_fills(x, self.check_class(c)) for x, c in ((e, ecls), (into, cls)) if x.is_a() != c}
+        if dry:
+            return "parts" if parts else "layers" if usage is not None else "shape"
         value, values = getattr(e, "PredefinedType", None), _ifc_enum_items(self.check_class(cls))
         object_type = str(getattr(e, "ObjectType", None) or "").strip() if hasattr(e, "ObjectType") else ""
         if values is not None and (value not in values or (value == "USERDEFINED" and not object_type)):
@@ -44854,13 +45369,22 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
                 self.notes.append("type %s: %s is not a PredefinedType of %s in %s, so it is NOTDEFINED" % (name, value, cls, self.m.schema))
             value = "NOTDEFINED"
         # Made from here on: what is refused is refused above.
+        if into is not None and e.is_a() != ecls:
+            e = self.reclass(e, ecls, fills[e.id()])
+            self.refit_sets(e)
+        if into is not None and into.is_a() != cls:
+            into = self.reclass(into, cls, fills[into.id()])
+            self.refit_sets(into)
         lining = self.fill_origin(e, parts) if parts and (e.is_a("IfcDoor") or e.is_a("IfcWindow")) else None
-        t = self.root(cls, name)
-        if values is not None:
+        t = self.root(cls, name) if into is None else into
+        if values is not None and (into is None or t.PredefinedType in (None, "NOTDEFINED")):
             if value == "USERDEFINED":
                 t.ElementType = object_type[:255]
             self.check_enum(t, value)
             t.PredefinedType = value
+        for a in ("OperationType", "PartitioningType") if into is not None else ():
+            if getattr(t, a, None) == "NOTDEFINED" and getattr(e, a, None) is not None:
+                setattr(t, a, getattr(e, a))
         self.fill_required(t, e)
         if usage is None and reps:
             maps, mapped = [], []
@@ -44875,16 +45399,25 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
         if usage is not None:
             self.associate(t, usage.ForLayerSet if usage.is_a("IfcMaterialLayerSetUsage") else usage.ForProfileSet)
             self.note_once("%s keeps its own shape and its material usage, from which IFC derives it; type %s has its material set" % (label, name))
-        elif material is not None:
+        elif material is not None and held is None:
             self.associate(t, material)
             for r in rels:
                 if len(r.RelatedObjects) > 1:
                     r.RelatedObjects = [x for x in r.RelatedObjects if x.id() != e.id()]
                 else:
                     self.m.remove(r)
-        self.relate_type(e, t)
-        self.declare(t)
-        self.register(t, ref=ref)
+        if old is None:
+            self.relate_type(e, t)
+        if into is None:
+            self.declare(t)
+            self.register(t, ref=ref)
+        else:
+            self.touch(t)
+            for o in el.get_types(t) if getattr(t, "PredefinedType", None) not in (None, "NOTDEFINED") else ():
+                for a in ("PredefinedType", "ObjectType"):  # the type says it now (OJT001)
+                    if getattr(o, a, None) is not None:
+                        setattr(o, a, None)
+                        self.touch(o)
         self.touch(e)
         if lining is not None:
             kind = "IfcDoorLiningProperties" if e.is_a("IfcDoor") else "IfcWindowLiningProperties"
@@ -45270,11 +45803,19 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
         tied, free = self.tied_parts(e, holders)
         return bool(free) or any(tied.get(h.id()) is None or self.part_differs(tied[h.id()], h, e) for h in holders) or any(self.differs_within(p) for p in tied.values())
 
-    def type_update_facts(self, given):
+    def type_update_facts(self, given, type=None):
         """What update_type_from_element would do with an occurrence (its GlobalId, id or ref), for a form to say before anything is written, or the refusal
         it would give: {type: {id, name}, occurrences: how many others the type has, follow: how many of them change, moved, retyped, removed and
         added: the names of the type's parts that do, kept: [{occurrence, part: GlobalIds, name, why: place, type, shape, missing or own}] of what an occurrence
-        keeps that the change would else reach, untied: the GlobalIds of occurrences that cannot follow}."""
+        keeps that the change would else reach, untied: the GlobalIds of occurrences that cannot follow}. For a type without a form (the element's, or `type`), which gets the element's, also form: shape, parts
+        or layers, with follow the occurrences without a form that get it and untied those that keep one of their own (1.140.0)."""
+        e = self.entity(given)
+        t = self.form_target(e, type)
+        if t is not None:
+            takes, keeps = self.form_takers(e, t)
+            form = self.type_from_element(e, into=t, dry=True)
+            return {"type": {"id": t.GlobalId, "name": _ifc_text(t.Name) or ""}, "occurrences": len(takes) + len(keeps), "follow": len(takes) if form != "layers" else 0,
+                    "moved": [], "retyped": [], "removed": [], "added": [], "kept": [], "untied": [o.GlobalId for o in keeps], "form": form}
         return self.plan_facts(self.type_changes(given))
 
     def plan_facts(self, plan):
@@ -45319,6 +45860,10 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
         was taken away before, and a part that goes from the type but has properties, a cost, a task or anything else of its own. Everything is
         read, and refused, before anything is written (type_changes; type_update_facts tells it to a form)."""
         import ifcopenshell.util.element as el
+        source = self.entity(op.get("id"))
+        target = self.form_target(source, op.get("type"))
+        if target is not None:  # 1.140.0
+            return self.form_from_element(source, target)
         plan = self.type_changes(op.get("id"))
         e, t, follow = plan["e"], plan["t"], self.followers(plan)
         name = _ifc_text(t.Name) or ""
@@ -45398,14 +45943,135 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
     def type_class_of(self, e):
         """The class of type IFC gives an element of e's class in the file's schema: its own name with Type when that is one of them
         (IfcFurnitureType for IfcFurniture), else the first (IfcDoorStyle for an IfcDoor in IFC2X3); refused when IFC gives none."""
+        cls = e if isinstance(e, str) else e.is_a()
+        classes = self.type_classes(cls)
+        if not classes:
+            raise DataspatiumError("IFC gives an %s no type in %s" % (cls, self.m.schema))
+        return cls + "Type" if cls + "Type" in classes else classes[0]
+
+    def type_classes(self, cls):
+        """The classes of type that the file's schema lets an element class take."""
         import ifcopenshell.util.type
         try:
-            classes = list(ifcopenshell.util.type.get_applicable_types(e.is_a(), schema=getattr(self.m, "schema_identifier", None) or self.m.schema))
+            return list(ifcopenshell.util.type.get_applicable_types(cls, schema=getattr(self.m, "schema_identifier", None) or self.m.schema))
         except Exception:
-            classes = []
-        if not classes:
-            raise DataspatiumError("IFC gives an %s no type in %s" % (e.is_a(), self.m.schema))
-        return e.is_a() + "Type" if e.is_a() + "Type" in classes else classes[0]
+            return []
+
+    # -- a type before it has a form (1.140.0; Dataspatium's P-2706)
+
+    def class_pair(self, given):
+        """(the element class, the type class) of a class given as either, such as IfcFurniture or IfcFurnitureType, in the file's schema."""
+        decl = self.check_class(str(given).strip())
+        name = decl.name()
+        if self.kind_of(decl, "IfcTypeObject"):
+            base = re.sub("(Type|Style)$", "", name)
+            twin = _ifc_declaration(self.schema_def(), base)
+            if twin is None and base == "IfcFurniture":
+                twin = _ifc_declaration(self.schema_def(), "IfcFurnishingElement")
+            if twin is not None and self.kind_of(twin, "IfcElement") and name in self.type_classes(twin.name()):
+                return twin.name(), name
+        elif self.kind_of(decl, "IfcElement") and not self.kind_of(decl, "IfcFeatureElement"):
+            return name, self.type_class_of(name)
+        raise DataspatiumError("%s is not a building element's class, nor the class of its type; name one such as IfcFurniture or IfcFurnitureType" % name)
+
+    def formless(self, t):
+        """Whether a type has nothing to draw an occurrence by: no shape, no parts, and neither layers nor a profile."""
+        import ifcopenshell.util.element as el
+        if getattr(t, "RepresentationMaps", None) or self.own_parts(t):
+            return False
+        material = el.get_material(t, should_inherit=False)
+        return material is None or material.is_a() not in ("IfcMaterialLayerSet", "IfcMaterialProfileSet")
+
+    def type_name_free(self, cls, name, why):
+        """Refuse a name that another type of the class has."""
+        twin = next((t for t in self.m.by_type(cls) if str(t.Name or "").strip().lower() == name.lower()), None)
+        if twin is not None:
+            raise DataspatiumError("the model has an %s of the same name already (GlobalId %s, id %d); %s" % (cls, twin.GlobalId, twin.id(), why))
+
+    def op_create_type(self, op):
+        """A type that has a name and a class alone, with a ref (1.140.0): something that is meant to be drawn but is not yet, declared to the project. Without
+        a class it is an IfcBuildingElementProxyType NOTDEFINED, IFC's own way to say that what it is has not been settled. change_class
+        gives it a class and update_type_from_element a form later; until it has one, create_element refuses to place it."""
+        name = str(op.get("name") or "").strip()[:255]
+        if not name:
+            raise DataspatiumError("the type needs a name")
+        cls = self.class_pair(op.get("ifc_class") or "IfcBuildingElementProxyType")[1]
+        decl = self.check_class(cls)
+        self.type_name_free(cls, name, "choose another name")
+        value = str(op.get("predefined_type") or "").strip().upper() or None
+        kind = str(op.get("object_type") or "").strip()[:255] or None
+        if kind and value not in (None, "USERDEFINED"):
+            raise DataspatiumError("object_type names a user-defined type: it goes with predefined_type USERDEFINED or none")
+        if value == "USERDEFINED" and not kind:
+            raise DataspatiumError("predefined_type USERDEFINED needs object_type, the name of the user-defined type")
+        value = "USERDEFINED" if kind else value
+        items = _ifc_enum_items(decl)
+        if value and items is None:
+            raise DataspatiumError("%s has no PredefinedType in %s; leave predefined_type null" % (cls, self.m.schema))
+        if value:
+            self.class_value(decl, value)
+        t = self.root(cls, name)
+        if items is not None and (value or "NOTDEFINED" in items):
+            t.PredefinedType = value or "NOTDEFINED"
+        if kind:
+            t.ElementType = kind
+        if str(op.get("description") or "").strip():
+            t.Description = str(op["description"]).strip()
+        self.fill_required(t, t)
+        self.declare(t)
+        self.register(t)
+
+    def form_target(self, e, given):
+        """The type that update_type_from_element gives its first form by an element, or None when it is to make a type follow its occurrence:
+        the type given, else the element's own when that has no form."""
+        import ifcopenshell.util.element as el
+        own = el.get_type(e) if e.is_a("IfcElement") else None
+        if given in (None, ""):
+            return own if own is not None and self.formless(own) else None
+        t = self.entity(given)
+        if not t.is_a("IfcTypeObject"):
+            raise DataspatiumError("type must name a type, not the %s #%d" % (t.is_a(), t.id()))
+        if own is not None and own != t:
+            raise DataspatiumError("%s has the type %r, so its form is that one's; draw what %r is to be without a type" % (self.full_label(e), _ifc_text(own.Name) or "", _ifc_text(t.Name) or ""))
+        if self.formless(t):
+            return t
+        if own is None:
+            raise DataspatiumError("type %r has a form already; change_type gives %s that type, and define_type_from_element makes another of it" % (_ifc_text(t.Name) or "", self.full_label(e)))
+        return None
+
+    def form_classes(self, e, t):
+        """(the class of the element, the class of the type) once the type has its form from the element: a proxy, whose class is not settled, takes the other's."""
+        import ifcopenshell.util.element as el
+        if t.is_a() in self.type_classes(e.is_a()):
+            return e.is_a(), t.is_a()
+        if t.is_a("IfcBuildingElementProxyType") and not el.get_types(t):
+            return e.is_a(), self.type_class_of(e)
+        if e.is_a("IfcBuildingElementProxy"):
+            return self.class_pair(t.is_a())[0], t.is_a()
+        raise DataspatiumError("%s cannot give the %s %r its form, since IFC does not let an %s have such a type; change_class gives one of them the other's class first"
+                               % (self.full_label(e), t.is_a(), _ifc_text(t.Name) or "", e.is_a()))
+
+    def form_takers(self, e, t):
+        """The other occurrences of a type without a form: (those that get its form, those that have a shape or parts of their own and keep them)."""
+        import ifcopenshell.util.element as el
+        takes, keeps = [], []
+        for o in el.get_types(t):
+            if o != e and not _is_placeholder(o):
+                (keeps if getattr(o, "Representation", None) is not None or self.own_parts(o) or not self.movable(o) else takes).append(o)
+        return takes, keeps
+
+    def form_from_element(self, e, t):
+        """A type without a form given an element's, which becomes an occurrence of it; its occurrences that have none get it too."""
+        takes, keeps = self.form_takers(e, t)
+        label = self.element_label(e)
+        t = self.type_from_element(e, ref=False, into=t)
+        takes = takes if t.RepresentationMaps or self.own_parts(t) else []
+        for o in takes:
+            o.Representation = self.mapped_shape(t)
+            self.set_out(o, t, self.container(o))
+            self.touch(o)
+        self.notes.append("type %r has its form from %s%s%s" % (_ifc_text(t.Name) or "", label, "; %d other occurrences got it" % len(takes) if takes else "",
+                                                              "; %d have a form of their own and keep it: %s" % (len(keeps), _ifc_list([self.element_label(o) for o in keeps], 5)) if keeps else ""))
 
     def fill_required(self, t, e):
         """A new type's attributes that its schema requires and that are still empty: an enumeration the element's attribute of the
@@ -45450,6 +46116,12 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
         cls = str(op.get("ifc_class") or "").strip()
         if not cls:
             raise DataspatiumError("ifc_class is required: the class the elements become, such as IfcDoor")
+        elements, types = self.with_types(op)
+        tcls = None
+        if types:  # 1.140.0
+            cls, tcls = self.class_pair(cls)
+            if op.get("detach"):
+                raise DataspatiumError("a type named by itself changes its class with its elements; leave detach out")
         decl = self.check_class(cls)
         cls = decl.name()
         if not decl._is("IfcElement") or decl._is("IfcFeatureElement"):
@@ -45467,18 +46139,21 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
         if detach not in (None, True, False):
             raise DataspatiumError("detach must be true, false or null")
         schema = getattr(self.m, "schema_identifier", None) or self.m.schema
-        elements = list({e.id(): e for e in self.elements(op)}.values())
         ids = {e.id() for e in elements}
         try:
             type_classes = list(ifcopenshell.util.type.get_applicable_types(cls, schema=schema))
         except Exception:
             type_classes = []
         plan, follow = [], {}  # [(element, type or None, keep | follow | detach)], type id -> (type, its new class)
+        follow.update((t.id(), (t, tcls)) for t in types)
         for e in elements:
             label = "%s %s" % (e.is_a(), self.element_label(e))
             if self.spatial(e) or not e.is_a("IfcElement") or e.is_a("IfcFeatureElement"):
                 raise DataspatiumError("%s is not a building element: change_class takes elements, neither openings or other features nor the spatial structure" % label)
             t = el.get_type(e)
+            if t is not None and t in types:
+                plan.append((e, t, "follow"))
+                continue
             if t is None or any(t.is_a(c) for c in type_classes):
                 plan.append((e, t, "keep"))
                 continue
@@ -45497,6 +46172,8 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
                                        % (label, _ifc_text(t.Name) or "", "name every element of the type" if others else "leave detach out"))
             plan.append((e, t, "detach"))
         if predefined is not None:
+            if types:
+                self.class_value(self.schema_def().declaration_by_name(tcls), predefined)
             for e, t, how in plan:
                 target = self.schema_def().declaration_by_name(follow[t.id()][1]) if how == "follow" else decl
                 self.class_value(target, predefined)
@@ -45506,7 +46183,8 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
             fills[x.id()] = self.class_fills(x, d)
         # The step is checked; now the model changes.
         for tid, (t, tcls) in list(follow.items()):
-            t = self.reclass(t, tcls, fills[tid])
+            if t.is_a() != tcls:
+                t = self.reclass(t, tcls, fills[tid])
             follow[tid] = (t, tcls)
             if predefined is not None and hasattr(t, "PredefinedType") and _ifc_enum_items(self.schema_def().declaration_by_name(tcls)) is not None:
                 t.PredefinedType = predefined
@@ -45532,6 +46210,13 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
                 e.PredefinedType = None  # the type gives it (IFC: an occurrence's PredefinedType only when its type gives none)
             self.refit_sets(e)
             self.touch(e)
+
+    def with_types(self, op):
+        """(the elements change_class names, with the occurrences of the types it names and the parts of other types that are of them, those types) (1.140.0)."""
+        import ifcopenshell.util.element as el
+        given = list({e.id(): e for e in self.elements(op)}.values())
+        types = [t for t in given if t.is_a("IfcTypeObject")]
+        return list({e.id(): e for e in [e for e in given if e not in types] + [o for t in types for o in el.get_types(t)]}.values()), types
 
     def class_value(self, decl, value):
         """A PredefinedType checked against a class's enumeration, deprecated values refused; True when the class has one."""
@@ -46386,6 +47071,8 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
         typ = self.element_type(op, cls)
         if typ is not None and shape["profile"] is not None and self.own_parts(typ):
             raise DataspatiumError("type %r is made of parts, which are the element's shape; leave shape null" % (_ifc_text(typ.Name) or ""))
+        if typ is not None and shape["profile"] is None and self.formless(typ):  # 1.140.0
+            raise DataspatiumError("type %r has no form yet, so there is nothing to place: give shape, or draw it once and let update_type_from_element give the type its form" % (_ifc_text(typ.Name) or ""))
         depth = shape["depth"]
         layers = self.type_layers(typ) if typ is not None and cls == "IfcCovering" else None
         if layers is not None:
@@ -50025,7 +50712,7 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
         try:
             if item.is_a("IfcMappedItem"):
                 inner = [q for i in item.MappingSource.MappedRepresentation.Items for q in self.first_point(i)][:1]
-                m = _cs_compose(_cs_operator(item.MappingTarget), _cs_invert(_cs_axes(item.MappingSource.MappingOrigin)))
+                m = _cs_compose(_cs_operator(item.MappingTarget)[0], _cs_axes(item.MappingSource.MappingOrigin))  # as IfcOpenShell places it (1.140.0)
                 return [_cs_at(m, inner[0])] if inner else []
             if item.is_a("IfcBooleanResult"):
                 return self.first_point(item.FirstOperand)

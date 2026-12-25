@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.118.0",
+  "catalogue": "1.119.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -5975,7 +5975,7 @@
       "ref": "none",
       "server": true,
       "summary": "Give building elements another IFC class in place, such as a proxy made a door.",
-      "description": "Give elements (ids, each an id, GlobalId or ref) another class (ifc_class, a concrete class of IfcElement such as IfcDoor or IfcSlab, never an opening or another feature, nor a site, storey or space), keeping their GlobalIds and STEP ids, placement, shape, storey or whole, material, classes and every other relationship. predefined_type is a value of the new class's PredefinedType (null keeps the element's when the new class has it); object_type names a user-defined type and makes it USERDEFINED. An element's type must be of a class its new class takes: a type whose every element the step names changes its class with them, keeping its ids, and gets the predefined_type; when the type has other elements the step is refused, unless detach is true, which takes the elements off their type (their material stays; never an element whose shape is its type's, such as a door made with create_opening and a type). The standard property sets IFC does not apply to the new class are taken off: a property goes to the new class's set of the same property (Reference, Status, IsExternal, FireRating ... from Pset_BuildingElementProxyCommon to Pset_DoorCommon), and the rest and the old class's quantity sets are left out, which a note names with their values; sets of the model's own stay. The base quantities are made anew where the app computes them.",
+      "description": "Give elements (ids, each an id, GlobalId or ref) another class (ifc_class, a concrete class of IfcElement such as IfcDoor or IfcSlab, never an opening or another feature, nor a site, storey or space), keeping their GlobalIds and STEP ids, placement, shape, storey or whole, material, classes and every other relationship. predefined_type is a value of the new class's PredefinedType (null keeps the element's when the new class has it); object_type names a user-defined type and makes it USERDEFINED. An element's type must be of a class its new class takes: a type whose every element the step names changes its class with them, keeping its ids, and gets the predefined_type; when the type has other elements the step is refused, unless detach is true, which takes the elements off their type (their material stays; never an element whose shape is its type's, such as a door made with create_opening and a type). The standard property sets IFC does not apply to the new class are taken off: a property goes to the new class's set of the same property (Reference, Status, IsExternal, FireRating ... from Pset_BuildingElementProxyCommon to Pset_DoorCommon), and the rest and the old class's quantity sets are left out, which a note names with their values; sets of the model's own stay. The base quantities are made anew where the app computes them. Since catalogue 1.119.0 ids may name types too: a type changes its class with all its occurrences and with the parts of other types that are of it, keeping its GlobalId, name, properties, material, shape and parts, and one that has no occurrences by itself; ifc_class is then the element's class or the type's (IfcFurniture or IfcFurnitureType).",
       "operation": {
         "type": "object",
         "properties": {
@@ -6478,13 +6478,14 @@
       "effect": "change",
       "ref": "none",
       "server": true,
-      "summary": "Make a type of parts as one of its occurrences is now, and let the other occurrences follow.",
-      "description": "Make the type of a whole that is drawn as parts (define_type_from_element) as one of its occurrences is now (id: the occurrence's id, GlobalId or ref), after its parts were moved, turned, added to it (add_to_assembly), taken away or given another type. The type's parts get the places and types of the occurrence's, and the type's other occurrences follow, part by part, tied by IfcRelDefinesByObject; they keep their GlobalIds, properties and all else they have. What an occurrence has of its own stays: a part that stood elsewhere than the type had it, was of another type or shape or was taken away already, and a part that goes from the type but has properties, a class, a cost, a task or a connection of its own. Notes say how many occurrences follow and which parts are kept. A part's own shape is its type's: edit_type changes it everywhere. For a whole within a whole, such as a plate with its bolts in a steel node, name the plate, and every plate of its type follows. Everything is read before anything is written. Refused: an element without a type, a type that is not made of parts, an occurrence that is as its type already, a part that a type cannot hold (as define_type_from_element says), a type within itself, and a door or window whose parts no longer fill its width and height, since its openings would not fit. It needs IFC4 or later.",
+      "summary": "Make a type as one of its occurrences is now, or give a type that has no form yet an element's.",
+      "description": "Make the type of a whole that is drawn as parts (define_type_from_element) as one of its occurrences is now (id: the occurrence's id, GlobalId or ref), after its parts were moved, turned, added to it (add_to_assembly), taken away or given another type. The type's parts get the places and types of the occurrence's, and the type's other occurrences follow, part by part, tied by IfcRelDefinesByObject; they keep their GlobalIds, properties and all else they have. What an occurrence has of its own stays: a part that stood elsewhere than the type had it, was of another type or shape or was taken away already, and a part that goes from the type but has properties, a class, a cost, a task or a connection of its own. Notes say how many occurrences follow and which parts are kept. A part's own shape is its type's: edit_type changes it everywhere. For a whole within a whole, such as a plate with its bolts in a steel node, name the plate, and every plate of its type follows. Everything is read before anything is written. Refused: an element without a type, a type that is not made of parts, an occurrence that is as its type already, a part that a type cannot hold (as define_type_from_element says), a type within itself, and a door or window whose parts no longer fill its width and height, since its openings would not fit. It needs IFC4 or later. Since catalogue 1.119.0 a type without a form (create_type) gets the element's instead: type names it when the element has no type (null: the element's own), and the element, keeping its GlobalId and its place, becomes an occurrence of it as with define_type_from_element, with its shape, its parts or its layers. A proxy, whose class is not settled, takes the other's class: a proxy type without occurrences the class of the element's types, and a proxy element that of the type. The type keeps its name, properties, and the material and predefined type it has; occurrences of it that have no form get it too, and those with a form of their own keep it, which a note names. Refused: a type that has a form already, an element of another type, and classes that IFC does not let belong together.",
       "operation": {
         "type": "object",
         "properties": {
           "tool": {"const": "update_type_from_element"},
-          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "type": {"type": ["integer", "string", "null"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}
         },
         "required": ["tool", "id"],
         "additionalProperties": false
@@ -6492,7 +6493,8 @@
       "tool": {
         "type": "object",
         "properties": {
-          "id": {"type": ["integer", "string"]}
+          "id": {"type": ["integer", "string"]},
+          "type": {"type": ["integer", "string", "null"]}
         }
       },
       "limits": [],
@@ -6500,6 +6502,10 @@
         {
           "tool": {"id": "0kT4cYq9W3Rb7Hn2Ls5VxE"},
           "operation": {"tool": "update_type_from_element", "id": "0kT4cYq9W3Rb7Hn2Ls5VxE"}
+        },
+        {
+          "tool": {"id": "0kT4cYq9W3Rb7Hn2Ls5VxE", "type": "2O2Fr$t4X7Zf8NOew3FLOH"},
+          "operation": {"tool": "update_type_from_element", "id": "0kT4cYq9W3Rb7Hn2Ls5VxE", "type": "2O2Fr$t4X7Zf8NOew3FLOH"}
         }
       ]
     },
@@ -17412,6 +17418,90 @@
         {
           "tool": {"name": "Mend the tap", "identification": "A1", "description": null, "long_description": null, "predefined_type": "MAINTENANCEWORKORDER", "status": "Ordered", "ids": ["new-11"], "requests": ["new-115"], "tasks": ["new-71"]},
           "operation": {"tool": "create_project_order", "name": "Mend the tap", "identification": "A1", "predefined_type": "MAINTENANCEWORKORDER", "status": "Ordered", "ids": ["new-11"], "requests": ["new-115"], "tasks": ["new-71"]}
+        }
+      ]
+    },
+    {
+      "name": "create_type",
+      "since": "1.119.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Make a type that has a name and a class but no form yet, such as something planned but not drawn.",
+      "description": "Make a type before it is drawn: name, and optionally ifc_class, the class of the element or of its type (IfcFurniture or IfcFurnitureType; null: IfcBuildingElementProxyType, IFC's way to say that what it is has not been settled), predefined_type, a value of the class's PredefinedType (null: NOTDEFINED), object_type, which names a user-defined type and makes it USERDEFINED, and description. It is declared to the project in IFC4 and later, and takes properties, classes, documents and a material as any type. change_class gives it another class later, keeping its GlobalId, name, properties and all else; update_type_from_element with type gives it the form of an element that is drawn, its shape or its parts. Until then nothing can be placed by it: create_element refuses such a type without a shape. Refused: a name that another type of the class has, and a class that is no building element's. Answers the ref of the type.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "create_type"},
+          "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "ifc_class": {"type": ["string", "null"], "maxLength": 200, "pattern": "^Ifc[A-Za-z]+$"},
+          "predefined_type": {"type": ["string", "null"], "maxLength": 200, "pattern": "^[A-Za-z0-9_]+$"},
+          "object_type": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000}
+        },
+        "required": ["tool", "name"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "ifc_class": {"type": ["string", "null"]},
+          "predefined_type": {"type": ["string", "null"]},
+          "object_type": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["text_length"],
+      "examples": [
+        {
+          "tool": {"name": "Bench by the entrance", "ifc_class": null},
+          "operation": {"tool": "create_type", "name": "Bench by the entrance", "ifc_class": null}
+        },
+        {
+          "tool": {"name": "Waste bin 60 l", "ifc_class": "IfcFurniture", "object_type": "WASTE BIN", "description": "To be drawn"},
+          "operation": {"tool": "create_type", "name": "Waste bin 60 l", "ifc_class": "IfcFurniture", "object_type": "WASTE BIN", "description": "To be drawn"}
+        }
+      ]
+    },
+    {
+      "name": "move_origin",
+      "since": "1.119.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Move the origin of a type or an element and turn its axes, while everything stays where it stands.",
+      "description": "Move the origin of a type (id: its id, GlobalId or ref), or of an element whose shape or parts are its own, to point, and turn its axes so that x points along x_axis and z along z_axis: all [x, y, z] in the coordinates the type or the element has now, point in metres and the axes as directions of any length, each left as it is when null, and at least one given. x_axis is made square to the z axis. Nothing moves in the world: the shape, or the type's parts, are written in the new coordinates with the origin of the type's representation maps at 0, 0, 0, and the placement of each of the type's occurrences takes the difference, a mirrored or scaled one too. An occurrence's parts, openings and what fills them, ports, coverings and what else is placed in it, its own representations (Axis, Box, FootPrint) and its connections to other elements are counted anew with it, and so are the parts of other types that are of the type. An occurrence whose placement is not its own to change, such as one along an alignment, keeps its origin and is drawn from the type's new one, which a note names. Use it to give a drawn thing the origin it is best placed by, such as the middle of its underside, after asking which. Refused, with the reason: doors and windows and their types, whose origin IFC sets at the corner of the opening; types with layers or a profile, and walls, slabs, roofs, stairs and railings, which are drawn along a line of their own; an element whose type has its shape (name the type); a type without a form; a shape of a kind the app cannot give other coordinates; and a plan symbol that would be tilted.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "move_origin"},
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "point": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+          "x_axis": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+          "z_axis": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
+        },
+        "required": ["tool", "id"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "point": {"type": ["array", "null"], "items": {"type": "number"}},
+          "x_axis": {"type": ["array", "null"], "items": {"type": "number"}},
+          "z_axis": {"type": ["array", "null"], "items": {"type": "number"}}
+        }
+      },
+      "limits": [],
+      "examples": [
+        {
+          "tool": {"id": "2O2Fr$t4X7Zf8NOew3FLOH", "point": [0.9, 0.25, 0]},
+          "operation": {"tool": "move_origin", "id": "2O2Fr$t4X7Zf8NOew3FLOH", "point": [0.9, 0.25, 0]}
+        },
+        {
+          "tool": {"id": "new-33", "point": [0, 0, 0.4], "x_axis": [0, 1, 0], "z_axis": null},
+          "operation": {"tool": "move_origin", "id": "new-33", "point": [0, 0, 0.4], "x_axis": [0, 1, 0], "z_axis": null}
         }
       ]
     }
