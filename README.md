@@ -61,9 +61,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   (installed as `ifc_model_ops.json` beside the module), which `ifc_model_ops.catalogue()` reads. It has no dependencies: install
   IfcOpenShell yourself (the core is tested with 0.9.0.post1 and 0.9.1). Lock a tag, for example with uv:
 
-      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.138.0"
+      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.139.0"
 
-  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.138.0"`. The licence's attribution
+  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.139.0"`. The licence's attribution
   (below) applies to every program that installs it.
 - **A material's class** (1.8.0, catalogue 1.4.0): `set_classification` and `remove_classification` take `materials`, the names
   of the model's materials, beside `ids` or instead of them. IfcRelAssociatesClassification relates no resource, and
@@ -1285,6 +1285,12 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Floors and roofs built up in parts, and back** (1.138.0, catalogue 1.117.0): `layers_to_parts` and `parts_to_layers` take slabs too, level or sloping one way,
   a roof's slabs among them. A frame is joists or rafters with a member along each edge and trimmers and headers round each opening; `direction` turns the joists of a level slab.
   The slab's solid stays untouched under the name Reference, which is no body, so that the same body comes back. Slabs that fall toward drains or are cut are not taken.
+- **A library's types with their form and their parts** (1.139.0, catalogue 1.118.0): `append_type` and `lift_type` take a type made of parts with its parts and the types they are
+  of; a type that is here already, by GlobalId, is used as it is, with a note of what is otherwise in the library. `update_type` gives a type the library's form, profile and parts
+  too, and the types of its parts that came from the same library; an occurrence keeps what is its own, as with `update_type_from_element`. A door or window that stands in a wall
+  cannot get another size so. `ChangeSet.library_update_facts` tells it before.
+- **Where a type came from, and on what terms** (1.139.0): `lift_type` keeps the library references a type had, and the `terms` given with a library in `libraries` are written as its
+  IfcLibraryInformation's Description (IFC4 and later).
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
@@ -1341,7 +1347,7 @@ alone. Its tools:
 example with Claude Code `claude mcp add ifc-model-ops -- ifc-model-ops-mcp` where the package is installed, or without
 installing it:
 
-    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.138.0" ifc-model-ops-mcp
+    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.139.0" ifc-model-ops-mcp
 
 Errors, in both, are objects `{code, message, step, field, hint}`. `code` is one of `validation_error`, `unknown_operation`,
 `limit_exceeded` (a limit of the catalogue, named in the hint), `not_found`, `model_error`, `already_applied`, `invalid_path`,
