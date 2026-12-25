@@ -127,6 +127,31 @@ def examples():
 
 
 @unittest.skipUnless(HAS_IFCOPENSHELL, "IfcOpenShell is not installed")
+class PlaceholderTest(unittest.TestCase):
+    def test_facts_leave_out_the_parts_of_a_type(self):
+        """An occurrence that is only a part of a type, with no shape, is not among what is built (P-2634, 1.132.0)."""
+        import ifcopenshell.api.aggregate
+        import ifcopenshell.api.root
+        import ifcopenshell.api.type
+        for schema in ("IFC2X3", "IFC4", "IFC4X3_ADD2"):
+            with self.subTest(schema):
+                model = base_model(schema)
+                was = core.facts(model)
+                make = lambda cls, name: ifcopenshell.api.root.create_entity(model, ifc_class=cls, name=name)  # noqa: B023, E731
+                whole, inner, plate, bolt = make("IfcElementAssemblyType" if schema != "IFC2X3" else "IfcBuildingElementProxyType", "Sign"), make("IfcElementAssembly", "Head"), make("IfcPlate", "Plate"), make("IfcMember", "Bolt")
+                ifcopenshell.api.aggregate.assign_object(model, products=[inner], relating_object=whole)
+                ifcopenshell.api.aggregate.assign_object(model, products=[plate, bolt], relating_object=inner)
+                kind = make("IfcPlateType", "P1")
+                ifcopenshell.api.type.assign_type(model, related_objects=[plate], relating_type=kind)
+                now = core.facts(model)
+                self.assertEqual(now["elements"], was["elements"])
+                self.assertFalse({"IfcPlate", "IfcMember", "IfcElementAssembly"} & set(now["counts"]))
+                self.assertEqual(now["counts"]["IfcPlateType"], 1)
+                loose = make("IfcPlate", "Loose")  # no shape either, but a part of nothing
+                self.assertEqual([e["element"] for e in core.facts(model)["elements"] if e not in was["elements"]], ["IfcPlate Loose"])
+                self.assertIsNotNone(loose)
+
+
 class CoreTest(unittest.TestCase):
     def test_examples(self):
         """The catalogue's examples, one change set in its order, make a model without schema errors."""

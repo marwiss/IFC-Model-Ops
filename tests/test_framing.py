@@ -192,6 +192,54 @@ class FramingTest(unittest.TestCase):
                 self.assertFalse(overlaps([box(p) for p in parts]))
                 self.assertEqual(rule_errors(model), [])
 
+    def test_the_wall_is_counted_without_its_frame(self):
+        """An IfcRelInterferesElements says that the frame lies within the wall, whose net volume is counted without it (P-2646, 1.132.0)."""
+        frame = {"tool": "create_wall_framing", "id": "new-1"}
+        forms = {"straight": {}, "leaning": {"slant": 10}, "curved": {"through": [3, 1]}}
+        for schema in SCHEMAS:
+            for name, more in forms.items():
+                with self.subTest(schema, form=name):
+                    model = house(schema)
+                    w = dict(wall((0, 0), (6, 0)), thickness=0.2, height=2.5, **more)
+                    cs = run(model, w, {"tool": "create_opening", "wall_id": "new-1", "offset": 2.4, "width": 1.2, "height": 1.2, "sill": 0.9}, frame)
+                    w, f = cs.refs["new-1"], cs.refs["new-3"]
+                    solid, parts = measure(w)[0], sum(measure(p)[0] for p in f.IsDecomposedBy[0].RelatedObjects)
+                    self.assertGreater(parts, 0.1)
+                    gross = quantity(w, "GrossVolume")
+                    if schema == "IFC2X3":
+                        self.assertAlmostEqual(quantity(w, "NetVolume"), solid, 2)
+                        self.assertTrue(any("counts the frame too" in n for n in cs.notes), cs.notes)
+                        continue
+                    rel, = w.InterferesElements
+                    self.assertEqual((rel.RelatedElement, rel.ImpliedOrder), (f, True))
+                    self.assertAlmostEqual(quantity(w, "NetVolume"), solid - parts, 2)
+                    self.assertEqual(rule_errors(model), [])
+                    run(model, {"tool": "compute_quantities", "ids": None})  # measured on the bodies, the frame is still the wall's to leave out
+                    self.assertAlmostEqual(quantity(w, "NetVolume"), solid - parts, 2)
+                    stud = next(p for p in f.IsDecomposedBy[0].RelatedObjects if p.Name == "Stud")
+                    less = measure(stud)[0]
+                    run(model, {"tool": "delete_elements", "ids": [stud.GlobalId], "confirm": True})
+                    self.assertAlmostEqual(quantity(w, "NetVolume"), solid - parts + less, 2)
+                    run(model, {"tool": "delete_elements", "ids": [f.GlobalId], "confirm": True})
+                    self.assertAlmostEqual(quantity(w, "NetVolume"), solid, 2)
+                    self.assertAlmostEqual(quantity(w, "GrossVolume"), gross, 6)
+                    self.assertFalse(model.by_type("IfcRelInterferesElements"))
+                    self.assertEqual(rule_errors(model), [])
+
+    def test_a_frame_of_an_earlier_version(self):
+        """A frame that no relationship ties to its wall is tied by relate_interference; one that is not all within the wall takes nothing from it."""
+        model = house("IFC4X3")
+        cs = run(model, dict(wall((0, 0), (6, 0)), thickness=0.2, height=2.5), {"tool": "create_wall_framing", "id": "new-1"})
+        w, f = cs.refs["new-1"], cs.refs["new-2"]
+        tie = {"tool": "relate_interference", "element": w.GlobalId, "other": f.GlobalId}
+        parts = sum(measure(p)[0] for p in f.IsDecomposedBy[0].RelatedObjects)
+        run(model, dict(tie, remove=True))
+        self.assertAlmostEqual(quantity(w, "NetVolume"), 3.0, 6)
+        run(model, dict(tie, implied_order=True))
+        self.assertAlmostEqual(quantity(w, "NetVolume"), 3.0 - parts, 4)
+        run(model, {"tool": "transform_elements", "ids": [f.GlobalId], "dx": 0, "dy": 3, "dz": 0})
+        self.assertAlmostEqual(quantity(w, "NetVolume"), 3.0, 6)
+
     def test_layers_and_refusals(self):
         model = house("IFC4")
         layers = [{"material": "Board", "thickness": 0.02}, {"material": "Studs", "thickness": 0.145, "role": "load_bearing"}, {"material": "Gypsum", "thickness": 0.013}]

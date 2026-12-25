@@ -4351,7 +4351,7 @@ class _SolidForms:
         volume = self.solid_volume(e)
         if volume is not None:
             values["NetVolume"] = ("volume", volume)
-        values = self.not_taken(e, name, values)
+        values = self.not_taken(e, name, self.without_frames(e, values))
         qto = self.write_qto(e, name, values) if values else None
         if qto is not None:
             for q in [q for q in qto.Quantities if q.Name.startswith("Net") and q.Name != "NetVolume"]:
@@ -19433,7 +19433,8 @@ class _Framing:
         corners are joined, so that the frames of two walls do not lie in each other, and up to the slanting ends of a wall that leans; in a
         curved wall the studs stand along the arc and what lies follows it (1.80.0). In a mitred corner at a right angle the first wall framed takes
         the corner, with a stud where the other's frame meets it, which stops there; under a roof a curved wall's frame lies level below the roof's
-        lowest point over it (corner_frames, 1.93.0). The wall keeps its shape."""
+        lowest point over it (corner_frames, 1.93.0). The wall keeps its shape, and an IfcRelInterferesElements says that the frame lies within it,
+        so that its net volume is counted without the frame (lie_within, 1.132.0)."""
         wall = self.entity(op.get("id"))
         if not wall.is_a("IfcWall"):
             raise DataspatiumError("id must name a wall, not the %s %s" % (wall.is_a(), self.element_label(wall)))
@@ -19717,6 +19718,53 @@ class _Framing:
         self.notes.append("%s lies in %s of %s: %d studs %g × %g m, %d parts; it does not follow when the wall changes" % (
             self.element_label(whole), where, self.element_label(wall), sum(1 for p in parts if p[0] == "STUD"), thick, round(width, 6), len(parts)))
         self.notes.extend(notes)
+        self.lie_within(whole, wall)
+
+    def lie_within(self, whole, wall):
+        """What is drawn of its own within a wall's body told apart from it (1.132.0): an IfcRelInterferesElements whose ImpliedOrder TRUE says that
+        the frame's shape is to be taken from the wall's, so that nobody has to guess whose the frame is, and the wall's net volume is
+        counted without it (without_frames). The wall's body is left whole: its other layers go on past the studs."""
+        import ifcopenshell.guid
+        if self.m.schema == "IFC2X3":
+            self.notes.append("IFC2X3 has no relationship that says that %s lies within %s, so the wall's net volume counts the frame too" % (self.element_label(whole), self.element_label(wall)))
+            return
+        self.register(self.m.create_entity("IfcRelInterferesElements", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingElement=wall, RelatedElement=whole,
+                                           InterferenceType="Framing", ImpliedOrder=True), ref=False)
+        self.touch(wall)
+
+    def framed_walls(self, e):
+        """The walls that say that an element, or the whole it is a part of, is to be taken from their shape (lie_within)."""
+        whole = self.whole_of(e)
+        return [r.RelatingElement for x in (e, whole) if x is not None and x.is_a("IfcElementAssembly") for r in (getattr(x, "IsInterferedByElements", None) or ())
+                if r.ImpliedOrder is True and r.RelatingElement.is_a("IfcWall")]
+
+    def without_frames(self, wall, values):
+        """base_quantities' values of a wall with NetVolume less the frames that lie within its body (lie_within): an assembly all of whose parts are
+        inside the box round the body. One that has been moved out of it, or the wall from it, takes nothing. Without NetVolume when the
+        openings of the whole that the wall is a part of cut it too, since what is written then cannot tell the two apart, or when a part has no volume."""
+        whole = [r.RelatedElement for r in (getattr(wall, "InterferesElements", None) or ()) if r.ImpliedOrder is True and r.RelatedElement.is_a("IfcElementAssembly")] if wall.is_a("IfcWall") else []
+        if not whole or "NetVolume" not in (values or {}):
+            return values
+        back = _cs_invert(_cs_placement(wall.ObjectPlacement))
+        box = lambda e: [(min(c), max(c)) for c in zip(*[_cs_at(back, [v / self.scale for v in q]) for q in self.world_points(e)])]  # noqa: E731
+        own, gone, near = box(wall), 0.0, self.u(0.002)
+        for frame in whole:
+            parts = [p for p in self.parts_of(frame) if getattr(p, "Representation", None) is not None]
+            if not own or not parts or not all(b and all(lo >= o[0] - near and hi <= o[1] + near for (lo, hi), o in zip(b, own)) for b in map(box, parts)):
+                continue
+            for p in parts:
+                rep = next((r for r in p.Representation.Representations if r.RepresentationIdentifier == "Body"), None)
+                plain = rep is not None and all(i.is_a("IfcExtrudedAreaSolid") for i in rep.Items) and not getattr(p, "HasOpenings", None)
+                volume = ((self.qto_profile(p) or {}).get("NetVolume") or (0, None))[1] if plain else None
+                volume = self.solid_volume(p) if volume is None else volume
+                if volume is None:
+                    return {k: v for k, v in values.items() if k != "NetVolume"}
+                gone += volume
+        if not gone:
+            return values
+        if self.whole_openings(wall):
+            return {k: v for k, v in values.items() if k != "NetVolume"}
+        return {**values, "NetVolume": ("volume", max(0.0, values["NetVolume"][1] - gone))}
 
     def empty_corner(self, notes, wall):
         notes.append("the frame ends square within the mitred end of %s, which leaves the outside of the corner without a stud" % self.element_label(wall))
@@ -33511,6 +33559,9 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 for v in getattr(f, "VoidsElements", None) or ():
                     if v.RelatingBuildingElement.id() not in ids:
                         self.touch(v.RelatingBuildingElement)  # the host's net quantities without the opening (1.33.0)
+                for w in self.framed_walls(f) if f.is_a("IfcElement") else ():
+                    if w.id() not in ids:
+                        self.touch(w)  # and the wall's with what its frame left (1.132.0)
                 left += [x.id() for x in [getattr(f, "ObjectPlacement", None)] + list(self.m.get_inverse(f))
                          if x is not None and (x.is_a("IfcObjectPlacement") or x.is_a("IfcRelationship"))]
                 holder = self.container(f)
@@ -45014,6 +45065,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             whole = self.whole_of(e) if e.is_a("IfcCourse") else None  # a pavement counts its courses (1.111.0)
             if whole is not None and whole.is_a("IfcPavement") and whole.id() not in todo:
                 todo.append(whole.id())
+            todo += [w.id() for w in self.framed_walls(e) if w.id() not in todo] if e.is_a("IfcElement") else []  # a wall counts without its frame (1.132.0)
             if e.id() in self.wholes_anew:
                 self.wholes_anew.discard(e.id())
                 self.counted_anew(e)
@@ -45025,7 +45077,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                     values = getattr(self, method)(e)
                     if values and self.whole_openings(e):  # cut by its whole too, which its own form does not tell
                         values = self.cut_with_whole(e, name, values)
-                    values = self.not_taken(e, name, values)
+                    values = self.not_taken(e, name, self.without_frames(e, values))
                     if values:
                         self.write_qto(e, name, values)
                     break
@@ -50507,13 +50559,28 @@ def _work_facts(model, num):
     return out
 
 
+def _is_placeholder(e):
+    """Whether an element is only a part of a type (IFC's Type Element Aggregation): an occurrence that says where the type has the part and of
+    which type it is, with no shape. It stands nowhere in the building, so it is not among what is built (1.132.0)."""
+    if not e.is_a("IfcElement") or getattr(e, "Representation", None) is not None:
+        return False
+    seen, x = set(), e
+    while x is not None and x.id() not in seen:
+        seen.add(x.id())
+        x = next((r.RelatingObject for r in (getattr(x, "Decomposes", None) or ()) if r.is_a("IfcRelAggregates") or r.is_a("IfcRelNests")), None)
+        if x is not None and x.is_a("IfcTypeObject"):
+            return True
+    return False
+
+
 def facts(model, digits=3):
     """The facts of a model that the conformance cases compare (conformance/README.md): what every copy of the core must give for
     the same steps on the same base, on any version of IfcOpenShell. Not the file's bytes, nor the GlobalIds, nor the order of the
     instances: the classes and how many of each, the storeys and the grid, the elements with their storey, type, material,
     quantities and properties, the types, the materials with their category, properties and library references (since 1.5.0), the
     rooms with what bounds them, the openings and what fills them, the classification (a material's too, since 1.8.0), the documents referred to (since 1.9.0, when there are any), the profiles' property sets (since 1.48.0, when there are any), the schedule, costs and parties (since 1.58.0, when there are any), the alignments with what is placed along them (since 1.62.0, when there are any) and the place on earth. A property of another kind than a single or an enumerated value is given as set_properties takes it (since 1.48.0). Lengths are metres, areas square metres, volumes cubic metres and angles degrees, rounded to `digits`
-    decimals, and every list is sorted. Elements are named by their class and name, which a conformance case keeps unique."""
+    decimals, and every list is sorted. Elements are named by their class and name, which a conformance case keeps unique. The parts of
+    a type (_is_placeholder) are none of them (1.132.0)."""
     import math
     import ifcopenshell.util.element as ue
     import ifcopenshell.util.unit as uu
@@ -50586,7 +50653,8 @@ def facts(model, digits=3):
         except RuntimeError:  # a class the file's schema lacks (IFC2X3 has no IfcExternalReferenceRelationship)
             continue
         for e in found:
-            counts[e.is_a()] = counts.get(e.is_a(), 0) + 1
+            if not _is_placeholder(e):
+                counts[e.is_a()] = counts.get(e.is_a(), 0) + 1
     def height(s):
         """A storey's elevation: its placement's height in the world, which the core keeps (Elevation is optional)."""
         if s.ObjectPlacement is not None:
@@ -50598,7 +50666,7 @@ def facts(model, digits=3):
     grid = sorted("%s %s" % (g.Name, axis.AxisTag) for g in model.by_type("IfcGrid") for axes in (g.UAxes or (), g.VAxes or ()) for axis in axes)
     elements = []
     for e in model.by_type("IfcElement"):
-        if e.is_a("IfcFeatureElement"):
+        if e.is_a("IfcFeatureElement") or _is_placeholder(e):
             continue
         props, quantities = own_sets(e)
         elements.append({"element": label(e), "predefined_type": getattr(e, "PredefinedType", None), "storey": container(e),
@@ -50656,7 +50724,7 @@ def facts(model, digits=3):
             system = system.ReferencedSource
         code = getattr(ref, "Identification", None) or getattr(ref, "ItemReference", None)
         key = " ".join(str(v) for v in (system.Name if system is not None else None, code) if v is not None)
-        classification.setdefault(key, []).extend(label(o) for o in rel.RelatedObjects)
+        classification.setdefault(key, []).extend(label(o) for o in rel.RelatedObjects if not _is_placeholder(o))
     # A material's class (1.8.0) through an IfcExternalReferenceRelationship, named as "IfcMaterial <name>" among the objects.
     for rel in (model.by_type("IfcExternalReferenceRelationship") if model.schema != "IFC2X3" else []):
         ref = system = rel.RelatingReference
@@ -50696,7 +50764,7 @@ def facts(model, digits=3):
             continue
         ident = d.ItemReference if model.schema == "IFC2X3" else d.Identification
         key = " | ".join(str(x) for x in (ident, d.Name, d.Location) if x)
-        documents.setdefault(key, []).extend(label(o) for o in rel.RelatedObjects)
+        documents.setdefault(key, []).extend(label(o) for o in rel.RelatedObjects if not _is_placeholder(o))
     documents = {k: sorted(v) for k, v in sorted(documents.items())}
     georeferencing = []
     for c in (model.by_type("IfcMapConversion") if model.schema != "IFC2X3" else []):
