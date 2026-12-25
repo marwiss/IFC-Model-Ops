@@ -43,7 +43,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.142.0"
+__version__ = "1.143.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -54613,6 +54613,265 @@ def facts(model, digits=3):
             "georeferencing": georeferencing, **({"class_parents": dict(sorted(class_parents.items()))} if class_parents else {}), **_work_facts(model, num), **_analysis_facts(model),
             **({"documents": documents} if documents else {}), **({"profiles": profiles} if profiles else {}),
             **({"constituents": dict(sorted(constituents.items()))} if constituents else {}), **({"shape_aspects": {k: sorted(v) for k, v in sorted(aspects.items())}} if aspects else {}), **({"alignments": lines} if lines else {})}
+
+
+# ---- reading a model (1.143.0) ------------------------------------------------------------------------------------------------
+READ_MOST = 200  # the most elements or rooms one answer lists
+READ_REFS = 20  # the most elements named of one relationship, and of one class in a room
+READ_SETS = 40  # the most property sets, and the most values of one set, that read_element gives
+READ_TEXT = 300  # the longest text given whole
+
+
+def _read_text(v):
+    if isinstance(v, str) and len(v) > READ_TEXT:
+        return v[:READ_TEXT] + "…"
+    if isinstance(v, (list, tuple)):
+        return [_read_text(x) for x in v[:READ_SETS]]
+    if isinstance(v, dict):
+        return {k: _read_text(x) for k, x in list(v.items())[:READ_SETS]}
+    return v
+
+
+def _read_window(limit, offset, most=READ_MOST):
+    for name, v in (("limit", limit), ("offset", offset)):
+        if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+            raise ModelOpsError("%s must be a whole number, 0 or more" % name)
+    return min(limit, most), offset
+
+
+class _Reader:
+    """What a model's elements are related to, read once for one answer."""
+
+    def __init__(self, model):
+        self.m, self.whole, self.inside, self.type = model, {}, {}, {}
+        for r in model.by_type("IfcRelAggregates") + model.by_type("IfcRelNests"):
+            for x in r.RelatedObjects or ():
+                self.whole.setdefault(x.id(), r.RelatingObject)
+        for r in model.by_type("IfcRelContainedInSpatialStructure"):
+            for x in r.RelatedElements or ():
+                self.inside[x.id()] = r.RelatingStructure
+        for r in model.by_type("IfcRelDefinesByType"):
+            for x in r.RelatedObjects or ():
+                self.type[x.id()] = r.RelatingType
+        self.opening = {r.RelatedBuildingElement.id(): r.RelatingOpeningElement for r in model.by_type("IfcRelFillsElement") if r.RelatedBuildingElement is not None}
+        self.host = {r.RelatedOpeningElement.id(): r.RelatingBuildingElement for r in model.by_type("IfcRelVoidsElement") if r.RelatedOpeningElement is not None}
+
+    def up(self, e):
+        """What holds an element: its room or storey, its whole, its opening's or its host's."""
+        i = e.id()
+        return self.inside.get(i) or self.whole.get(i) or self.opening.get(i) or self.host.get(i)
+
+    def storey(self, e):
+        seen = set()
+        while e is not None and e.id() not in seen:
+            if e.is_a("IfcBuildingStorey"):
+                return e
+            seen.add(e.id())
+            e = self.up(e)
+        return None
+
+    def name(self, e):
+        """An instance in a few words, as every answer names one."""
+        return {"id": e.id(), "global_id": getattr(e, "GlobalId", None), "ifc_class": e.is_a(), "name": _read_text(_ifc_text(getattr(e, "Name", None)))}
+
+    def row(self, e):
+        s, t = self.storey(e), self.type.get(e.id())
+        return {**self.name(e), "predefined_type": _ifc_text(getattr(e, "PredefinedType", None)), "storey": _read_text(_ifc_text(s.Name)) if s is not None else None,
+                "type": _read_text(_ifc_text(t.Name)) if t is not None else None}
+
+    def many(self, found):
+        """Some elements of a relationship, the first of them by name, and how many they are."""
+        found = [e for e in found if e is not None]
+        return {"count": len(found), "elements": [self.name(e) for e in found[:READ_REFS]]} if found else None
+
+
+def _read_class(model, name):
+    """A class as the model's schema spells it."""
+    if not isinstance(name, str) or not re.fullmatch(r"(?i:ifc)[A-Za-z0-9]{1,80}", name.strip()):
+        raise ModelOpsError("ifc_class must be an IFC class, such as IfcWall")
+    schema = _ifc_schema(getattr(model, "schema_identifier", None) or model.schema)
+    try:
+        return schema.declaration_by_name(name.strip()).name()
+    except Exception:
+        raise ModelOpsError("%s is no class of %s" % (name.strip(), model.schema))
+
+
+def find_elements(model, ifc_class=None, name=None, storey=None, type_name=None, limit=50, offset=0):
+    """The elements of a model by class (and its subclasses; when None IfcElement without the openings, and IfcSpace, IfcTypeProduct or any other class with a
+    GlobalId when asked for), by a part of the name, by storey and by a part of the type's name, all that are given at once and with no
+    regard to capitals (1.143.0):
+
+        {"count" (found in all), "classes": {class: how many}, "elements": [{"id", "global_id", "ifc_class", "name", "predefined_type",
+         "storey", "type"}], "more" (after these)}
+
+    At most `limit` (200 at the most) from `offset`, in the file's order. The parts of a type, which stand nowhere, are left out."""
+    limit, offset = _read_window(limit, offset)
+    cls = _read_class(model, "IfcElement" if ifc_class is None else ifc_class)
+    try:
+        rows = model.by_type(cls)
+    except Exception:
+        rows = []
+    if any(not hasattr(e, "GlobalId") for e in rows[:1]):
+        raise ModelOpsError("%s has no GlobalId: ask for a class of IfcRoot, such as IfcWall, IfcSpace or IfcWallType" % cls)
+    r = _Reader(model)
+
+    def has(text, part):
+        return part.casefold() in (_ifc_text(text) or "").casefold()
+    if storey is not None and not any((_ifc_text(s.Name) or "").casefold() == storey.casefold() for s in model.by_type("IfcBuildingStorey")):
+        raise ModelOpsError("there is no storey named %s; the storeys are %s" % (_read_text(storey), ", ".join(_read_text(_ifc_text(s.Name) or "–") for s in model.by_type("IfcBuildingStorey")[:READ_REFS])))
+    found = []
+    for e in sorted(rows, key=lambda e: e.id()):
+        if ifc_class is None and e.is_a("IfcFeatureElementSubtraction"):
+            continue
+        if (name is not None and not has(getattr(e, "Name", None), name)) or _is_placeholder(e):
+            continue
+        t = r.type.get(e.id())
+        if type_name is not None and not (t is not None and has(t.Name, type_name)):
+            continue
+        if storey is not None:
+            s = r.storey(e)
+            if s is None or (_ifc_text(s.Name) or "").casefold() != storey.casefold():
+                continue
+        found.append(e)
+    classes = {}
+    for e in found:
+        classes[e.is_a()] = classes.get(e.is_a(), 0) + 1
+    return {"count": len(found), "classes": dict(sorted(classes.items(), key=lambda x: (-x[1], x[0]))), "elements": [r.row(e) for e in found[offset:offset + limit]],
+            "more": max(0, len(found) - offset - limit)}
+
+
+def read_element(model, ref):
+    """One element, type, room or other object with a GlobalId, by its STEP id or GlobalId (1.143.0): what `find_elements` says of it, and
+
+        "attributes" (those with a plain value, in the file's units), "properties" and "quantities" ({set: {name: value}} of its own, in metres as
+        `read_properties` gives them), "type_properties", "materials" (names), "classifications" ([{"system", "code", "name"}]) and
+        "relations", those it has of: "inside" and "part_of" (one element), and "parts", "contents", "openings", "fills", "filled_by", "voids",
+        "occurrences", "groups", "connected", "bounds" (the rooms it bounds) and "bounded_by" ({"count", "elements"}, at most 20 named)
+
+    Long texts and lists are cut, and at most 40 sets with 40 values each are given; "cut" says so."""
+    said = entity_attributes(model, ref)
+    e, r = model.by_id(said["id"]), _Reader(model)
+    if not e.is_a("IfcRoot") or e.is_a("IfcRelationship") or e.is_a("IfcPropertyDefinition"):
+        raise ModelOpsError("%s is no object of the model: give the id of an element, a type or a spatial element" % e.is_a())
+    import ifcopenshell.util.classification as uc
+    import ifcopenshell.util.element as ue
+    t = r.type.get(e.id())
+    whole = {"properties": read_properties(model, e), "quantities": read_properties(model, e, quantities=True), "type_properties": read_properties(model, t) if t is not None else {}}
+    out = r.row(e)
+    out["attributes"] = {a["name"]: _read_text(a["value"]) for a in said["attributes"] if isinstance(a["value"], (str, int, float)) and a["name"] not in ("GlobalId", "Name", "PredefinedType")}
+    out.update({k: _read_text(v) for k, v in whole.items()})
+    out["cut"] = any(len(sets) > READ_SETS or any(len(v) > READ_SETS for v in sets.values()) for sets in whole.values())
+    out["materials"] = list(dict.fromkeys(_read_text(_ifc_text(m.Name)) for m in ue.get_materials(e) if getattr(m, "Name", None)))[:READ_REFS]
+    out["classifications"] = []
+    for c in list(uc.get_references(e))[:READ_REFS]:
+        system = uc.get_classification(c)
+        out["classifications"].append({"system": _ifc_text(getattr(system, "Name", None)), "code": _ifc_text(getattr(c, "Identification", None) or getattr(c, "ItemReference", None)), "name": _read_text(_ifc_text(getattr(c, "Name", None)))})
+
+    def of(cls, one, other):
+        """What stands at the other end of the relationships of a class that name this object."""
+        found = []
+        for rel in model.get_inverse(e):
+            if rel.is_a(cls):
+                near = getattr(rel, one, None)
+                if e in near if isinstance(near, tuple) else near == e:
+                    far = getattr(rel, other, None)
+                    found += list(far) if isinstance(far, tuple) else [far]
+        return list({x.id(): x for x in found if x is not None}.values())
+    parent, inside = r.whole.get(e.id()), r.inside.get(e.id())
+    relations = {"inside": r.name(inside) if inside is not None else None, "part_of": r.name(parent) if parent is not None else None,
+                 "parts": r.many(of("IfcRelAggregates", "RelatingObject", "RelatedObjects") + of("IfcRelNests", "RelatingObject", "RelatedObjects")),
+                 "contents": r.many(of("IfcRelContainedInSpatialStructure", "RelatingStructure", "RelatedElements")),
+                 "openings": r.many(of("IfcRelVoidsElement", "RelatingBuildingElement", "RelatedOpeningElement")), "voids": r.many(of("IfcRelVoidsElement", "RelatedOpeningElement", "RelatingBuildingElement")),
+                 "fills": r.many(of("IfcRelFillsElement", "RelatedBuildingElement", "RelatingOpeningElement")), "filled_by": r.many(of("IfcRelFillsElement", "RelatingOpeningElement", "RelatedBuildingElement")),
+                 "occurrences": r.many(of("IfcRelDefinesByType", "RelatingType", "RelatedObjects")), "groups": r.many(of("IfcRelAssignsToGroup", "RelatedObjects", "RelatingGroup")),
+                 "connected": r.many(of("IfcRelConnectsElements", "RelatingElement", "RelatedElement") + of("IfcRelConnectsElements", "RelatedElement", "RelatingElement")),
+                 "bounds": r.many(of("IfcRelSpaceBoundary", "RelatedBuildingElement", "RelatingSpace")), "bounded_by": r.many(of("IfcRelSpaceBoundary", "RelatingSpace", "RelatedBuildingElement"))}
+    if t is not None:
+        relations["type"] = r.name(t)
+    out["relations"] = {k: v for k, v in relations.items() if v is not None}
+    return out
+
+
+def list_rooms(model, storey=None, contents=False, limit=50, offset=0):
+    """The rooms (IfcSpace) of a model, or of one storey (1.143.0): {"count", "rooms": [{"id", "global_id", "name", "long_name",
+    "storey", "predefined_type", "area" (m²: the quantity, else measured on the shape), "height" (m), "contents"}], "more"}, at most `limit`
+    (200) from `offset`, by storey and name. With `contents`, the shapes are read, and "contents" says what lies in each room, by class:
+    {class: {"count", "elements": [{"id", "global_id", "ifc_class", "name"}] (20 at the most)}}: what the file places in the room, and what else has the middle of its shape there. What bounds the
+    rooms (walls, slabs, roofs, doors, windows, columns, beams, coverings) is only among it when the file places it in the room. "unread" counts the shapes that could not be read."""
+    limit, offset = _read_window(limit, offset)
+    r = _Reader(model)
+    names = [_ifc_text(s.Name) or "" for s in model.by_type("IfcBuildingStorey")]
+    if storey is not None and storey.casefold() not in [n.casefold() for n in names]:
+        raise ModelOpsError("there is no storey named %s; the storeys are %s" % (_read_text(storey), ", ".join(_read_text(n or "–") for n in names[:READ_REFS])))
+    rooms = []
+    for e in model.by_type("IfcSpace"):
+        s = r.storey(e)
+        if storey is None or (s is not None and (_ifc_text(s.Name) or "").casefold() == storey.casefold()):
+            rooms.append((s, e))
+    order = {s.id(): (float(s.Elevation or 0), n) for n, s in enumerate(model.by_type("IfcBuildingStorey"))}
+    rooms.sort(key=lambda x: (order[x[0].id()] if x[0] is not None else (float("inf"), 0), _ifc_text(x[1].Name) or "", x[1].id()))
+    shown = rooms[offset:offset + limit]
+    placed = {}
+    for i, up in r.inside.items():
+        placed.setdefault(up.id(), []).append(model.by_id(i))
+    quantities = {e.id(): {k: v for q in read_properties(model, e, quantities=True).values() for k, v in q.items() if isinstance(v, (int, float))} for _, e in shown}
+
+    def quantity(e, *keys):
+        return next((quantities[e.id()][k] for k in keys if quantities[e.id()].get(k)), None)
+    measured = [e for _, e in shown if contents or quantity(e, "NetFloorArea", "GrossFloorArea") is None]
+    bodies, unread = _read_bodies(model, measured)
+    lying = {}
+    if contents and bodies:
+        bounding = ("IfcWall", "IfcSlab", "IfcRoof", "IfcDoor", "IfcWindow", "IfcColumn", "IfcBeam", "IfcCovering", "IfcCurtainWall", "IfcFeatureElement", "IfcFooting", "IfcPile", "IfcMember", "IfcPlate")
+        at = {i for ids in placed.values() for i in (x.id() for x in ids) if r.inside[i].is_a("IfcSpace")}
+        loose = [e for e in model.by_type("IfcElement") if e.id() not in at and e.id() not in r.whole and getattr(e, "Representation", None) is not None and not any(e.is_a(k) for k in bounding)]
+        import shapely
+        found, missed = _read_bodies(model, loose)
+        unread += missed
+        for b in found.values():
+            z = (b.lo + b.hi) / 2
+            for i, room in bodies.items():
+                if room.lo <= z <= room.hi and room.box[0] <= b.at[0] <= room.box[2] and room.box[1] <= b.at[1] <= room.box[3] and room.cut(min(max(z, room.lo + 0.05), room.hi - 0.05)).covers(shapely.Point(b.at)):
+                    lying.setdefault(i, []).append(b.e)
+                    break
+    out = []
+    for s, e in shown:
+        b = bodies.get(e.id())
+        area, height = quantity(e, "NetFloorArea", "GrossFloorArea"), quantity(e, "Height", "FinishCeilingHeight", "NetHeight", "GrossHeight")
+        if area is None and b is not None:
+            area = b.cut(b.lo + min(0.5, b.height / 2)).area
+        if height is None and b is not None:
+            height = b.height
+        row = {**r.name(e), "long_name": _read_text(_ifc_text(getattr(e, "LongName", None))), "predefined_type": _ifc_text(getattr(e, "PredefinedType", None) or getattr(e, "InteriorOrExteriorSpace", None)),
+               "storey": _read_text(_ifc_text(s.Name)) if s is not None else None, "area": round(area, 2) if area is not None else None, "height": round(height, 3) if height is not None else None}
+        if contents:
+            by = {}
+            for x in placed.get(e.id(), []) + lying.get(e.id(), []):
+                by.setdefault(x.is_a(), []).append(x)
+            row["contents"] = {k: r.many(by[k]) for k in sorted(by)}
+        out.append(row)
+    return {"count": len(rooms), "rooms": out, "more": max(0, len(rooms) - offset - limit), "unread": unread}
+
+
+def _read_bodies(model, elements):
+    """The bodies of some elements by id, and how many could not be read."""
+    import numpy as np
+    import ifcopenshell.geom
+    settings = ifcopenshell.geom.settings()
+    settings.set("use-world-coords", True)
+    out, unread = {}, 0
+    for e in elements:
+        if getattr(e, "Representation", None) is None:
+            continue
+        try:
+            held = ifcopenshell.geom.create_shape(settings, e)  # held while its geometry is read
+            v = np.array(held.geometry.verts, dtype=float).reshape(-1, 3)
+            f = np.array(held.geometry.faces, dtype=int).reshape(-1, 3)
+            if len(f):
+                out[e.id()] = _SuspectBody(e, v[f])
+        except Exception:
+            unread += 1
+    return out, unread
 
 
 # ---- classes that look wrong (1.142.0) ---------------------------------------------------------------------------------------

@@ -8,6 +8,11 @@
     ifc-model-ops check <steps.json>                   the steps against the catalogue's schemas and limits, without a model
     ifc-model-ops apply <in.ifc> <steps.json> -o <out.ifc> [--changeset-id ID] [--dry-run] [--library [NAME=]<types.ifc>]...
                                                        a change set applied, with what each step created, changed and deleted
+    ifc-model-ops find <in.ifc> [--class C] [--name TEXT] [--storey S] [--type TEXT] [--limit N] [--offset N]
+                                                       the elements by class, name, storey and type
+    ifc-model-ops read <in.ifc> <id>                   one element's attributes, properties, quantities and relationships
+    ifc-model-ops rooms <in.ifc> [--storey S] [--contents] [--limit N] [--offset N]
+                                                       the rooms with their area and height, and what lies in them
     ifc-model-ops merge <base.ifc> <other.ifc>... -o <out.ifc> [--guid-conflict new|base|other] [--placement map|origin] [--units same|convert]
                        [--merge-named all|<kind>,...]
                                                        models merged into one file (merge_models), with its report
@@ -608,6 +613,22 @@ def parser():
     a.add_argument("--library", action="append", metavar="[NAME=]FILE",
                    help="an IFC file that steps take types and elements of, by the name they give in library (the file's name without "
                         ".ifc unless NAME= says another); may be given more than once")
+    f = sub.add_parser("find", help="find the elements of an IFC file by class, name, storey and type", epilog=ATTRIBUTION)
+    f.add_argument("model", help="the IFC file to read")
+    f.add_argument("--class", dest="ifc_class", metavar="CLASS", help="an IFC class with its subclasses, such as IfcDoor, IfcSpace or IfcWallType (IfcElement)")
+    f.add_argument("--name", help="a part of the name")
+    f.add_argument("--storey", help="the whole name of a storey")
+    f.add_argument("--type", dest="type_name", help="a part of the type's name")
+    e = sub.add_parser("read", help="print what an IFC file says of one element: attributes, properties, quantities, relationships", epilog=ATTRIBUTION)
+    e.add_argument("model", help="the IFC file to read")
+    e.add_argument("id", help="the element's STEP id or GlobalId")
+    r = sub.add_parser("rooms", help="list the rooms of an IFC file", epilog=ATTRIBUTION)
+    r.add_argument("model", help="the IFC file to read")
+    r.add_argument("--storey", help="the whole name of a storey")
+    r.add_argument("--contents", action="store_true", help="also what lies in each room, which reads the shapes")
+    for listed in (f, r):
+        listed.add_argument("--limit", type=int, default=50, metavar="N", help="the most listed (50, at most %d); the rest are counted in more" % core.READ_MOST)
+        listed.add_argument("--offset", type=int, default=0, metavar="N", help="how many to pass over first")
     q = sub.add_parser("suspects", help="list what in an IFC file seems to have the wrong class", epilog=ATTRIBUTION)
     q.add_argument("model", help="the IFC file to read")
     q.add_argument("--rule", action="append", choices=list(core.SUSPECT_RULES), help="only this rule; may be given more than once")
@@ -668,13 +689,25 @@ def main(argv=None):
         result, code = merge_files(args.base, args.others, args.output, args.guid_conflict, args.placement, args.merge_named, args.units)
         _print(result)
         return code
-    if args.command == "suspects":
+    if args.command in ("find", "read", "rooms", "suspects"):
         model, err = open_model(args.model)
         if err:
             err["field"] = "model"
             _print({"ok": False, "errors": [err]})
             return 2
-        _print({"ok": True, **core.suspect_classes(model, limit=max(0, args.limit), rules=args.rule)})
+        try:
+            if args.command == "find":
+                found = core.find_elements(model, args.ifc_class, args.name, args.storey, args.type_name, args.limit, args.offset)
+            elif args.command == "read":
+                found = core.read_element(model, args.id)
+            elif args.command == "rooms":
+                found = core.list_rooms(model, args.storey, args.contents, args.limit, args.offset)
+            else:
+                found = core.suspect_classes(model, limit=max(0, args.limit), rules=args.rule)
+        except core.ModelOpsError as exc:
+            _print({"ok": False, "errors": [error("model_error", str(exc))]})
+            return 2
+        _print({"ok": True, **found})
         return 0
     data, err = _read_json(args.steps)
     if err:
