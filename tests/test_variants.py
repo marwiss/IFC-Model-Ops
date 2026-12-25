@@ -383,8 +383,8 @@ CASES = {
     "a space": (HOUSE, [op("transform_elements", ids=["@R1"], dx=0.5, dy=0.2, dz=0)], (X4, X2, X43)),
     "a wall built up in parts": (HOUSE, [op("layers_to_parts", ids=["@A"], layers=[{"layer": 1, "as": "sheet", "width": 1.2}, {"layer": 2, "as": "frame", "fill": True, "material": "C24"}])], (X4, X2, X43)),
     "and taken back": (HOUSE, [[op("layers_to_parts", ids=["@A"], layers=[{"layer": 1, "as": "sheet", "width": 1.2}, {"layer": 2, "as": "frame", "fill": True, "material": "C24"}]), op("parts_to_layers", ids=["@A"])]], (X4, X2, X43)),
-    "a door built up in parts": (DOORS, [op("fill_to_parts", type="@@DT"), op("fill_to_parts", type="@@WT")], (X4, X2, X43)),
-    "and drawn as one again": (DOORS, [op(t, type=n) for t in ("fill_to_parts", "parts_to_fill") for n in ("@@DT", "@@WT")], (X4, X2, X43)),  # both, since IfcOpenShell measures a hole wrongly
+    "a door built up in parts": (DOORS, [op("fill_to_parts", type="@@DT"), op("fill_to_parts", type="@@WT")], (X4, X43)),
+    "and drawn as one again": (DOORS, [op(t, type=n) for t in ("fill_to_parts", "parts_to_fill") for n in ("@@DT", "@@WT")], (X4, X43)),  # both, since IfcOpenShell measures a hole wrongly
     # whose curve is written once with the outline of the glass in it
     "a frame in a wall": (HOUSE, [op("create_wall_framing", id="@C", name="FR")], (X4, X2, X43)),
     "stirrups": (HOUSE, [op("create_stirrups", id="@BM", spacing=0.2, diameter=0.008, mark="B1", part_of="@BM"), op("rotate_elements", ids=["@BM"], angle=30, about=[1, 1])], (X4, X2, X43)),
