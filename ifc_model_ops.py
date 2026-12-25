@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.126.0"
+__version__ = "1.127.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1571,6 +1571,11 @@ def _cs_circle_corners(profile):
     return [e + n, w + s]
 
 
+def _cs_hole_corners(curve):
+    """A hole of a profile (an inner curve) as corners with their arcs, a whole IfcCircle too; None for one of another kind."""
+    return _cs_circle_corners(curve) if curve.is_a("IfcCircle") else _cs_curve_corners(curve)
+
+
 def _cs_profile_corners(profile):
     """A profile's outline as corners with their arcs (_cs_curve_corners), a circle's as _cs_circle_corners; None for one of another kind."""
     return _cs_circle_corners(profile) if profile.is_a() == "IfcCircleProfileDef" else _cs_curve_corners(getattr(profile, "OuterCurve", None))
@@ -1784,9 +1789,9 @@ def _cs_wall_chain(item):
     return item, roofs[::-1], ends[::-1]
 
 
-def _cs_plan_side(pts, q, n):
-    """The part of a polygon in the plan on the side of the upright plane through q that its normal n points to."""
-    side, out = [(p[0] - q[0]) * n[0] + (p[1] - q[1]) * n[1] for p in pts], []
+def _cs_plan_side(pts, q, n, up=0.0):
+    """The part of a polygon in the plan, `up` above q, on the side of the plane through q that its normal n points to."""
+    side, out = [(p[0] - q[0]) * n[0] + (p[1] - q[1]) * n[1] + (up * n[2] if up else 0.0) for p in pts], []
     for i, p in enumerate(pts):
         a, b, r = side[i - 1], side[i], pts[i - 1]
         if a * b < 0.0:
@@ -2052,6 +2057,7 @@ class _WallForms:
             if any((ends[1][s] - ends[0][s]) * arc["r"] < least for s in (0, 1)):
                 return False
             if not dry:
+                self.drop_tips(form, k)
                 self.set_arc_body(form, dict(arc, **{"from": tuple(ends[0]), "to": tuple(ends[1])}))
             return True
         lo, hi = list(form["lo"]), list(form["hi"])
@@ -2072,10 +2078,11 @@ class _WallForms:
         """Let a wall's body end square at its Axis's end k again, without the planes that cut a leaning wall there."""
         self.own_wall(w)
         form = self.wall_ends(w)
-        if form["ends"]:
+        if form["ends"] and form["arc"] is None:
             high = (k == 1) == self.forward(w)
             self.set_wall_planes(form, ends=[p for p in form["ends"] if (p[1][0] < 0) != high])
         if form["arc"] is not None:
+            self.drop_tips(form, k)
             arc = form["arc"]
             ends = [arc["from"], arc["to"]]
             ends[k] = (abs(arc["sweep"]) if k == 1 else 0.0,) * 2
@@ -2136,34 +2143,90 @@ class _WallForms:
 
     TIP_REACH = 1.0  # how far a mitred corner reaches at most from its middle, where the walls' centre lines cross, in the thicker wall's thicknesses
 
-    def cut_tips(self, ends, inner, outer):
-        """Cut the point off a mitred corner of upright straight walls (1.124.0): where its outer edge lies further than TIP_REACH
+    def cut_tips(self, ends, inner, outer, edge=None):
+        """Cut the point off a mitred corner (1.124.0): where its outer edge lies further than TIP_REACH
         times the thicker wall from its middle, halfway to the inner edge, as at angles under 60 degrees, both walls end there square to the line between the edges,
-        by a half space as at a leaning wall's end (_cs_wall_chain). ends: the two (wall, end); inner and outer in the world's plan."""
+        by a half space as at a leaning wall's end (_cs_wall_chain). ends: the two (wall, end); inner and outer in the world's plan; with
+        edge, the way the corner's edges run where a wall leans, the plane runs that way and the two are points in space (1.127.0). A curved
+        wall that the plane would cut elsewhere too leaves the corner its point, and a note says so."""
         forms = [self.wall_ends(w) for w, _ in ends]
-        far, most = math.dist(inner, outer), math.dist(inner, outer) / 2.0 + self.TIP_REACH * max(f["y1"] - f["y0"] for f in forms)
+        far = math.dist(inner[:2], outer[:2])
+        most = far / 2.0 + self.TIP_REACH * max(f["y1"] - f["y0"] if f["arc"] is None else abs(f["arc"]["left"] - f["arc"]["right"]) for f in forms)
         a, b = (self.outward(w, k) for w, k in ends)
         if far <= most * (1.0 + 1e-6) or a[0] * b[0] + a[1] * b[1] <= 0.0:
             return
         d = (outer[0] - inner[0]) / far, (outer[1] - inner[1]) / far
+        n = (-d[0], -d[1], 0.0) if edge is None else _cs_unit(_cs_cross(edge, (-d[1], d[0], 0.0)))
+        n = [-c for c in n] if n[0] * d[0] + n[1] * d[1] > 0 else n
+        cuts = []
         for (w, _), form in zip(ends, forms):
             back = _cs_invert(w["m"])
-            q = _cs_at(back, (inner[0] + d[0] * most, inner[1] + d[1] * most, w["m"][3][2]))
-            self.set_wall_planes(form, ends=form["ends"] + [((q[0], q[1], form["base"]), _cs_turn(back, (-d[0], -d[1], 0.0)))])
+            q = _cs_at(back, (inner[0] + d[0] * most, inner[1] + d[1] * most, w["m"][3][2] if edge is None else inner[2]))
+            cuts.append((tuple(q) if edge is not None else (q[0], q[1], form["base"]), _cs_turn(back, n)))
+            if form["arc"] is not None and self.arc_tip(form["arc"], cuts[-1], _cs_at(back, tuple(outer[:2]) + (0.0,))) is None:
+                self.note_once("the sharp corner of walls %s and %s keeps its point: a cut across it would cut the curved wall elsewhere too" % tuple(self.label(w) for w, _ in ends))
+                return
+        for (w, _), form, cut in zip(ends, forms, cuts):
+            self.set_wall_planes(form, ends=form["ends"] + [cut])
             w["box"] = self.wall_box(w["e"])
 
-    def foot_corners(self, form):
-        """The corners of an upright straight wall's foot (wall_form) in its own coordinates, less the points cut_tips cut off."""
-        pts = [(form["lo"][0], form["y0"]), (form["hi"][0], form["y0"]), (form["hi"][1], form["y1"]), (form["lo"][1], form["y1"])]
+    def arc_ring(self, arc):
+        """A curved wall's foot (arc_form) in its own coordinates, its arcs as chords within a hundredth of a millimetre."""
+        at = lambda r, a: (arc["c"][0] + r * math.cos(arc["a0"] + arc["sign"] * a), arc["c"][1] + r * math.sin(arc["a0"] + arc["sign"] * a))  # noqa: E731
+        (rf, lf), (rt, lt), R, L = arc["from"], arc["to"], arc["right"], arc["left"]
+        return _cs_fine_chords([at(R, rf) + at(R, (rf + rt) / 2.0), at(R, rt), at(L, lt) + at(L, (lt + lf) / 2.0), at(L, lf)], self.u(1e-5))
+
+    def arc_tip(self, arc, cut, corner=None):
+        """The area (file units) that a plane of cut_tips takes off a curved wall's foot; with `corner`, its outer corner in its own
+        coordinates, None when that is not one piece at the corner that leaves one piece."""
+        from shapely.geometry import Point, Polygon
+        q, n = cut
+        size, foot = math.hypot(n[0], n[1]), Polygon(self.arc_ring(arc)).buffer(0)
+        x, y, reach = n[0] / size, n[1] / size, 4.0 * (arc["r"] + abs(arc["left"] - arc["right"]) + math.dist(q[:2], arc["c"]))
+        beyond = Polygon([(q[0] - y * reach, q[1] + x * reach), (q[0] + y * reach, q[1] - x * reach),
+                          (q[0] + (y - x) * reach, q[1] - (x + y) * reach), (q[0] - (y + x) * reach, q[1] + (x - y) * reach)])
+        off = foot.intersection(beyond)
+        if corner is not None and (off.geom_type != "Polygon" or foot.difference(beyond).geom_type != "Polygon" or off.distance(Point(corner[:2])) > self.u(0.001)):
+            return None
+        return off.area
+
+    def end_planes(self, form):
+        """The planes that cut a wall's ends (wall_form): [(k, point, normal, tip)], k 1 at the greater x, or where the arc ends, and tip true
+        for one that takes a corner's point off (cut_tips), after the cut of the corner itself, which a profile cut at an angle is too."""
+        out, arc = [], form["arc"]
+        if arc is not None:
+            ends = []
+            for pair in (arc["from"], arc["to"]):
+                r, a = (arc["left"] + arc["right"]) / 2.0, arc["a0"] + arc["sign"] * sum(pair) / 2.0
+                ends.append((arc["c"][0] + r * math.cos(a), arc["c"][1] + r * math.sin(a)))
+            return [(1 if math.dist(q[:2], ends[1]) < math.dist(q[:2], ends[0]) else 0, q, n, True) for q, n in form["ends"]]
         for q, n in form["ends"]:
-            pts = _cs_plan_side(pts, q, n)
+            k = 1 if n[0] < 0 else 0
+            e = form["hi"] if k else form["lo"]
+            out.append((k, q, n, abs(e[0] - e[1]) > self.u(1e-6) or any(p[0] == k for p in out)))
+        return out
+
+    def drop_tips(self, form, k):
+        """Take the plane that cuts the point off the end k of a curved wall away."""
+        rest = [(q, n) for i, q, n, _ in self.end_planes(form) if i != k]
+        if len(rest) < len(form["ends"]):
+            self.set_wall_planes(form, ends=rest)
+
+    def foot_corners(self, form, tips=True):
+        """The corners of a straight wall's foot (wall_form) in its own coordinates, less what is cut off its ends; without tips, less the
+        cuts of its corners alone (end_planes)."""
+        pts = [(form["lo"][0], form["y0"]), (form["hi"][0], form["y0"]), (form["hi"][1], form["y1"]), (form["lo"][1], form["y1"])]
+        for _, q, n, tip in self.end_planes(form):
+            if tips or not tip:
+                pts = _cs_plan_side(pts, q, n, form["base"] - q[2])
         return pts
 
     def tips_off(self, form):
-        """How much shorter each end of an upright straight wall is on the average for the point cut off it (cut_tips): (low, high)."""
-        whole, off = self.foot_corners(dict(form, ends=[])), [0.0, 0.0]
-        for q, n in form["ends"]:
-            off[1 if n[0] < 0 else 0] += abs(_cs_plan_area(_cs_plan_side(whole, q, [-c for c in n]))) / (form["y1"] - form["y0"])
+        """How much shorter each end of a straight wall is on the average for the point cut off it (cut_tips): (low, high)."""
+        whole, off = self.foot_corners(form, False), [0.0, 0.0]
+        for k, q, n, tip in self.end_planes(form):
+            if tip:
+                off[k] += abs(_cs_plan_area(_cs_plan_side(whole, q, [-c for c in n], form["base"] - q[2]))) / (form["y1"] - form["y0"])
         return tuple(off)
 
     def meet_ends(self, e1, e2, kind, dry=False):
@@ -2205,7 +2268,7 @@ class _WallForms:
             if not dry:
                 self.set_end(w1, k1, first)
                 self.set_end(w2, k2, second)
-                if kind == "mitre" and f1["arc"] is None and f2["arc"] is None:
+                if kind == "mitre":
                     self.cut_tips((e1, e2), pi, po)
             return True
         if f1["arc"] is not None or f2["arc"] is not None:
@@ -2226,6 +2289,8 @@ class _WallForms:
         if not dry:
             for c in cuts:
                 self.cut_by_plane(*c)
+            if kind == "mitre":
+                self.cut_tips((e1, e2), *ps, edge)
         return True
 
     @staticmethod
@@ -2268,8 +2333,8 @@ class _WallForms:
     def join_ends(self, e1, e2, cos, done):
         """join_l for two ends (cos of the angle between them) where a wall leans or curves, where one has ends cut at an angle, where
         the pair was joined with a kind of its own (note_kind) or is drawn mitred, or where two upright straight walls meet at another
-        angle than a right one: the kind they had, else a mitre for the last (1.123.0), so that neither ends in a long wedge, and for the
-        others butt, the thicker and then the longer running through. True when it joined them; False leaves them to join_l."""
+        angle than a right one: the kind they had, else a mitre for the last (1.123.0), so that neither ends in a long wedge, as for the
+        others at a sharp angle, whose point is cut off (1.127.0), and otherwise butt, the thicker and then the longer running through. True when it joined them; False leaves them to join_l."""
         (w1, k1), (w2, k2) = e1, e2
         kept = self.join_kinds.get(frozenset((w1["id"], w2["id"])))
         if kept is None and self.drawn_mitred(w1, k1) and self.drawn_mitred(w2, k2):
@@ -2281,10 +2346,12 @@ class _WallForms:
         first, second = sorted((e1, e2), key=lambda e: (-round(e[0]["t"], 6), -round(e[0]["len"], 6), e[0]["id"]))
         if kept is not None and kept[1] == second[0]["id"]:
             first, second = second, first
-        kind = kept[0] if kept is not None else "mitre" if skew else "butt"
+        a, b = self.outward(w1, k1), self.outward(w2, k2)
+        sharp = special and a[0] * b[0] + a[1] * b[1] > 0.5 + 1e-6  # under 60 degrees
+        kind = kept[0] if kept is not None else "mitre" if skew or sharp else "butt"
         cut = self.meet_ends(first, second, kind)
         if not cut and kept is None:  # where one all but continues the other, no wall runs through the other: they are mitred
-            kind = "mitre"
+            kind = "butt" if sharp else "mitre"
             cut = self.meet_ends(first, second, kind)
         if cut:
             self.touch(first[0]["e"])
@@ -2407,17 +2474,17 @@ class _WallForms:
 
     def kept_planes(self, f, line, start, end, same, mirror):
         """The planes that cut a leaning wall's ends (wall_form) and that it keeps when edit_wall draws it from start to end along the Axis
-        line: [(end, point, normal)] in its new coordinates."""
+        line: [(end, point, normal, whether it is a corner's point's)] in its new coordinates."""
         form, was = f["form"], f["line"]
         sense, now = [1.0 if p[1][0] >= p[0][0] else -1.0 for p in (was, line)]
         out = []
-        for q, n in form["ends"]:
-            src = 1 if (n[0] < 0) == (sense > 0) else 0
+        for high, q, n, tip in self.end_planes(form):
+            src = 1 if (high == 1) == (sense > 0) else 0
             k = 1 - src if mirror else src
             if not self.kept_end(f, k, start, end, same, mirror):
                 continue
             o = (sense if src == 1 else -sense) * (now if k == 1 else -now)
-            out.append((k, [line[k][0] + o * (q[0] - was[src][0]), q[1] + line[0][1] - was[0][1], q[2]], [o * n[0], n[1], n[2]]))
+            out.append((k, [line[k][0] + o * (q[0] - was[src][0]), q[1] + line[0][1] - was[0][1], q[2]], [o * n[0], n[1], n[2]], tip))
         return out
 
     def note_bevels(self):
@@ -2878,6 +2945,8 @@ class _WallForms:
             u = ((end[0] - start[0]) / math.dist(start, end), (end[1] - start[1]) / math.dist(start, end))
             self.place_wall(wall, f, start, u)
         arc = self.arc_local(start, end, through, thickness, off)
+        if form["ends"]:
+            self.set_wall_planes(form, ends=[])
         self.set_arc_body(form, arc)
         form["item"].Depth = round(self.u(height), 9)
         if drop:
@@ -2980,7 +3049,7 @@ class _WallForms:
         strip it cuts across the curved body."""
         s, arc = self.scale, form["arc"]
         height, width = form["height"] * s, abs(arc["left"] - arc["right"]) * s
-        foot = self.arc_area(arc) * s * s
+        foot = (self.arc_area(arc) - sum(self.arc_tip(arc, cut) for cut in form["ends"])) * s * s
         side = foot / width * height
         if form["roofs"]:
             side = foot / width * self.arc_mean_height(form) * s
@@ -3019,7 +3088,12 @@ class _WallForms:
         x0, x1, z0, h = sum(form["lo"]) / 2.0, sum(form["hi"]) / 2.0, form["base"], form["height"] / cos
         middle = rectangle(x0, 0.0, x1, h)  # x along the wall, v up along its lean from its base
         far = 10.0 * (x1 - x0 + h) + 1.0
-        for (q, n), keep in [(p, 1.0) for p in form["ends"]] + [(p, -1.0) for p in form["roofs"]]:
+        planes, off = self.end_planes(form), self.tips_off(form)  # the point cut off an end counts as that much off the whole end
+        cuts = [((q[0] + (-off[k] if k else off[k]), q[1], q[2]), n) for k, q, n, tip in planes if not tip]
+        bare = [d if not any(k == i and not tip for k, _, _, tip in planes) else 0.0 for i, d in enumerate(off)]  # an end that its profile cuts
+        if any(bare):
+            middle = rectangle(x0 + bare[0], 0.0, x1 - bare[1], h)
+        for (q, n), keep in [(p, 1.0) for p in cuts] + [(p, -1.0) for p in form["roofs"]]:
             nx, nv = keep * n[0], keep * (n[1] * math.sin(a) + n[2] * cos)
             k = keep * (n[0] * q[0] + n[1] * (q[1] - y) + n[2] * (q[2] - z0))  # kept where nx x + nv v >= k
             size = math.hypot(nx, nv)
@@ -3031,8 +3105,9 @@ class _WallForms:
             middle = middle.intersection(Polygon([(c[0] + t[0] * far, c[1] + t[1] * far), (c[0] - t[0] * far, c[1] - t[1] * far),
                                                   (c[0] - t[0] * far + nx * far, c[1] - t[1] * far + nv * far), (c[0] + t[0] * far + nx * far, c[1] + t[1] * far + nv * far)]))
         width, side = (form["y1"] - form["y0"]) * cos * s, middle.area * s * s
-        foot = (x1 - x0) * (form["y1"] - form["y0"]) * s * s
-        values = {"Length": ("length", (x1 - x0) * s), "Width": ("length", width), "Height": ("length", form["height"] * s),
+        long = x1 - x0 - sum(off)
+        foot = long * (form["y1"] - form["y0"]) * s * s
+        values = {"Length": ("length", long * s), "Width": ("length", width), "Height": ("length", form["height"] * s),
                   "GrossFootprintArea": ("area", foot), "GrossSideArea": ("area", side), "GrossVolume": ("volume", side * width)}
         net = middle
         for rel in getattr(wall, "HasOpenings", None) or ():
@@ -4796,7 +4871,7 @@ class _SolidForms:
         its slope starts, and one with falls its edges. A slab of another form is refused (cannot)."""
         falls = self.falls_body(slab)
         if falls is None and not self.sloping_slab(slab):
-            f = self.slab_frame(slab)
+            f = self.slab_frame(slab, True)
             return (f["M"][3][2] + float(f["item"].Depth)) * self.scale
         storey = self.container(slab)
         S = _cs_placement(storey.ObjectPlacement) if storey is not None else None
@@ -7148,14 +7223,32 @@ class _Shapes:
             shape["line"] = self.line_of(item)
             if shape["line"] != "middle":
                 out["base"] = (M[3][2] - M[1][2] * self.line_offset(item.SweptArea, shape["line"])) * s
-        elif shape["profile"] == "polygon":
-            out["outline"] = _cs_moved(shape["outline"], lambda x, y: tuple(c * s for c in _cs_at(M, (x / s, y / s, 0.0))[:2]))
+        elif shape["profile"] == "polygon" or item.SweptArea.is_a("IfcArbitraryProfileDefWithVoids"):  # with its holes (1.127.0)
+            rings = [_cs_hole_corners(c) for c in (item.SweptArea.OuterCurve,) + tuple(getattr(item.SweptArea, "InnerCurves", None) or ())]
+            if shape["profile"] == "polygon":
+                out["outline"] = _cs_moved(shape["outline"], lambda x, y: tuple(c * s for c in _cs_at(M, (x / s, y / s, 0.0))[:2]))
+            elif all(rings):
+                out["outline"], *out["holes"] = [_cs_moved(r, lambda x, y: tuple(c * s for c in _cs_at(M, (x, y, 0.0))[:2])) for r in rings]
         return out
+
+    def kept_holes(self, profile, corners, label):
+        """The holes of a profile (its InnerCurves), which keep their places when its outline becomes `corners` (file units, in its own plane;
+        1.127.0); refused where one would come outside the new outline or touch it, or cannot be read."""
+        from shapely.geometry import Polygon
+        curves = list(getattr(profile, "InnerCurves", None) or ())
+        rings = [_cs_hole_corners(c) for c in curves]
+        if not all(rings):
+            raise DataspatiumError("the profile of %s has a hole whose form cannot be read, so it keeps its outline" % label)
+        plane = lambda r: Polygon([(x * self.scale, y * self.scale) for x, y in _cs_chords(r)])  # noqa: E731
+        area = plane(corners)
+        if any(not area.contains(h) or h.distance(area.exterior) < OUTLINE_MERGE for h in map(plane, rings)):
+            raise DataspatiumError("a hole in the profile of %s would come outside the new outline or touch its edge: the holes keep their places, so give an outline round them" % label)
+        return curves
 
     def edit_shape(self, e, op):
         """edit_element on an element of one extruded profile (shape_frame). shape gives other sizes of its profile, a field at a time, or with
         profile another one (x across and y up a lying one, as create_element's), and depth, its height or length: a standing element grows
-        from its foot, a lying one from its start. outline is a standing polygon's corners in the storey's plane; start and end lay a level
+        from its foot, a lying one from its start. outline is a standing polygon's corners in the storey's plane, whose holes keep their places (kept_holes); start and end lay a level
         one between two points; base is its foot's height above the storey, a lying one's its axis's. Its GlobalId, type, material, openings
         and connections stay. shape.line (1.77.0) is the part of a lying one's profile its line runs along, top, middle or bottom, which base
         counts to: the element stays where it is, and its line moves. A profile that is its type's and a depth its type's layers give are refused: they are the type's to change."""
@@ -7226,6 +7319,9 @@ class _Shapes:
             if not f["upright"]:
                 raise DataspatiumError("%s lies, so it takes start and end; outline is a standing element's" % label)
             corners = self.shape_outline(op["outline"], True)
+            back = _cs_invert(f["M"])
+            corners = _cs_moved(corners, lambda x, y: tuple(round(c, 9) for c in _cs_at(back, (u(x), u(y), f["M"][3][2]))[:2]))
+            holes = self.kept_holes(item.SweptArea, corners, label)
         held, going, joints, follow = self.ports_held(e, item), [], [], self.follows(op)
         if follow and held["ports"]:
             up = 0.0 if base is None else base - f["base"]
@@ -7239,9 +7335,8 @@ class _Shapes:
             going, joints = self.shape_follows(e, held, [_cs_turn(f["S"], d) for d in moves], turned)
         # The step is checked; now the element changes.
         if corners is not None:
-            back = _cs_invert(f["M"])
-            local = _cs_moved(corners, lambda x, y: tuple(round(c, 9) for c in _cs_at(back, (u(x), u(y), f["M"][3][2]))[:2]))
-            self.swap_profile(item, self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.outline_curve(local)))
+            curve = self.outline_curve(corners)
+            self.swap_profile(item, self.m.createIfcArbitraryProfileDefWithVoids("AREA", None, curve, holes) if holes else self.m.createIfcArbitraryClosedProfileDef("AREA", None, curve))
         elif profile is not None:
             centre = getattr(item.SweptArea, "Position", None)
             if centre is None:  # a polygon's middle; one drawn to IFC's default stands at the origin
@@ -7331,6 +7426,8 @@ class _Shapes:
                 out[key] = [r6(v) for v in f[key]]
         if f["outline"] is not None:
             out["outline"] = [[r6(v) for v in p] for p in f["outline"]]
+        if f.get("holes"):
+            out["holes"] = [[[r6(v) for v in p] for p in h] for h in f["holes"]]
         return out
 
 
@@ -8261,6 +8358,8 @@ class _FormsBack:
         self.moving_wall(wall)
         self.unjoin(wall)
         form = self.wall_form(wall)
+        if form["ends"]:
+            self.set_wall_planes(form, ends=[])
         self.place_wall(wall, f, start, ((end[0] - start[0]) / length, (end[1] - start[1]) / length))
         item, u, off = form["item"], self.u, f["off"]
         self.swap_profile(item, self.m.createIfcRectangleProfileDef("AREA", None, self.m.createIfcAxis2Placement2D(self.point(round(u(length / 2.0), 9), round(u(off), 9)), None),
@@ -18588,7 +18687,9 @@ class _Framing:
                 level = lambda z: on + (z - foot) / cos  # noqa: E731
                 reach = [y * sin for y in (y0, y0 + width)]
                 base, lines = (foot + max(reach)) / cos, [((foot + height + min(reach)) / cos, 0.0)]
-                for q, n in form["ends"]:
+                for _, q, n, tip in self.end_planes(form):
+                    if tip:  # further out than the corner's inner edge, where the frame ends
+                        continue
                     q, n = [c * s for c in _cs_at(back, q)], _cs_turn(back, n)
                     if abs(n[0]) > 1e-6:
                         ways = [q[0] - (n[1] * (y - q[1]) - n[2] * q[2]) / n[0] for y in (y0, y0 + width)]  # its x at height 0, at the frame's faces
@@ -23656,6 +23757,10 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     Since 1.124.0 (catalogue 1.108.0):
         a mitred corner of upright straight walls that would reach further than the thicker wall is thick from where the centre lines
             cross, as at angles under 60 degrees, is cut off square there; the cladding of a curved wall under a roof follows the roof's faces.
+
+    Since 1.127.0 (catalogue 1.109.0):
+        edit_element's outline keeps the holes of a profile that has them, and is refused where one would come outside it or touch its edge.
+        a corner under 60 degrees where a wall leans or curves is mitred and its point cut off, as one of upright straight walls is.
     """
 
     CREATES = ("create_wall", "create_line", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "create_surface_layer", "array_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
@@ -26123,7 +26228,11 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         profile = items[0].SweptArea
         form = self.wall_form(product) if product.is_a("IfcWall") and not profile.is_a("IfcRectangleProfileDef") else None
         # A curved wall with its faces parallel to the chords its Axis is read as; one with a corner's point cut off (cut_tips) without it.
-        rings = None if form is None else [self.arc_outline(form["arc"])] if form["arc"] is not None else [self.foot_corners(form)] if form["ends"] and not form["slant"] else None
+        if form is not None and form["arc"] is not None:
+            ring = self.arc_outline(form["arc"])
+            for q, n in form["ends"]:
+                ring = _cs_plan_side(ring, q, n)
+        rings = None if form is None else [ring] if form["arc"] is not None else [self.foot_corners(form)] if form["ends"] and not form["slant"] else None
         return self.swept_prism(items[0], m, rings)
 
     def swept_prism(self, item, m, rings=None):
@@ -29667,8 +29776,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             self.set_wall_planes(self.wall_form(wall), roofs=carried)
         if planes:
             j = self.join_wall(wall, False)
-            for k, q, n in planes:
-                if abs(n[2]) < 1e-9:  # a corner's point (cut_tips)
+            for k, q, n, tip in planes:
+                if tip:  # a corner's point (cut_tips)
                     form = self.wall_ends(j)
                     self.set_wall_planes(form, ends=form["ends"] + [(q, n)])
                 else:
@@ -29803,10 +29912,10 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 pts.append(self.point(*q))
         item.Points = pts
 
-    def slab_frame(self, slab):
+    def slab_frame(self, slab, voids=False):
         """A slab of create_slab's form as edit_element reads it: its body (one outline of straight edges extruded straight up), the
         matrix M of the body's position in the storey's plane, its outline there (metres; corners with its arcs, outline with them as chords), its thickness (metres) and the height of its
-        top in the slab's coordinates (file units); else the refusal of cannot."""
+        top in the slab's coordinates (file units); else the refusal of cannot. voids takes a profile with holes too (1.127.0), given as holes."""
         s = self.scale
         storey = self.container(slab)
         S = _cs_placement(storey.ObjectPlacement) if storey is not None else None
@@ -29816,11 +29925,12 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         items = list(bodies[0].Items or ()) if len(bodies) == 1 else []
         item = items[0] if len(items) == 1 and items[0].is_a("IfcExtrudedAreaSolid") else None
         profile = item.SweptArea if item is not None else None
-        curve = profile.OuterCurve if profile is not None and profile.is_a() == "IfcArbitraryClosedProfileDef" else None
+        curve = profile.OuterCurve if profile is not None and profile.is_a() in ("IfcArbitraryClosedProfileDef",) + (("IfcArbitraryProfileDefWithVoids",) if voids else ()) else None
+        inner = [_cs_hole_corners(c) for c in getattr(profile, "InnerCurves", None) or ()] if curve is not None else []
         why, M = None, None
         if S is None or P is None:
             why = "it is in no storey, or its placement cannot be read"
-        elif not _cs_curve_corners(curve):
+        elif not _cs_curve_corners(curve) or not all(inner):
             why = "its body is not one outline of straight edges and arcs extruded"
         else:
             position = _cs_axes(item.Position)
@@ -29833,7 +29943,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         if why:
             raise self.cannot(slab, why, "create_slab")
         corners = _cs_moved(_cs_curve_corners(curve), lambda x, y: tuple(c * s for c in _cs_at(M, (x, y, 0.0))[:2]))
-        return {"item": item, "M": M, "outline": _cs_chords(corners), "corners": corners,
+        return {"item": item, "M": M, "outline": _cs_chords(corners), "corners": corners, "holes": [_cs_moved(r, lambda x, y: tuple(c * s for c in _cs_at(M, (x, y, 0.0))[:2])) for r in inner],
                 "thickness": float(item.Depth) * s, "top": _cs_axes(item.Position)[3][2] + float(item.Depth)}
 
     def sloping_slab(self, slab):
@@ -29869,13 +29979,14 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             return self.edit_falls(slab, op)
         if fit is None and (op.get("slope") is not None or self.sloping_slab(slab)):  # catalogue 1.48.0
             return self.edit_sloped_slab(slab, op)
-        f = self.slab_frame(slab)
+        f = self.slab_frame(slab, True)
         thickness, typ = self.edit_thickness(slab, op, "slab", f["thickness"]) if fit is None else (fit[0], None)
         top = f["top"] + (self.u(fit[1]) if fit is not None else 0.0)
         item = f["item"]
         if op.get("outline") is not None:
             back = _cs_invert(f["M"])
             local = _cs_moved(self.outline_corners(op["outline"]), lambda x, y: tuple(round(c, 9) for c in _cs_at(back, (self.u(x), self.u(y), f["M"][3][2]))[:2]))
+            self.kept_holes(item.SweptArea, local, self.element_label(slab))
             profile = self.own(item, "SweptArea")
             old = profile.OuterCurve
             profile.OuterCurve = self.outline_curve(local)
@@ -30205,7 +30316,9 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                     out["cut"] = r6(self.cut_extent(f["form"], f["form"]["roofs"])[0])
             elif kind == "slab":
                 out["top"] = r6(self.slab_top(e))
-                f = self.slab_falls(e) or (self.sloped_frame(e) if self.sloping_slab(e) else self.slab_frame(e))
+                f = self.slab_falls(e) or (self.sloped_frame(e) if self.sloping_slab(e) else self.slab_frame(e, True))
+                if f.get("holes"):
+                    out["holes"] = [[[r6(v) for v in p] for p in h] for h in f["holes"]]
                 if "falls" in f:
                     out["falls"] = dict(f["falls"], drains=[[r6(v) for v in d] for d in f["falls"]["drains"]])
                 if "sloped" in f:
@@ -31364,9 +31477,9 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
 
     def under_surface(self, given, points, triangles, came):
         """create_surface_layer's underside, checked: a point for each of the surface's as it was given (came: top_surface's), no triangle of it
-        turned over, and at least a millimetre below the surface in each of its points, and the surface as far over it in each of its own."""
+        turned over, and at least a millimetre below the surface in each of its points and where its edges cross the surface's, and the surface as far over it in each of its own."""
         import numpy as np
-        from shapely import STRtree, points as dots, polygons
+        from shapely import STRtree, linestrings, points as dots, polygons
         if not isinstance(given, (list, tuple)) or len(given) != len(came):
             raise DataspatiumError("underside must have as many points as the surface: %d, not %s" % (len(came), len(given) if isinstance(given, (list, tuple)) else "none"))
         out = [None] * len(points)
@@ -31399,6 +31512,20 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             if len(wrong):
                 k = int(i[wrong[0]])
                 raise DataspatiumError("the underside must lie below the surface, and it does not at %s" % at((out if sign > 0 else points)[k]))
+        # Both are flat between their edges, so they come nearest each other at a point tried above or where an edge of one crosses one of the other (1.127.0).
+        edges = np.array(sorted({(min(p), max(p)) for t in triangles for p in zip(t, t[1:] + t[:1])}))
+        top, low = (np.array([near(p) for p in pts])[edges] for pts in (points, out))
+        i, j = STRtree(linestrings(top[:, :, :2])).query(linestrings(low[:, :, :2]), predicate="intersects")
+        a, b, u, v = low[i, 0], top[j, 0], low[i, 1] - low[i, 0], top[j, 1] - top[j, 0]
+        turn = lambda p, q: p[:, 0] * q[:, 1] - p[:, 1] * q[:, 0]  # noqa: E731
+        sine = turn(u, v)
+        across = np.abs(sine) > 1e-9 * np.hypot(u[:, 0], u[:, 1]) * np.hypot(v[:, 0], v[:, 1])  # along each other: tried at their ends
+        a, b, u, v, sine = a[across], b[across], u[across], v[across], sine[across]
+        s, t = np.clip(turn(b - a, v) / sine, 0.0, 1.0), np.clip(turn(b - a, u) / sine, 0.0, 1.0)
+        wrong = np.nonzero(b[:, 2] + t * v[:, 2] - a[:, 2] - s * u[:, 2] < 0.001 - 1e-9)[0]
+        if len(wrong):
+            p = a[wrong[0]] + s[wrong[0]] * u[wrong[0]]
+            raise DataspatiumError("the underside must lie below the surface, and it does not at %s" % at((p[0] + x0, p[1] + y0, p[2])))
         return out
 
     def surface_layer_of(self, e):
@@ -44132,14 +44259,14 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 return "is not create_opening's box and not its own mirror image along the wall, so it cannot be mirrored with it"
         return None
 
-    FACE_PROFILES = ("IfcRectangleProfileDef", "IfcCircleProfileDef", "IfcArbitraryClosedProfileDef",  # these classes and the sections create_element makes
+    FACE_PROFILES = ("IfcRectangleProfileDef", "IfcCircleProfileDef", "IfcArbitraryClosedProfileDef", "IfcArbitraryProfileDefWithVoids",  # these classes and the sections create_element makes
                      "IfcIShapeProfileDef", "IfcLShapeProfileDef", "IfcUShapeProfileDef", "IfcTShapeProfileDef", "IfcRectangleHollowProfileDef", "IfcCircleHollowProfileDef")
 
     def slab_face(self, slab):
         """(area m², perimeter m, thickness m, (length, depth) m or None, upness, depth m) of a slab, plate, column, beam or member whose
-        body is one IfcExtrudedAreaSolid of a rectangle, a circle, an outline of straight lines and arcs without voids or a section
-        create_element makes (_cs_param_face): the profile's area and
-        perimeter in its own plane, the thickness at right angles to it, its sides when it is a rectangle along its axes, the z of its
+        body is one IfcExtrudedAreaSolid of a rectangle, a circle, an outline of straight lines and arcs or a section
+        create_element makes (_cs_param_face): the profile's area, less its holes (1.127.0), and
+        outer perimeter in its own plane, the thickness at right angles to it, its sides when it is a rectangle along its axes, the z of its
         plane's normal, which projects it to the ground, and the extrusion's depth along its direction; None for another form."""
         rep = getattr(slab, "Representation", None)
         bodies = [r for r in (rep.Representations if rep is not None else ()) if (r.RepresentationIdentifier or "") == "Body"]
@@ -44171,6 +44298,10 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             ring = pts + pts[:1]
             area = abs(sum(p[0] * q[1] - q[0] * p[1] for p, q in zip(ring, ring[1:]))) / 2.0 * s * s
             perimeter = sum(math.dist(p, q) for p, q in zip(ring, ring[1:])) * s
+        holes = [_cs_hole_corners(c) for c in getattr(profile, "InnerCurves", None) or ()]
+        if not all(holes):
+            return None
+        area -= sum(_cs_outline_sizes(h)[0] for h in holes) * s * s
         rect = None
         if pts and _cs_rectangle(pts):
             rect = ((max(p[0] for p in pts) - min(p[0] for p in pts)) * s, (max(p[1] for p in pts) - min(p[1] for p in pts)) * s)
@@ -44210,7 +44341,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         from shapely.geometry import Polygon
         from shapely.ops import unary_union
         f = self.slab_plane(slab, refuse=False)
-        if f is None:
+        if f is None or getattr(getattr(self.body_item(slab)[1], "SweptArea", None), "InnerCurves", None):
             return None
         low, high = sorted(f["faces"])
         whole, fine = f["outline"], math.radians(0.1)  # arcs in chords so short that the area is right to a millionth

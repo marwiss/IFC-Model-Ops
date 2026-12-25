@@ -289,6 +289,138 @@ class SkewCornerTest(GeometryTest):
                 self.sound(model, a, b)
                 self.assertEqual([w.Representation.Representations[0].RepresentationType for w in (a, b)], ["SweptSolid"] * 2)
 
+    def tips(self, *walls):
+        """How many planes cut the points off the walls' ends."""
+        out = []
+        for w in walls:
+            cs = core._ChangeSet(w.file)
+            out.append(sum(tip for *_, tip in cs.end_planes(cs.wall_form(w))))
+        return out
+
+    def apart(self, a, b):
+        """The volume that the two walls share."""
+        import ifcopenshell.geom
+        import numpy as np
+        from shapely.geometry import Polygon
+        from shapely.ops import unary_union
+        settings = ifcopenshell.geom.settings()
+        settings.set("use-world-coords", True)
+        shared, levels = 0.0, np.linspace(0.05, 2.95, 7)
+        for z in levels:
+            plans = []
+            for e in (a, b):
+                g = ifcopenshell.geom.create_shape(settings, e).geometry
+                v, faces = np.array(g.verts).reshape(-1, 3), np.array(g.faces).reshape(-1, 3)
+                lines = []
+                for f in v[faces]:
+                    cut = [p + (q - p) * (z - p[2]) / (q[2] - p[2]) for p, q in zip(f, np.roll(f, -1, axis=0)) if (p[2] - z) * (q[2] - z) < 0]
+                    if len(cut) == 2 and math.dist(cut[0][:2], cut[1][:2]) > 1e-9:
+                        lines.append([tuple(np.round(p[:2], 7)) for p in cut])
+                from shapely import polygonize
+                from shapely.geometry import LineString
+                plans.append(unary_union([Polygon(p.exterior) for p in polygonize([LineString(x) for x in lines]).geoms]))
+                self.assertGreater(plans[-1].area, 0.1)
+            shared += plans[0].intersection(plans[1]).area * 3.0 / len(levels)
+        return shared
+
+    def test_sharp_corner_thicknesses(self):
+        """Walls of different thickness: the cut goes across both, and each wall's volume is what is written."""
+        for schema in SCHEMAS:
+            for angle in (20, 30):
+                with self.subTest(schema=schema, angle=angle):
+                    model, cs = made([wall([0, 0], [4, 0], thickness=0.3), wall([4, 0], self.turned(angle), thickness=0.1)], schema)
+                    a, b = cs.refs["new-1"], cs.refs["new-2"]
+                    self.sound(model, a, b)
+                    self.assertEqual(self.tips(a, b), [1, 1])
+                    self.assertAlmostEqual(self.apart(a, b), 0, 4)
+                    self.assertLess(max(math.dist(p[:2], (4, 0)) for w in (a, b) for p in measure(w)[1] if p[0] > 3.9), 0.5)
+
+    def test_sharp_corner_copied_and_mirrored(self):
+        """Copies and mirrored copies of the two walls of a sharp corner have the volumes and the cut of the originals."""
+        lean = {"slant": 10}
+        for first, second in (({}, {}), ({"thickness": 0.3}, {}), (lean, lean), ({}, {"through": [2.6, 1.2]})):
+            for tool in ({"tool": "copy_elements", "dx": 0, "dy": 10, "dz": 0}, {"tool": "mirror_elements", "start": [0, -5], "end": [1, -5]}):
+                with self.subTest(first=first, second=second, tool=tool["tool"]):
+                    model, cs = made([wall([0, 0], [4, 0], **first), wall([4, 0], self.turned(30), **second)])
+                    a, b = cs.refs["new-1"], cs.refs["new-2"]
+                    self.assertEqual(self.tips(a, b), [1, 1])
+                    was = sorted(round(measure(w)[0], 4) for w in (a, b))
+                    done = core.ChangeSet(model)
+                    done.apply([dict(tool, ids=[a.GlobalId, b.GlobalId])])
+                    walls = model.by_type("IfcWall")
+                    got = [w for w in walls if w not in (a, b)] or walls
+                    self.assertEqual(rule_errors(model), [])
+                    for w in got:  # the kernel draws an arc as chords
+                        self.assertAlmostEqual(measure(w)[0], quantities(w)["NetVolume"], 2 if "through" in second else 4)
+                    self.assertEqual(self.tips(*got), [1, 1])
+                    for x, y in zip(was, sorted(measure(w)[0] for w in got)):
+                        self.assertAlmostEqual(x, y, 3)
+
+    def test_sharp_corner_of_leaning_walls(self):
+        """The point is cut off where one or both walls lean, along the corner's own edge, so that it is cut alike all the way up."""
+        for schema in SCHEMAS:
+            for angle in (30, 45) if schema == "IFC4X3_ADD2" else (30,):
+                for s1, s2 in ((10, 10), (10, -10), (0, 12), (-15, 5)) if schema == "IFC4X3_ADD2" else ((0, 12),):
+                    with self.subTest(schema=schema, angle=angle, slants=(s1, s2)):
+                        model, cs = made([wall([0, 0], [4, 0], slant=s1 or None), wall([4, 0], self.turned(angle), slant=s2)], schema)
+                        a, b = cs.refs["new-1"], cs.refs["new-2"]
+                        self.assertEqual([r.Description for r in model.by_type("IfcRelConnectsPathElements")], ["MITRE"])
+                        self.assertEqual(self.tips(a, b), [1, 1])
+                        self.sound(model, a, b)
+                        self.assertAlmostEqual(self.apart(a, b), 0, 4)
+                        foot = [p for w in (a, b) for p in measure(w)[1] if p[2] == 0.0 and p[0] > 3.9]
+                        self.assertLess(max(math.dist(p[:2], (4, 0)) for p in foot), 0.3)
+                        core.ChangeSet(model).apply([{"tool": "edit_element", "id": a.GlobalId, "height": 2.5}])
+                        self.sound(model, a, b)
+                        self.assertEqual(self.tips(a, b), [1, 1])
+                        core.ChangeSet(model).apply([{"tool": "transform_elements", "ids": [a.GlobalId, b.GlobalId], "dx": 1, "dy": 2, "dz": 0}])
+                        self.sound(model, a, b)
+                        self.assertEqual(self.tips(a, b), [1, 1])
+
+    def test_leaning_wall_keeps_its_cut_alone(self):
+        """One wall of a sharp corner mirrored or moved by itself as it stands keeps both the corner's cut and the point's."""
+        model, cs = made([wall([0, 0], [4, 0], slant=10), wall([4, 0], self.turned(30), slant=10)])
+        a, b = cs.refs["new-1"], cs.refs["new-2"]
+        volume = measure(a)[0]
+        core.ChangeSet(model).apply([{"tool": "mirror_elements", "ids": [a.GlobalId], "start": [0, -5], "end": [1, -5]}])
+        new = [w for w in model.by_type("IfcWall") if w != b]
+        for w in new:
+            self.sound(model, w)
+            self.assertAlmostEqual(measure(w)[0], volume, 4)
+            self.assertEqual(self.tips(w), [1])
+
+    def test_sharp_corner_of_curved_walls(self):
+        """The point is cut off where one or both walls curve, and goes when the corner is parted, the wall is straightened or curved anew."""
+        for schema in SCHEMAS:
+            for first, second in (({}, {"through": [2.6, 1.2]}), ({"through": [2, 0.2]}, {"through": [2.6, 1.2]}), ({"through": [2, 0.2]}, {})):
+                with self.subTest(schema=schema, first=first, second=second):
+                    model, cs = made([wall([0, 0], [4, 0], **first), wall([4, 0], self.turned(30), **second)], schema)
+                    a, b = cs.refs["new-1"], cs.refs["new-2"]
+                    curved = [w for w, more in ((a, first), (b, second)) if more]
+                    self.assertEqual(self.tips(a, b), [1, 1])
+                    self.assertEqual([r.Description for r in model.by_type("IfcRelConnectsPathElements")], ["MITRE"])
+                    self.assertEqual(rule_errors(model), [])
+                    for w in (a, b):
+                        self.assertAlmostEqual(measure(w)[0], quantities(w)["NetVolume"], 2)
+                    self.assertAlmostEqual(self.apart(a, b), 0, 2)
+                    self.assertLess(max(math.dist(p[:2], (4, 0)) for w in (a, b) for p in measure(w)[1] if p[0] > 3.9), 0.3)
+                    core.ChangeSet(model).apply([{"tool": "edit_element", "id": curved[0].GlobalId, "thickness": 0.3}])  # cut anew
+                    self.assertEqual(self.tips(a, b), [1, 1])
+                    self.assertEqual(rule_errors(model), [])
+                    core.ChangeSet(model).apply([{"tool": "edit_element", "id": curved[0].GlobalId, "straight": True}])
+                    self.assertEqual(rule_errors(model), [])
+                    core.ChangeSet(model).apply([{"tool": "delete_elements", "ids": [w.GlobalId for w in (a, b) if w != curved[-1]], "confirm": True}])
+                    last = model.by_type("IfcWall")[0]
+                    core.ChangeSet(model).apply([{"tool": "edit_element", "id": last.GlobalId, "height": 2.5}])
+                    self.assertEqual(rule_errors(model), [])
+
+    def test_sharp_curved_corner_under_a_roof(self):
+        model, cs = made([wall([0, 0], [5, 0]), wall([5, 0], [0, 2.5], through=[2.8, 1.6]), GABLE, extend("new-3", "new-1", "new-2")])
+        self.assertEqual(rule_errors(model), [])
+        self.assertEqual(self.tips(cs.refs["new-1"], cs.refs["new-2"]), [1, 1])
+        for n in (1, 2):
+            self.assertAlmostEqual(measure(cs.refs["new-%d" % n])[0], quantities(cs.refs["new-%d" % n])["NetVolume"], 1)
+
     def test_sharp_corner_under_a_roof(self):
         model, cs = made([wall([0, 0], [5, 0]), wall([5, 0], [0, 2.5]), GABLE, extend("new-3", "new-1", "new-2")])
         self.assertEqual(rule_errors(model), [])

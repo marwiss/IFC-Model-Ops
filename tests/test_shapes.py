@@ -52,6 +52,82 @@ def quantity(e, name):
     return next((v[name] for v in el.get_psets(e, qtos_only=True).values() if name in v), None)
 
 
+def with_holes(model, e, *holes):
+    """The element's outline given holes, as other programs write them: corners in metres in the profile's own plane, or (x, y, radius)."""
+    solid = next(i for r in e.Representation.Representations if r.RepresentationIdentifier == "Body" for i in r.Items)
+    s = 1.0 / core._ChangeSet(model).scale
+    point = lambda x, y: model.createIfcCartesianPoint((float(x * s), float(y * s)))  # noqa: E731
+    curves = []
+    for h in holes:
+        if isinstance(h, tuple):
+            curves.append(model.createIfcCircle(model.createIfcAxis2Placement2D(point(*h[:2]), None), float(h[2] * s)))
+        else:
+            pts = [point(*p) for p in h]
+            curves.append(model.createIfcPolyline(pts + pts[:1]))
+    old = solid.SweptArea
+    solid.SweptArea = model.createIfcArbitraryProfileDefWithVoids("AREA", None, old.OuterCurve, curves)
+    model.remove(old)
+    return solid
+
+
+class HolesTest(unittest.TestCase):
+    """An outline edited round the holes of its profile (1.127.0)."""
+    SQUARE = [[1, 1], [2, 1], [2, 2], [1, 2]]
+
+    def holds(self, model, e, solid, p, area, plan):
+        """The holes lie where they did, in the file and in what get_parameters reads, and the volume is that between them."""
+        self.assertEqual((solid.SweptArea.is_a(), len(solid.SweptArea.InnerCurves)), ("IfcArbitraryProfileDefWithVoids", 2))
+        self.assertEqual([sorted(p["holes"][0]), len(p["holes"])], [sorted(plan), 2])
+        self.assertAlmostEqual(p["holes"][1][0][0] + p["holes"][1][1][0], 2 * (plan[0][0] + 2.5))
+        self.assertAlmostEqual(measure(e)[0], area, 2)
+        self.assertAlmostEqual(quantity(e, "NetVolume"), area, 6)
+        self.assertEqual(rule_errors(model), [])
+
+    def refuses(self, model, e, words, **fields):
+        before = model.to_string()
+        with self.assertRaisesRegex(core.ModelOpsError, words):
+            run(model, dict({"tool": "edit_element", "id": e.GlobalId}, **fields))
+        self.assertEqual(model.to_string(), before)
+
+    def test_plate(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, e = element(schema, "IfcPlate", {"profile": "polygon", "outline": [[0, 0], [6, 0], [6, 4], [0, 4]], "depth": 0.1}, at=[0, 0])
+                solid = with_holes(model, e, self.SQUARE, (3.5, 1.5, 0.5))
+                round_ = 3.14159265 * 0.25
+                now = core._ChangeSet(model).parameters(e)
+                self.assertEqual(sorted(now["outline"]), [[0, 0], [0, 4], [6, 0], [6, 4]])
+                p = edit(model, e, outline=[[0.5, 0.5], [7, 0], [6, 4], [0, 4]])
+                self.assertEqual(p["outline"], [[0.5, 0.5], [7, 0], [6, 4], [0, 4]])
+                self.holds(model, e, solid, p, (23.25 - 1 - round_) * 0.1, self.SQUARE)
+                for outline, words in (([[1.5, 0], [6, 0], [6, 4], [1.5, 4]], "would come outside the new outline"), ([[1, 0], [6, 0], [6, 4], [1, 4]], "touch its edge"),
+                                       ([[0, 0], [3.2, 0], [3.2, 4], [0, 4]], "the holes keep their places")):
+                    self.refuses(model, e, words, outline=outline)
+                p = edit(model, e, shape={"depth": 0.2})
+                self.assertEqual(len(solid.SweptArea.InnerCurves), 2)
+
+    def test_slab(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                cs = run(model, {"tool": "create_slab", "storey": "Plan 1", "outline": [[0, 0], [6, 0], [6, 4], [0, 4]], "thickness": 0.2})
+                e = model.by_id(cs.refs["new-1"].id())
+                solid = with_holes(model, e, self.SQUARE, (3.5, 1.5, 0.5))
+                p = edit(model, e, outline=[[0, 0], [8, 0], [8, 4], [0, 4]], thickness=0.3)
+                self.assertEqual((p["thickness"], p["outline"][1]), (0.3, [8, 0]))
+                self.holds(model, e, solid, p, (32 - 1 - 3.14159265 * 0.25) * 0.3, self.SQUARE)
+                self.refuses(model, e, "would come outside", outline=[[1.5, 0], [8, 0], [8, 4], [1.5, 4]])
+                self.refuses(model, e, "its body is not one outline", slope={"direction": 0, "angle": 5, "rise": None, "at": None})
+
+    def test_a_hole_that_cannot_be_read(self):
+        model, e = element("IFC4X3_ADD2", "IfcPlate", {"profile": "polygon", "outline": [[0, 0], [6, 0], [6, 4], [0, 4]], "depth": 0.1})
+        solid = with_holes(model, e, (3, 2, 0.5))
+        circle = solid.SweptArea.InnerCurves[0]
+        solid.SweptArea.InnerCurves = [model.createIfcEllipse(model.createIfcAxis2Placement2D(model.createIfcCartesianPoint((3.0, 2.0)), None), 1.0, 0.5)]
+        el.remove_deep2(model, circle)
+        self.refuses(model, e, "whose form cannot be read", outline=[[0, 0], [7, 0], [7, 4], [0, 4]])
+
+
 class ShapeTest(unittest.TestCase):
     def test_column(self):
         for schema in SCHEMAS:
