@@ -352,6 +352,10 @@ def refs_made(operation, ref):
         return len(o.get("rooms") or [])
     if o.get("tool") == "array_along":
         return (o.get("count") or 1) - 1
+    if o.get("tool") == "create_run":  # a segment for each stretch, and a bend where it turns
+        ways = [[y - x for x, y in zip(a + [0] * (3 - len(a)), b + [0] * (3 - len(b)))] for a, b in zip(o.get("path") or [], (o.get("path") or [])[1:])]
+        cosine = lambda d, e: sum(x * y for x, y in zip(d, e)) / (math.hypot(*d) * math.hypot(*e))  # noqa: E731
+        return len(ways) + sum(cosine(d, e) < math.cos(math.radians(0.5)) for d, e in zip(ways, ways[1:]))
     if o.get("tool") == "split_along":
         return len(o.get("at") or [])
     if o.get("tool") == "create_elements":
