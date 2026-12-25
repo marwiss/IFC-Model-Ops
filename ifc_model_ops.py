@@ -1288,6 +1288,8 @@ OPERATION_FIELDS = {
     "create_wall_framing": "id spacing thickness layer top_plates header name:200 material material_category",
     "layers_to_parts": "ids layers(layer as spacing thickness top_plates header fill width material material_category)",
     "parts_to_layers": "ids lose",
+    "fill_to_parts": "type",
+    "parts_to_fill": "type lose",
     "create_reinforcing_bar": "storey path diameter mandrel mark:200 shape_code:200 parameters count spacing direction surface predefined_type material part_of name:200",
     "create_stirrups": "id spacing diameter mandrel mark:200 shape_code:200 parameters cover hook start end surface predefined_type material part_of name:200",
     "create_alignment": "name:255 description:2000 start direction horizontal(type length start_radius end_radius gravity_height turn) start_height vertical(type length start_gradient end_gradient) cant(type length left right) rail_head_distance start_station",
@@ -20801,6 +20803,376 @@ class _LayerParts:
             self.notes.append("the layers of wall %s do not say what its studs were of: %s" % (label, ", ".join(_ifc_text(x) for x in plan["studs"])))
 
 
+class _FillParts:
+    """The parametric form of a door or window type, one body of a lining, a leaf or a sash with its glass and what goes with them, divided into parts that
+    are types of their own, and taken back (1.137.0; Dataspatium's P-2641): fill_to_parts and parts_to_fill. The plain door of one leaf and the window of one pane."""
+    # The parts by what they are: name, class, and the names a constituent of the type's material has for it. Their kind (ObjectType) is their name.
+    FILL_ROLES = {"frame": ("Frame", "IfcBuildingElementPart", ("lining", "frame")), "leaf": ("Leaf", "IfcBuildingElementPart", ("framing", "leaf", "panel")),
+                  "sash": ("Sash", "IfcBuildingElementPart", ("framing", "sash", "frame")), "glass": ("Glass", "IfcPlate", ("glazing", "glass")),
+                  "handle": ("Handle", "IfcDiscreteAccessory", ("handle", "hardware")), "threshold": ("Threshold", "IfcBuildingElementPart", ("threshold", "lining", "frame"))}
+    ONE_LEAF = ("SINGLE_SWING_LEFT", "SINGLE_SWING_RIGHT", "DOUBLE_SWING_LEFT", "DOUBLE_SWING_RIGHT", "NOTDEFINED")
+
+    @staticmethod
+    def solid_numbers(item):
+        """([how many points each curve has], every number of it) of a straight extrusion of a polygon, with holes or without; None for another item."""
+        if not item.is_a("IfcExtrudedAreaSolid") or item.SweptArea.is_a() not in ("IfcArbitraryClosedProfileDef", "IfcArbitraryProfileDefWithVoids"):
+            return None
+        curves, counts, out = [item.SweptArea.OuterCurve] + list(getattr(item.SweptArea, "InnerCurves", None) or ()), [], []
+        for c in curves:
+            if not c.is_a("IfcIndexedPolyCurve") or any(x.is_a("IfcArcIndex") for x in c.Segments or ()):
+                return None
+            pts = [(float(q[0]), float(q[1])) for q in c.Points.CoordList]
+            pts = pts[:-1] if len(pts) > 1 and pts[0] == pts[-1] else pts
+            counts.append(len(pts))
+            out += [v for q in pts for v in q]
+        return counts, out + [v for row in _cs_axes(item.Position) for v in row] + [float(v) for v in item.ExtrudedDirection.DirectionRatios] + [float(item.Depth)]
+
+    def solids_box(self, items):
+        """The least and greatest x, y and z of straight extrusions, in the coordinates they are drawn in."""
+        pts = []
+        for i in items:
+            (_, numbers), m = self.solid_numbers(i), _cs_axes(i.Position)
+            outer = [(float(q[0]), float(q[1])) for q in i.SweptArea.OuterCurve.Points.CoordList]
+            along = [float(v) * numbers[-1] for v in i.ExtrudedDirection.DirectionRatios]
+            pts += [_cs_at(m, [x + k * along[0], y + k * along[1], k * along[2]]) for x, y in outer for k in (0.0, 1.0)]
+        return [min(c) for c in zip(*pts)], [max(c) for c in zip(*pts)]
+
+    def solids_alike(self, a, b):
+        """Whether two lists of items are the same extrusions, one by one, within a hundredth of a millimetre."""
+        a, b = [self.solid_numbers(x) for x in a], [self.solid_numbers(x) for x in b]
+        return None not in a and None not in b and len(a) == len(b) and all(x[0] == y[0] and max(abs(p - q) for p, q in zip(x[1], y[1])) <= self.u(1e-5) for x, y in zip(a, b))
+
+    def move_solid(self, item, by):
+        """An extrusion moved by a vector in the coordinates it is drawn in."""
+        if any(abs(v) > 1e-12 for v in by):
+            at = _cs_axes(item.Position)[3]
+            self.set_point(self.own(item, "Position"), "Location", tuple(round(a + b, 9) + 0.0 for a, b in zip(at, by)))
+
+    def fill_as_drawn(self, t, facts, width, height, context=None):
+        """The body that define_type draws for what a type states, of a size in metres: (its representation, [(role, [its items])], the file). In a file by itself, to
+        compare with, unless a context of the model is given; the items are only there as long as that file is held."""
+        import ifcopenshell
+        into = None
+        if context is None:
+            into = ifcopenshell.file(schema=str(self.m.schema_identifier))
+            context = into.create_entity("IfcGeometricRepresentationSubContext", ContextIdentifier="Body", ContextType="Model", TargetView="MODEL_VIEW")
+        d, lt, fd = facts["lining_depth"], facts["lining_thickness"], facts["frame_depth"]
+        if facts["kind"] == "door":
+            given = {k: facts[k] for k in self.DOOR_EXTRAS if facts[k] is not None and not (k == "threshold_depth" and not facts[k])}
+            rep = self.door_body(facts["operation"], width, height, d, lt, fd, self.door_extras(given, facts["operation"], height, d, lt, fd), context, into)
+        else:
+            rep = self.window_body(facts["partitioning"], width, height, d, lt, fd, context, into)
+        roles = []
+        for i in rep.Items:
+            counts, numbers = self.solid_numbers(i)
+            if facts["kind"] == "window":
+                roles.append("glass" if len(counts) == 1 else "sash" if "frame" in roles and numbers[2] - numbers[0] < self.u(width) - self.u(1e-6) else "frame")
+            else:
+                roles.append({8: "frame", 6: "handle"}.get(counts[0]) or ("leaf" if numbers[-1] > self.u(height) / 2.0 else "threshold"))
+        return rep, [(r, [i for i, x in zip(rep.Items, roles) if x == r]) for r in dict.fromkeys(roles)], into
+
+    def fill_plain(self, given):
+        """The door or window type a step names, and what it states, refused where it is not a plain one of one leaf or pane."""
+        if self.m.schema == "IFC2X3":
+            raise DataspatiumError("a type made of parts needs IFC4 or later: IFC2X3 has no way to tie an element's parts to the type's; upgrade the model first")
+        t = self.entity(given)
+        facts = self.fill_type_facts(t)
+        if facts is None:
+            raise DataspatiumError("type must name a door or window type (IfcDoorType, IfcWindowType), not the %s %r" % (t.is_a(), _ifc_text(getattr(t, "Name", None))))
+        label = "type %r" % (_ifc_text(t.Name) or "")
+        if facts["kind"] == "door":
+            if facts["operation"] not in self.ONE_LEAF:
+                raise DataspatiumError("%s has the operation %s, and only a door of one leaf that swings is divided into parts and taken back" % (label, facts["operation"]))
+            more = [w for w, k in (("a transom", "transom_thickness"), ("casings", "casing_thickness")) if facts[k]]
+            if more:
+                raise DataspatiumError("%s has %s, and only a door without them is divided into parts and taken back; edit_fill_type takes them away with a thickness of 0" % (label, " and ".join(more)))
+        elif facts["partitioning"] != "SINGLE_PANEL":
+            raise DataspatiumError("%s has the partitioning %s, and only a window of one pane is divided into parts and taken back" % (label, facts["partitioning"]))
+        if None in (facts["lining_depth"], facts["lining_thickness"], facts["frame_depth"]):
+            raise DataspatiumError("%s does not state its lining's depth and thickness and its panel's offset, which its form is drawn by" % label)
+        return t, facts, label
+
+    def fill_material(self, t, role):
+        """The material a part of a type gets: the constituent of the type's named for it, or the type's one material where that can be the part's."""
+        import ifcopenshell.util.element as el
+        m = el.get_material(t, should_inherit=False)
+        if m is not None and m.is_a("IfcMaterialConstituentSet"):
+            named = {str(c.Name or "").strip().lower(): c.Material for c in m.MaterialConstituents or ()}
+            return next((named[n] for n in self.FILL_ROLES[role][2] if n in named), None)
+        return m if m is not None and m.is_a("IfcMaterial") and role not in ("glass", "handle") else None
+
+    def fill_split_plan(self, given):
+        """What fill_to_parts reads before anything changes: the type, its occurrences, its body, and [(role, [its items])]."""
+        import ifcopenshell.util.element as el
+        t, facts, label = self.fill_plain(given)
+        if self.own_parts(t):
+            raise DataspatiumError("%s is made of parts already" % label)
+        maps = [m for m in t.RepresentationMaps or () if not self.is_plan(m.MappedRepresentation)]
+        if len(maps) != 1 or (maps[0].MappedRepresentation.RepresentationIdentifier or "") != "Body":
+            raise DataspatiumError("%s has %s, and only a type with one body, and a plan symbol at most, is divided into parts" % (label, "no body" if not maps else "other shapes than one body"))
+        body = maps[0].MappedRepresentation
+        origin, first = maps[0].MappingOrigin, self.solid_numbers(body.Items[0])
+        drawn = None
+        if first is not None and self.stands_as(_cs_axes(origin), _cs_axes(None)):
+            pts = body.Items[0].SweptArea.OuterCurve.Points.CoordList
+            size = [max(float(q[k]) for q in pts) * self.scale for k in (0, 1)]
+            try:
+                drawn = self.fill_as_drawn(t, facts, *size)
+            except DataspatiumError:
+                drawn = None  # what it states is no form that is drawn
+        if drawn is None or not self.solids_alike(body.Items, drawn[0].Items):
+            raise DataspatiumError("the body of %s is not the one its lining and panel properties give, as define_type draws it, so what is frame and leaf in it is not known; draw the parts, "
+                                   "and make a type of them with define_type_from_element" % label)
+        if any(i.StyledByItem and len(i.StyledByItem) > 1 for i in body.Items):
+            raise DataspatiumError("%s has more than one style on an item of its body" % label)
+        occurrences = [o for o in el.get_types(t) if not _is_placeholder(o)]
+        held = [h for h in el.get_types(t) if _is_placeholder(h)]
+        if held:
+            raise DataspatiumError("%s is a part of another type, which would then hold parts of parts; divide it before it is made a part" % label)
+        for o in occurrences:
+            reps = [r for r in o.Representation.Representations if not self.is_plan(r)] if o.Representation is not None else ()
+            if len(reps) != 1 or len(reps[0].Items) != 1 or not self.mapped_from(o, t) or len(getattr(o.Representation, "ShapeOfProduct", None) or ()) > 1 or not self.movable(o):
+                raise DataspatiumError("%s of %s has a shape of its own beside the type's, or none, so it could not follow" % (self.full_label(o), label))
+        index = {i.id(): n for n, i in enumerate(drawn[0].Items)}
+        return {"t": t, "facts": facts, "label": label, "map": maps[0], "body": body, "occurrences": occurrences,
+                "parts": [(role, [body.Items[index[i.id()]] for i in items]) for role, items in drawn[1]]}
+
+    def fill_back_plan(self, given):
+        """What parts_to_fill reads before anything changes: the type, its occurrences, its size, the type's part of each role, the parts that go, and in words
+        what would be lost."""
+        import ifcopenshell.util.element as el
+        t, facts, label = self.fill_plain(given)
+        holders = self.own_parts(t)
+        if not holders or any(not self.is_plan(m.MappedRepresentation) for m in t.RepresentationMaps or ()):
+            raise DataspatiumError("%s is not made of parts" % label)
+        items = lambda h: [i for m in (getattr(el.get_type(h), "RepresentationMaps", None) or ()) for i in m.MappedRepresentation.Items] if el.get_type(h) is not None else []  # noqa: E731
+        size = (facts["width"], facts["height"])
+        if None in size:  # no occurrence says it: the frame does
+            frame = next((i for h in holders if _ifc_text(h.Name) == "Frame" for i in items(h) if self.solid_numbers(i) is not None), None)
+            if frame is None:
+                raise DataspatiumError("%s has no occurrence and no part Frame to take its size from" % label)
+            size = [max(float(q[k]) for q in frame.SweptArea.OuterCurve.Points.CoordList) * self.scale for k in (0, 1)]
+        drawn, lost, roles, free = self.fill_as_drawn(t, facts, *size), [], {}, list(holders)
+        for role, solids in drawn[1]:
+            name, cls, _ = self.FILL_ROLES[role]
+            corner = self.solids_box(solids)[0]
+            for i in solids:
+                i.Position.Location = drawn[2].create_entity("IfcCartesianPoint", [a - b for a, b in zip(_cs_axes(i.Position)[3], corner)])
+            h = next((h for h in free if h.is_a() == cls and self.solids_alike(items(h), solids) and self.stands_as(_cs_placement(h.ObjectPlacement), _cs_axes(None)[:3] + [corner])), None)
+            if h is None:
+                lost.append("%s of the type is changed or gone, and is drawn as it was" % name.lower())
+                continue
+            free.remove(h)
+            roles[role] = h
+            material = el.get_material(el.get_type(h), should_inherit=False)
+            if material is not None and material != self.fill_material(t, role):
+                lost.append("the material of %r, %s" % (_ifc_text(h.Name) or name, _ifc_text(getattr(material, "Name", None)) or material.is_a()))
+        lost += ["the part %r of the type" % (_ifc_text(h.Name) or h.is_a()) for h in free]
+        going, stay, looks = [], 0, {}
+        occurrences = [o for o in el.get_types(t) if not _is_placeholder(o)]
+        for o in occurrences:
+            if self.other_shape(o):
+                raise DataspatiumError("%s of %s has a shape of its own, so it could not follow" % (self.full_label(o), label))
+            tied, more = self.tied_parts(o, holders)
+            stay += len(more)
+            for h in holders:
+                p = tied.get(h.id())
+                why = "missing" if p is None else self.part_differs(p, h, o)
+                if why is not None and h not in free:
+                    lost.append("%r of %s %s" % (_ifc_text(h.Name) or h.is_a(), self.full_label(o), {"missing": "is not there", "place": "stands elsewhere", "type": "is of another type", "shape": "has a shape of its own"}[why]))
+                if p is not None:
+                    going.append(p)
+                    if self.has_of_its_own(p):
+                        lost.append("what %s of %s has of its own" % (repr(_ifc_text(p.Name) or p.is_a()), self.full_label(o)))
+            own = [self.looks_of(p) for p in tied.values()]
+            if any(own):
+                if all(x == own[0] for x in own):
+                    looks[o.id()] = own[0]
+                else:
+                    lost.append("the colours that parts of %s have of their own" % self.full_label(o))
+        return {"t": t, "facts": facts, "label": label, "size": size, "holders": holders, "roles": roles, "occurrences": occurrences, "going": going, "stay": stay, "looks": looks, "lost": lost}
+
+    def looks_of(self, e):
+        """The styles an occurrence has of its own, on what it maps its type's body by: a tuple of them."""
+        return tuple(x for r in (e.Representation.Representations if getattr(e, "Representation", None) is not None else ()) if self.is_body(r) for i in r.Items if i.is_a("IfcMappedItem")
+                     for s in (i.StyledByItem or ()) for x in s.Styles)
+
+    def look_as(self, e, styles):
+        for r in e.Representation.Representations if styles and e.Representation is not None else ():
+            for i in r.Items if self.is_body(r) else ():
+                self.m.create_entity("IfcStyledItem", Item=i, Styles=list(styles))
+
+    def layers_as(self, old, new):
+        """New representations put on the presentation layers an old one is on."""
+        for r in self.m.get_inverse(old):
+            if r.is_a("IfcPresentationLayerAssignment"):
+                r.AssignedItems = list(r.AssignedItems) + [x for x in new if x not in r.AssignedItems]
+
+    def fill_split_facts(self, given):
+        """What fill_to_parts or parts_to_fill would do with a door or window type, for a form to say before anything is written, or the refusal it would give:
+        {type: {id, name}, kind, to: "parts" or "one", occurrences: how many change, parts: the names of the type's parts, lost: in words what taking them
+        back would lose, stay: how many parts of occurrences are not the type's and stay}."""
+        t = self.entity(given)
+        back = t.is_a() in self.FILL_TYPES and bool(self.own_parts(t))
+        plan = self.fill_back_plan(given) if back else self.fill_split_plan(given)
+        return {"type": {"id": t.GlobalId, "name": _ifc_text(t.Name) or ""}, "kind": plan["facts"]["kind"], "to": "one" if back else "parts", "occurrences": len(plan["occurrences"]),
+                "parts": [_ifc_text(h.Name) or h.is_a() for h in plan["holders"]] if back else [self.FILL_ROLES[r][0] for r, _ in plan["parts"]],
+                "lost": plan["lost"] if back else [], "stay": plan["stay"] if back else 0}
+
+    def op_fill_to_parts(self, op):
+        """A door or window type whose body define_type drew divided into parts (1.137.0): frame, leaf or sash, glass, handle and threshold, each a type of its own with the
+        items of the body that are it, drawn from its own corner, and a part of the type that says where it stands (type_parts_of's form). Every occurrence gets
+        its parts and keeps its GlobalId, opening, properties and colours. The type keeps its operation or partitioning and its lining's properties, by which
+        parts_to_fill draws it as one again. Everything is read, and refused, before anything is written (fill_split_plan; fill_split_facts tells it to a form)."""
+        import ifcopenshell.guid
+        import ifcopenshell.util.element as el
+        plan = self.fill_split_plan(op.get("type"))
+        t, body = plan["t"], plan["body"]
+        name = _ifc_text(t.Name) or t.is_a()[3:]
+        if getattr(plan["map"], "HasShapeAspects", None):
+            self.note_once("the shape aspects of type %s are taken away, since its parts are elements now" % name)
+            for a in list(plan["map"].HasShapeAspects):
+                self.drop_aspect(a)
+        holders, shapes, bare = [], [], []
+        for role, items in plan["parts"]:
+            title, cls, _ = self.FILL_ROLES[role]
+            corner = self.solids_box(items)[0]
+            kind = cls + "Type"
+            taken = {str(x.Name or "").strip().lower() for x in self.m.by_type(kind)}
+            label = next(n for n in ["%s %s" % (name[:200], title.lower())] + ["%s %s %d" % (name[:200], title.lower(), k) for k in range(2, len(taken) + 3)] if n.lower() not in taken)
+            pt = self.root(kind, label)
+            pt.PredefinedType, pt.ElementType = "USERDEFINED", title
+            for i in items:
+                self.move_solid(i, [-c for c in corner])
+            shape = self.m.createIfcShapeRepresentation(body.ContextOfItems, "Body", body.RepresentationType, items)
+            pt.RepresentationMaps = [self.m.createIfcRepresentationMap(self.axis3(0, 0, 0), shape)]
+            shapes.append(shape)
+            material = self.fill_material(t, role)
+            if material is not None:
+                self.associate(pt, material)
+            else:
+                bare.append(title.lower())
+            self.declare(pt)
+            self.register(pt, ref=False)
+            h = self.root(cls, title)
+            h.ObjectPlacement = self.placement(None, *[round(c, 9) + 0.0 for c in corner])
+            self.relate_type(h, pt)
+            holders.append(h)
+        self.m.create_entity("IfcRelAggregates", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingObject=t, RelatedObjects=holders)
+        self.layers_as(body, shapes)
+        ids = {h.id() for h in holders}
+        for o in plan["occurrences"]:
+            looks, old = self.looks_of(o), next(r for r in o.Representation.Representations if self.is_body(r))
+            self.set_out(o, t, self.container(o))
+            mine = [p for p in self.own_parts(o) if any(r.RelatingObject.id() in ids for r in p.IsDeclaredBy or ())]
+            for p in mine:
+                self.look_as(p, looks)
+            self.layers_as(old, [x for p in mine for x in p.Representation.Representations])
+            self.take_body(o, old)
+            self.touch(o)
+        self.unmap(t, plan["map"], keep=True)
+        self.touch(t)
+        self.notes.append("type %s is made of %d parts (%s), each of a type of its own, and its %d occurrences too; parts_to_fill takes it back" % (
+            name, len(holders), ", ".join(_ifc_text(h.Name).lower() for h in holders), len(plan["occurrences"])))
+        if bare and el.get_material(t, should_inherit=False) is not None:
+            self.notes.append("the material of type %s does not say what its %s is of, so that part has none" % (name, " and ".join(bare)))
+
+    def take_body(self, o, body):
+        """An occurrence without the body it maps; its plan symbol stays."""
+        shape = o.Representation
+        rest = [r for r in shape.Representations if r != body]
+        if not rest:
+            o.Representation = None
+            self.drop_shape(shape)
+            return
+        shape.Representations = rest
+        for r in list(self.m.get_inverse(body)):
+            if r.is_a("IfcPresentationLayerAssignment"):
+                r.AssignedItems = [x for x in r.AssignedItems if x != body]
+        self.drop(body, keep=[body.ContextOfItems] + [i.MappingSource for i in body.Items])
+
+    def give_body(self, o, t):
+        """An occurrence given the body of its type, before the plan symbol it has."""
+        shape, new = o.Representation, self.mapped_shape(t)
+        if shape is None:
+            o.Representation = new
+            return
+        reps = list(new.Representations)
+        self.m.remove(new)
+        shape.Representations = reps + list(shape.Representations)
+
+    def unmap(self, t, rmap, keep):
+        """A type's representation map taken off it and removed; keep true where its items are in other representations now."""
+        rep = rmap.MappedRepresentation
+        t.RepresentationMaps = [m for m in t.RepresentationMaps if m != rmap] or None
+        for r in list(self.m.get_inverse(rep)):
+            if r.is_a("IfcPresentationLayerAssignment"):
+                r.AssignedItems = [x for x in r.AssignedItems if x != rep]
+        origin = rmap.MappingOrigin
+        self.m.remove(rmap)
+        self.drop(origin)
+        if keep:
+            self.m.remove(rep)
+        else:
+            self.drop(rep)
+
+    def op_parts_to_fill(self, op):
+        """A door or window type that fill_to_parts divided drawn as one body again, by what it states of its lining and panel, and so its occurrences (1.137.0). What
+        that form cannot say, such as a leaf of another shape, a lock put in the type, or a part with properties of its own, is refused by name unless lose is
+        true. A part of an occurrence that is not one of the type's stays its part, beside the body."""
+        if op.get("lose") not in (None, True, False):
+            raise DataspatiumError("lose is true (what the type's one form cannot say of the parts may be lost), false or null")
+        import ifcopenshell.util.element as el
+        plan = self.fill_back_plan(op.get("type"))
+        t, lost = plan["t"], plan["lost"]
+        if lost and op.get("lose") is not True:
+            raise DataspatiumError("the type's one form cannot say this of its parts, so it would be lost: %s%s. Give lose true when it may be" % ("; ".join(lost[:12]), "; and %d more" % (len(lost) - 12) if len(lost) > 12 else ""))
+        rep, drawn, _ = self.fill_as_drawn(t, plan["facts"], *plan["size"], context=self.body())
+        for role, items in drawn:
+            h = plan["roles"].get(role)
+            for r in el.get_type(h).RepresentationMaps if h is not None else ():
+                self.layers_as(r.MappedRepresentation, [rep])
+                for old, new in zip(r.MappedRepresentation.Items, items):
+                    for x in old.StyledByItem or ():
+                        self.m.create_entity("IfcStyledItem", Item=new, Styles=x.Styles, Name=x.Name)
+        plans = list(t.RepresentationMaps or ())
+        t.RepresentationMaps = [self.m.createIfcRepresentationMap(self.axis3(0, 0, 0), rep)]
+        self.fill_sizes[t.id()] = tuple(plan["size"])
+        going = {}
+        for p in plan["going"]:
+            going.setdefault(self.whole_of(p).id(), []).append(p)
+        for o in plan["occurrences"]:
+            self.give_body(o, t)
+            for p in going.get(o.id(), ()):
+                for r in p.Representation.Representations if p.Representation is not None else ():
+                    self.layers_as(r, [x for x in o.Representation.Representations if self.is_body(x)])
+            self.look_as(o, plan["looks"].get(o.id()))
+        t.RepresentationMaps = list(t.RepresentationMaps) + plans
+        ids = [p.id() for p in plan["going"]]
+        for i in range(0, len(ids), self.MAX_IDS):
+            self.op_delete_elements({"ids": ids[i:i + self.MAX_IDS], "confirm": True})
+        types = {x.id(): x for x in (el.get_type(h) for h in plan["holders"]) if x is not None}
+        for h in plan["holders"]:
+            self.remove_object(h)
+        kept = []
+        for x in types.values():
+            has = [r for r in self.m.get_inverse(x) if not r.is_a("IfcRelDeclares") and not r.is_a("IfcRelAssociatesMaterial")]
+            if has or getattr(x, "HasPropertySets", None):
+                kept.append(_ifc_text(x.Name) or x.is_a())
+            else:
+                self.deleted.append(self.record(x))
+                self.changed.pop(x.id(), None)
+                self.remove_object(x)
+        for o in plan["occurrences"]:
+            self.touch(o)
+        self.touch(t)
+        self.notes.append("type %s is one body again, and its %d occurrences too%s" % (_ifc_text(t.Name), len(plan["occurrences"]), "; %d parts that are not the type's stay" % plan["stay"] if plan["stay"] else ""))
+        if kept:
+            self.notes.append("types that were parts of type %s stay in the model, as they are used or have something of their own: %s" % (_ifc_text(t.Name), ", ".join(kept)))
+        if lost:
+            self.notes.append("lost with the parts: %s" % "; ".join(lost))
+
+
 class _Rebars:
     """Reinforcing bars bent along a path, and stirrups round a beam or a column (1.62.0)."""
     MAX_BARS, BAR_SURFACES = LIMITS["max_bars"], ("PLAIN", "TEXTURED")
@@ -22564,7 +22936,7 @@ class _PlanSymbols:
         if op.get("ids") is None:
             given = [e for cls in ("IfcDoor", "IfcWindow") for e in self.m.by_type(cls)]
             given += [t for cls in self.FILL_TYPES if _ifc_declaration(self.schema_def(), cls) is not None for t in self.m.by_type(cls, include_subtypes=False)
-                      if any(self.is_body(m.MappedRepresentation) for m in t.RepresentationMaps or ())]  # those without a door yet too
+                      if self.is_drawn_type(t)]  # those without a door yet too
             if not given:
                 raise DataspatiumError("the model has no doors or windows")
         else:
@@ -22574,7 +22946,7 @@ class _PlanSymbols:
         for e in given:
             if e.is_a("IfcDoor") or e.is_a("IfcWindow"):
                 t = el.get_type(e)
-                e = t if t is not None and t.is_a() in self.FILL_TYPES and any(self.is_body(m.MappedRepresentation) for m in t.RepresentationMaps or ()) else e
+                e = t if self.is_drawn_type(t) else e
             elif e.is_a() not in self.FILL_TYPES:
                 raise DataspatiumError("%s %s is no door, window or type of them" % (e.is_a(), self.element_label(e)))
             holders[e.id()] = e
@@ -22606,6 +22978,21 @@ class _PlanSymbols:
     @staticmethod
     def is_body(rep):
         return (rep.RepresentationIdentifier or "") == "Body"
+
+    def is_drawn_type(self, t):
+        """Whether a door or window type has a body, or is made of parts, that a symbol can be drawn from (1.137.0)."""
+        return t is not None and t.is_a() in self.FILL_TYPES and (any(self.is_body(m.MappedRepresentation) for m in t.RepresentationMaps or ()) or bool(self.own_parts(t)))
+
+    def type_part_points(self, t):
+        """The points of the shapes of a type's parts, all the way down, in the type's coordinates."""
+        import ifcopenshell.util.element as el
+        out = []
+        for h in self.own_parts(t):
+            own, at = el.get_type(h), _cs_placement(h.ObjectPlacement)
+            pts = [p for m in (getattr(own, "RepresentationMaps", None) or ()) if self.is_body(m.MappedRepresentation) for i in m.MappedRepresentation.Items or () for p in _cs_item_points(i)] \
+                or (self.type_part_points(own) if own is not None else [])
+            out += [_cs_at(at, (list(p) + [0.0])[:3]) for p in pts]
+        return out
 
     @staticmethod
     def is_plan(rep):
@@ -22652,7 +23039,7 @@ class _PlanSymbols:
         kind = self.FILL_TYPES.get(e.is_a()) or ("door" if e.is_a("IfcDoor") else "window")
         bodies = [m.MappedRepresentation for m in (e.RepresentationMaps or ()) if self.is_body(m.MappedRepresentation)] if e.is_a("IfcTypeObject") \
             else [r for r in (e.Representation.Representations if e.Representation is not None else ()) if self.is_body(r)]
-        pts = [p for r in bodies for i in (r.Items or ()) for p in _cs_item_points(i)]
+        pts = [p for r in bodies for i in (r.Items or ()) for p in _cs_item_points(i)] or (self.type_part_points(e) if e.is_a("IfcTypeObject") else [])
         if not pts:
             return None
         x0, x1 = min(p[0] for p in pts), max(p[0] for p in pts)
@@ -22769,14 +23156,17 @@ class _PlanSymbols:
 
     def map_symbol(self, o, rmap):
         """A door or a window whose plan symbol is its type's, mapped."""
-        if getattr(o, "Representation", None) is None:
+        if getattr(o, "Representation", None) is None and not self.own_parts(o):
             return
         had = self.plan_reps(o)
         if len(had) == 1 and len(had[0].Items) == 1 and had[0].Items[0].is_a("IfcMappedItem") and had[0].Items[0].MappingSource == rmap:
             return
         target = self.m.createIfcCartesianTransformationOperator2D(self.direction(1, 0), self.direction(0, 1), self.point(0.0, 0.0), 1.0)
         new = self.m.createIfcShapeRepresentation(rmap.MappedRepresentation.ContextOfItems, "Annotation", "MappedRepresentation", [self.m.createIfcMappedItem(rmap, target)])
-        o.Representation.Representations = [r for r in o.Representation.Representations if r not in had] + [new]
+        if o.Representation is None:  # a whole of parts, whose symbol is its own (1.137.0)
+            o.Representation = self.m.createIfcProductDefinitionShape(None, None, [new])
+        else:
+            o.Representation.Representations = [r for r in o.Representation.Representations if r not in had] + [new]
         for r in had:
             self.drop(r, keep=[r.ContextOfItems])
         self.touch(o)
@@ -22794,7 +23184,10 @@ class _PlanSymbols:
                 self.drop(m, keep=[context])
         else:
             had = self.plan_reps(e)
-            if had:
+            if had and len(had) == len(e.Representation.Representations):  # a whole of parts had nothing else
+                shape, e.Representation = e.Representation, None
+                self.m.remove(shape)
+            elif had:
                 e.Representation.Representations = [r for r in e.Representation.Representations if r not in had]
             for r in had:
                 self.drop(r, keep=[r.ContextOfItems])
@@ -22815,7 +23208,7 @@ class _PlanSymbols:
             if not (e.is_a("IfcDoor") or e.is_a("IfcWindow")):
                 continue
             t = el.get_type(e)
-            t = t if t is not None and t.is_a() in self.FILL_TYPES and any(self.is_body(m.MappedRepresentation) for m in t.RepresentationMaps or ()) else None
+            t = t if self.is_drawn_type(t) else None
             mine = self.plan_reps(e)
             if t is not None and (self.plan_reps(t) or mine):
                 types[t.id()] = t
@@ -24559,7 +24952,7 @@ class _Created(list):
         return self._of.get(i, ())
 
 
-class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _WallPieces, _NestedHeld, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Networks, _Insulation, _Takeovers, _Framing, _LayerParts, _Rebars, _RoomFinishes, _RoomParts, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays, _Wholes, _Alike, _Requests, _References, _ServiceLives, _SlabSplits):
+class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _WallPieces, _NestedHeld, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Networks, _Insulation, _Takeovers, _Framing, _LayerParts, _Rebars, _RoomFinishes, _RoomParts, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays, _Wholes, _Alike, _Requests, _References, _ServiceLives, _SlabSplits):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -25827,6 +26220,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     Since 1.137.0 (catalogue 1.116.0):
         set_approval {objective, metric}: the requirement, or the one metric of it, that an approval answers; approval_facts reads them.
         migrate_schema(progress=) tells a function how far it has come.
+        fill_to_parts {type}: a plain door or window type's body divided into frame, leaf or sash, glass, handle and threshold, each a type of its own.
+        parts_to_fill {type, lose}: such a type drawn as one body again; what would be lost is told first. fill_split_facts tells a form of both.
     """
 
     CREATES = ("create_wall", "fill_wall_opening", "create_line", "create_annotation", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "create_surface_layer", "array_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification", "create_action_request", "create_project_order")
@@ -30538,6 +30933,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         # Since 1.36.0 a door or window of a type that states its hand becomes its exact mirror image with the type of the other
         # hand (give_hand), since 1.127.0 also one that has no type and states its hand itself (own_hand); any other keeps its type and
         # its shape, which goes with its wall.
+        import ifcopenshell.util.element as el
         for e, before in fills.values():
             plane = self.plane_of(e)
             R = _cs_compose(plane, _cs_compose(reflection, _cs_invert(plane)))
@@ -30547,6 +30943,9 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 self.set_local(e.ObjectPlacement, _cs_compose(_cs_invert(_cs_placement(e.ObjectPlacement.PlacementRelTo)), before))
                 self.mirror_fill(e, R, before)
                 self.touch(e)
+            elif self.own_parts(e) and self.handed(el.get_type(e))[0] is not None:  # 1.137.0
+                self.note_once("doors and windows made of parts keep their types and parts, which are not mirrored, so they open to the side their type gives: take the type back "
+                               "to one body with parts_to_fill first, mirror them, and divide the types again")
             else:
                 self.note_once("doors and windows without a type that states a hand keep their types and shapes, which are not mirrored: such a "
                                "mirrored door opens to the side its type gives")
@@ -33850,10 +34249,10 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         Each part is taken out of its storey and aggregated in the whole's IfcRelAggregates, which it then stands in, as IFC asks of
         a part, and placed relative to the whole, keeping where it lies (join_assembly); an opening, a door or window in one, and the
         whole or a whole it is a part of are refused (assembly_parts), and so is a part of another whole without move (1.71.0), which
-        takes it straight from that whole to this one. The whole may itself be a part."""
+        takes it straight from that whole to this one. The whole may itself be a part. A door or window takes parts when it is made of parts (1.137.0)."""
         whole = self.entity(op.get("whole"))
         label = "%s #%d %r" % (whole.is_a(), whole.id(), _ifc_text(getattr(whole, "Name", None)) or "")
-        if not whole.is_a("IfcElement") or whole.is_a("IfcFeatureElement") or whole.is_a("IfcDoor") or whole.is_a("IfcWindow"):
+        if not whole.is_a("IfcElement") or whole.is_a("IfcFeatureElement") or (whole.is_a("IfcDoor") or whole.is_a("IfcWindow")) and not self.own_parts(whole):
             raise DataspatiumError("whole must name an element that has parts, such as an assembly, a roof or a stair, not the %s" % label)
         if self.container(whole) is None:
             raise DataspatiumError("%s lies in no storey of its own%s, so its parts would lie in none; give a whole that stands in a storey" % (
@@ -34514,6 +34913,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                     found = self.fillings(d)
                 else:
                     found = [p for r in (getattr(d, "FillsVoids", None) or ()) if all(x.id() in ids for x in self.doors_in(r.RelatingOpeningElement)) for p in self.pieces_in(r.RelatingOpeningElement)]
+                if d.is_a("IfcDoor") or d.is_a("IfcWindow"):
+                    found = self.parts_of(d) + found  # one made of parts, in an opening or a wall that is deleted (1.137.0)
                 found = [x for x in found if x.id() not in ids]
                 ids |= {x.id() for x in found}
                 fillings = found + fillings
@@ -37934,7 +38335,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         the middle of the type's extent along its x (mirror_item), so that its shape lies where typ's lies. None when typ states no
         hand or an item of its maps has a form mirror_item does not mirror; what an attempt made is then removed."""
         attribute, value = self.handed(typ)
-        if attribute is None:
+        if attribute is None or self.own_parts(typ):  # its parts have hands and places of their own (1.137.0)
             return None
         if typ.id() in self._hands:
             return self._hands[typ.id()]
@@ -42279,13 +42680,36 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                     self.note_once("the casing of type %s lies inside wall %s (%.3g m) on one side, since the type's doors stand in walls of different thicknesses, the thinnest %.3g m; give the doors of the thicker wall a type of their own"
                                    % (_ifc_text(t.Name), _ifc_text(wall.Name), wide, deep))
 
+    def door_body(self, operation, w, h, d, lt, fd, more, context, into=None):
+        """IfcOpenShell's body of a door of a size, lining and panel in metres, with door_extras' transom, threshold and casings, in the model or in the file `into`."""
+        import ifcopenshell.api.geometry
+        u = self.u
+        held = {n: u(more[k]) if more[k] else None for k, n in self.DOOR_EXTRAS.items()}
+        return ifcopenshell.api.geometry.add_door_representation(
+            into or self.m, context=context, overall_height=u(h), overall_width=u(w), operation_type="SINGLE_SWING_LEFT" if operation == "NOTDEFINED" else operation, unit_scale=self.scale,
+            lining_properties={"LiningDepth": u(d), "LiningThickness": u(lt), "LiningOffset": 0.0, "LiningToPanelOffsetX": u(self.PANEL_X),
+                               "LiningToPanelOffsetY": u(d - fd), "TransomThickness": 0.0, "CasingThickness": 0.0, "ThresholdOffset": 0.0,
+                               "ThresholdThickness": 0.0, **{n: v for n, v in held.items() if v is not None}},
+            panel_properties={"PanelDepth": u(fd), "FrameDepth": u(fd), "FrameThickness": u(fd)})
+
+    def window_body(self, part, w, h, d, lt, fd, context, into=None):
+        """IfcOpenShell's body of a window of a partitioning, a size, a lining and frames in metres, in the model or in the file `into`."""
+        import ifcopenshell.api.geometry
+        u = self.u
+        panels, cols, rows = self.WINDOW_PARTITIONS[part]
+        lining = {"LiningDepth": u(d), "LiningThickness": u(lt), "LiningOffset": 0.0, "LiningToPanelOffsetX": u(self.PANEL_X),
+                  "LiningToPanelOffsetY": 0.0, "MullionThickness": u(lt), "TransomThickness": u(lt),
+                  "FirstMullionOffset": u(w / cols), "SecondMullionOffset": u(2.0 * w / 3.0), "FirstTransomOffset": u(h / rows), "SecondTransomOffset": u(2.0 * h / 3.0)}
+        return ifcopenshell.api.geometry.add_window_representation(
+            into or self.m, context=context, overall_height=u(h), overall_width=u(w), partition_type=part, unit_scale=self.scale, lining_properties=lining,
+            panel_properties=[{"FrameDepth": u(fd), "FrameThickness": u(fd)} for _ in range(panels)])
+
     def door_geometry(self, t, op):
         """A door type's OperationType (one of DOOR_OPERATIONS), its lining and panel properties and IfcOpenShell's door geometry in
         the type's coordinates: x across the opening from 0 to the width, z up from the floor, and the lining from y = 0 to the lining
         depth with the panel at its far side, flush with y = depth, so that the door opens toward +y; a *_LEFT door has its hinges at
         x = 0, on the left as seen in the direction it opens. The threshold fills the lining's depth, and a transom with a light above
         it and casings come only when they are asked for (door_extras)."""
-        import ifcopenshell.api.geometry
         operation = str(op.get("operation") or "SINGLE_SWING_LEFT").strip().upper()
         unknown = operation == "NOTDEFINED"  # 1.67.0: how the leaf moves is not known, and the type says so; drawn closed, as a swinging one is
         if operation not in self.DOOR_OPERATIONS:
@@ -42302,12 +42726,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         more = self.door_extras(op, operation, h, d, lt, fd)
         held = {n: u(more[k]) if more[k] else None for k, n in self.DOOR_EXTRAS.items()}
         panel_y = d - fd
-        rep = ifcopenshell.api.geometry.add_door_representation(
-            self.m, context=self.body(), overall_height=u(h), overall_width=u(w), operation_type="SINGLE_SWING_LEFT" if unknown else operation, unit_scale=self.scale,
-            lining_properties={"LiningDepth": u(d), "LiningThickness": u(lt), "LiningOffset": 0.0, "LiningToPanelOffsetX": u(self.PANEL_X),
-                               "LiningToPanelOffsetY": u(panel_y), "TransomThickness": 0.0, "CasingThickness": 0.0, "ThresholdOffset": 0.0,
-                               "ThresholdThickness": 0.0, **{n: v for n, v in held.items() if v is not None}},
-            panel_properties={"PanelDepth": u(fd), "FrameDepth": u(fd), "FrameThickness": u(fd)})
+        rep = self.door_body(operation, w, h, d, lt, fd, more, self.body())
         if "SLIDING" in operation:
             self.slide_extras(rep, d, fd, more["transom_offset"] if more["transom_thickness"] else None)
         if not held["ThresholdThickness"]:  # IFC2X3 takes no threshold 0 high, so there none is stated
@@ -42326,7 +42745,6 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         """A window type's PartitioningType (OperationType in IFC2X3; one of WINDOW_PARTITIONS), its lining properties and
         IfcOpenShell's window geometry in the type's coordinates, as a door's (door_geometry): the lining from y = 0 to its depth, the
         frames flush with y = depth, and the mullions and transoms dividing the width and the height evenly."""
-        import ifcopenshell.api.geometry
         part = str(op.get("partitioning") or "SINGLE_PANEL").strip().upper()
         if part not in self.WINDOW_PARTITIONS:
             raise DataspatiumError("partitioning must be one of %s" % ", ".join(self.WINDOW_PARTITIONS))
@@ -42342,12 +42760,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         lt, fd = self.fill_parts(op, w, d)
         u = self.u
         panels, cols, rows = self.WINDOW_PARTITIONS[part]
-        lining = {"LiningDepth": u(d), "LiningThickness": u(lt), "LiningOffset": 0.0, "LiningToPanelOffsetX": u(self.PANEL_X),
-                  "LiningToPanelOffsetY": 0.0, "MullionThickness": u(lt), "TransomThickness": u(lt),
-                  "FirstMullionOffset": u(w / cols), "SecondMullionOffset": u(2.0 * w / 3.0), "FirstTransomOffset": u(h / rows), "SecondTransomOffset": u(2.0 * h / 3.0)}
-        rep = ifcopenshell.api.geometry.add_window_representation(
-            self.m, context=self.body(), overall_height=u(h), overall_width=u(w), partition_type=part, unit_scale=self.scale, lining_properties=lining,
-            panel_properties=[{"FrameDepth": u(fd), "FrameThickness": u(fd)} for _ in range(panels)])
+        rep = self.window_body(part, w, h, d, lt, fd, self.body())
         # The lining properties give the mullions' and transoms' offsets as shares of the width and the height.
         extra = {}
         if cols > 1:
@@ -42411,6 +42824,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         if facts is None:
             raise DataspatiumError("type must name a door or window type (IfcDoorType, IfcWindowType), not the %s %r" % (t.is_a(), _ifc_text(getattr(t, "Name", None))))
         kind = facts["kind"]
+        if self.own_parts(t):
+            raise DataspatiumError("type %r is made of parts, which this would draw one body over: take it back to one with parts_to_fill first, or change its parts' types" % _ifc_text(t.Name))
         other = "partitioning" if kind == "door" else "operation"
         if op.get(other) is not None:
             raise DataspatiumError("a %s type takes %s, not %s" % (kind, "operation" if kind == "door" else "partitioning", other))
@@ -43561,6 +43976,11 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         self.notes.append("type %s is made of %d parts, of %d types%s" % (_ifc_text(t.Name), len(parts), len({el.get_type(h).id() for h in holders}),
                                                                         "; %d parts of the same name were numbered" % len(seen) if seen else ""))
 
+    def other_shape(self, e):
+        """Whether an element has another shape than a plan symbol, which a door or window made of parts may have of its own."""
+        shape = getattr(e, "Representation", None)
+        return shape is not None and any(not self.is_plan(r) for r in shape.Representations)
+
     def type_loose(self, parts):
         """Each part without a type given one, alike parts the same, named after the first."""
         import ifcopenshell.util.element as el
@@ -43731,7 +44151,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         if t is None:
             raise DataspatiumError("%s has no type: define_type_from_element makes one of it" % label)
         name, holders = _ifc_text(t.Name) or "", self.own_parts(t)
-        if not holders or getattr(e, "Representation", None) is not None:
+        if not holders or self.other_shape(e):
             raise DataspatiumError("the type %r of %s is not made of parts; edit_type changes a type with a shape or layers of its own" % (name, label))
         parts = self.own_parts(e)
         tied, free = self.tied_parts(e, holders)
@@ -43775,7 +44195,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             if o == e or _is_placeholder(o):
                 continue
             theirs, _ = self.tied_parts(o, holders)
-            if not theirs or getattr(o, "Representation", None) is not None or not self.movable(o):
+            if not theirs or self.other_shape(o) or not self.movable(o):
                 plan["untied"].append(o)
                 continue
             row = {"e": o, "move": [], "retype": [], "remove": [], "kept": []}

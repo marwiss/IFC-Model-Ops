@@ -13505,6 +13505,85 @@
       ]
     },
     {
+      "name": "fill_to_parts",
+      "since": "1.116.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "A plain door or window type divided into frame, leaf or sash, glass and handle.",
+      "description": "Divide a door or window type (type: its GlobalId, id or ref) that define_type drew as one body into parts, for when the leaf, the glass or the handle needs a type, a material or a shape of its own: a door's frame, leaf, handle and threshold, or a window's frame, sash and glass. Each becomes a type of its own, drawn from its own corner so that it can be used elsewhere, and a part of the type; every door or window of the type gets its parts and keeps its GlobalId, opening, properties and colours. A part takes the material the type has for it: a constituent of its name (Lining, Framing, Glazing), or the type's one material for all but the glass and the handle. The type keeps its operation or partitioning and its lining's properties, and parts_to_fill draws it as one body again. Refused with the reason: IFC2X3, more than one leaf or pane, a sliding or folding door, a transom or casings, a body that is not as its properties say, and a type or occurrence with other shapes.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "fill_to_parts"
+          },
+          "type": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}
+        },
+        "required": ["tool", "type"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "type": {"type": ["integer", "string"]}
+        }
+      },
+      "limits": [],
+      "examples": [
+        {
+          "tool": {
+            "type": "3kq7BzUQH1u9mT0dYxRw2c"
+          },
+          "operation": {
+            "tool": "fill_to_parts",
+            "type": "3kq7BzUQH1u9mT0dYxRw2c"
+          }
+        }
+      ]
+    },
+    {
+      "name": "parts_to_fill",
+      "since": "1.116.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "A door or window type that is divided into parts drawn as one body again.",
+      "description": "Draw a door or window type that fill_to_parts divided (type: its GlobalId, id or ref) as one body again, by its operation or partitioning and its lining's properties, and so all its doors or windows, which keep their GlobalIds; the parts and their types go, but a type that is used elsewhere or has something of its own stays. What the one form cannot say is refused first, by name: a part of the type that is changed, added or gone, a part of another material, and a part of a door or window that stands elsewhere, is of another type or has properties, a task or anything else of its own. With lose true, which the person agrees to, that is lost, and a note says what. A part that only one door or window has, and that the type has not, stays its part.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "parts_to_fill"
+          },
+          "type": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "lose": {"type": ["boolean", "null"]}
+        },
+        "required": ["tool", "type"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "type": {"type": ["integer", "string"]},
+          "lose": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": [],
+      "examples": [
+        {
+          "tool": {
+            "type": "3kq7BzUQH1u9mT0dYxRw2c",
+            "lose": null
+          },
+          "operation": {
+            "tool": "parts_to_fill",
+            "type": "3kq7BzUQH1u9mT0dYxRw2c"
+          }
+        }
+      ]
+    },
+    {
       "name": "create_reinforcing_bar",
       "since": "1.53.0",
       "effect": "create",
