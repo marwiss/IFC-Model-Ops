@@ -191,8 +191,41 @@ class CompareTest(Versions):
         walls[1].ObjectPlacement.RelativePlacement.Location.Coordinates = (91.0, 92.0, 0.0)
         self.assertEqual(core.compare_versions(before, bytes_of(arch))["replaced"], [])
 
+    def test_what_cannot_be_read_is_told(self):
+        """A wrong row takes away only what it says, and the answer names it (1.146.1); a name IfcOpenShell does not have is no fault of the file."""
+        import unittest.mock as mock
+        import ifcopenshell.util.element as ue
+        arch, _struct = federation("IFC4")
+        wall = next(w for w in arch.by_type("IfcWall") if w.Name == "A1")
+        place, a = wall.ObjectPlacement.RelativePlacement, bytes_of(arch)
+        self.assertNotIn("unread", self.alike(a, self.rows(a, "^#%d=" % wall.id(), lambda r: r.replace("'A1'", "'A9'"))))
+        b = self.rows(a, "^#%d=" % place.id(), lambda r: r[:r.index("(") + 1] + "#%d,#%d,$);" % (place.Location.id(), wall.id()))  # a wall for a direction
+        said = self.alike(a, b, part=False)
+        told = next(x for x in said["unread"] if x["guid"] == wall.GlobalId)
+        self.assertEqual(told, {"side": "b", "guid": wall.GlobalId, "type": wall.is_a(), "what": ["placement"]})
+        changed = next(x for x in said["changed"] if x["guid"] == wall.GlobalId)
+        self.assertEqual(([x["path"] for x in changed["attributes"]], changed["storey"]), (["ObjectPlacement"], ue.get_container(wall).Name))
+        same = core.compare_versions(b, b, whole=True)  # wrong alike in both: no difference, but no silence either
+        self.assertEqual((same["changed"], sorted({x["side"] for x in same["unread"]})), ([], ["a", "b"]))
+        for name in ("get_type", "get_psets", "get_container"):
+            kept = getattr(ue, name)
+            delattr(ue, name)
+            try:
+                with self.subTest(name), self.assertRaises(AttributeError):
+                    core.compare_versions(a, a, whole=True)
+            finally:
+                setattr(ue, name, kept)
+        with mock.patch("ifcopenshell.util.unit.calculate_unit_scale", side_effect=ValueError("no such unit")):
+            for read in (core.georeference_report, core.facts):
+                with self.subTest(read.__name__), self.assertRaisesRegex(core.ModelOpsError, "LENGTHUNIT cannot be read"):
+                    read(arch)
+        with mock.patch.object(core, "_merge_findings", return_value={("error", None, None, "validation failed: x"): 1}), mock.patch.object(core, "_ifc_where_rules", return_value=None):
+            untried = []
+            self.assertEqual((core._merge_issues(arch, [arch], {}, untried), untried), ([], ["schema", "rules"]))
+
     def test_the_placement_under_its_new_name(self):
         """IfcOpenShell 0.9.1 calls get_local_placement get_placement: a comparison there says the same, and one without either name fails aloud (1.146.1)."""
+        import inspect
         import ifcopenshell.util.placement as placement
         model = base_model("IFC4")
         core.ChangeSet(model).apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Q", "elevation": 0}], "grid": None}]
@@ -213,7 +246,7 @@ class CompareTest(Versions):
         try:
             with self.assertRaises(AttributeError):
                 core.compare_versions(before, after)
-            setattr(placement, other, kept)
+            exec(inspect.getsource(kept).replace(name, other), vars(placement))  # it calls itself by its name
             self.assertEqual(core.compare_versions(before, after), said)
         finally:
             setattr(placement, name, kept)

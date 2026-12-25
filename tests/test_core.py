@@ -2396,6 +2396,21 @@ class PsetTemplateTest(unittest.TestCase):
         self.assertEqual((model.by_type("IfcRelDefinesByTemplate"), len(model.by_type("IfcPropertySetTemplate"))), ((), 1))
         self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
 
+    def test_on_a_type_by_its_occurrences(self):
+        """A template for IfcWall fits an IfcWallType, whether IfcOpenShell names the classes of a type's occurrences (0.9.0) or gives each
+        with a predefined type (0.9.1)."""
+        import collections
+        import unittest.mock as mock
+        model = base_model()
+        wall_type = model.create_entity("IfcWallType", "0123456789abcdefghijkl", Name="W", PredefinedType="STANDARD")
+        cs = core.ChangeSet(model)
+        cs.apply([{"tool": "define_pset_template", "name": "SE-ACME-42_Paint", "applicable_entity": ["IfcWall"], "properties": [{"name": "Coats", "measure": "IfcInteger"}]}])
+        template = model.by_type("IfcPropertySetTemplate")[0]
+        row = collections.namedtuple("ApplicableOccurrence", "ifc_class predefined_type")
+        for found in (["IfcWall"], [row("IfcWall", "")]):
+            with self.subTest(found), mock.patch("ifcopenshell.util.type.get_applicable_entities", return_value=found):
+                self.assertTrue(core._ChangeSet(model).template_fits(template, wall_type))
+
     def test_refused(self):
         model = base_model()
         cs = core.ChangeSet(model)
