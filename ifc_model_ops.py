@@ -30459,6 +30459,21 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             return True
         return was is not None and was.distance(p) <= tol and outline.boundary.distance(was.interpolate(was.project(p))) <= tol
 
+    def faces_edge(self, outline, mid, wall, reach):
+        """Whether the edge of a space's outline lies straight across the wall from mid, within reach metres to either side of it."""
+        from shapely.geometry import LineString
+        line = _topo_middle(wall, self.scale) if mid is not None else None
+        if not line or len(line) < 2:
+            return False
+        line, p = LineString(line), _topo_point(mid)
+        at = line.project(p)
+        a, b = line.interpolate(max(at - 0.01, 0.0)), line.interpolate(at + 0.01)
+        length = a.distance(b)
+        if not length:
+            return False
+        n = ((a.y - b.y) / length * reach, (b.x - a.x) / length * reach)
+        return LineString([(p.x - n[0], p.y - n[1]), (p.x + n[0], p.y + n[1])]).intersects(outline.boundary)
+
     def fill_middle(self, f):
         """Where the middle of a door, a window or a piece of wall in an opening stands in the world's plan, in metres; None if unknown. One
         alone in its opening stands in the middle of it; of several each where its own body has its middle along the opening."""
@@ -30551,14 +30566,18 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     def refill(self, f, done):
         """A door or window that moved along a wall the change set did not move (done: the walls fit_storey followed) bounds the wall's
         spaces whose edge its middle stands on, as create_opening gives it, and no others. In a wall that was changed too (done), those of the
-        spaces that kept their outline (loosen)."""
+        spaces that kept their outline (loosen). Such a space of a wall that was changed in an earlier change set still has its boundary to the
+        wall but not its edge along it, so there it is enough that the edge lies straight across the wall from the middle (faces_edge). One that
+        only the door or the window still bounds, since the wall has gone from it, is left when it no longer stands there."""
         wall = self.host_of(f)
         if wall is None or not (f.is_a("IfcDoor") or f.is_a("IfcWindow")):
             return
         mid = self.fill_middle(f)
         tol = self.wall_thickness(wall) * self.scale / 2.0 + 0.05
         have = {b.RelatingSpace.id(): b for b in (getattr(f, "ProvidesBoundaries", None) or ()) if not self.is_second(b)}
-        for b in list(getattr(wall, "ProvidesBoundaries", None) or ()):
+        along = list(getattr(wall, "ProvidesBoundaries", None) or ())
+        held = {b.RelatingSpace.id() for b in along if b.RelatingSpace is not None}
+        for b in along + [b for i, b in have.items() if i not in held]:
             space = b.RelatingSpace
             was, near = self.stayed.get((space.id(), wall.id()), (None, tol)) if space is not None else (None, tol)
             if wall.id() in done and was is None:
@@ -30566,7 +30585,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             outline = self.space_outline(space) if space is not None and space.is_a("IfcSpace") and not self.is_second(b) else None
             if outline is None:
                 continue
-            on = self.stands_on(outline, mid, near, was)
+            on = self.stands_on(outline, mid, near, was) or (was is None and self.faces_edge(outline, mid, wall, 2.0 * near))
             if on and space.id() not in have:
                 have[space.id()] = self.bound(space, f, b.InternalOrExternalBoundary == "EXTERNAL")
                 self.touch(space)
