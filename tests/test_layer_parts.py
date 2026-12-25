@@ -114,7 +114,8 @@ class LayerPartsTest(unittest.TestCase):
         self.assertEqual(view.by_guid(w.GlobalId).Representation.Representations[0].RepresentationIdentifier, "Box")
         # measured again, they stay net of the wall's openings
         if importlib.util.find_spec("ifc5d"):  # what measures needs it; the rest does not
-            run(model, {"tool": "compute_quantities", "ids": [p.id() for p in parts(w)]})
+            run(model, {"tool": "compute_quantities", "ids": [w.id()] + [p.id() for p in parts(w)]})
+            self.assertIsNone(quantity(w, "NetVolume"))
             self.assertAlmostEqual(quantity(whole, "NetArea"), 10.8 - 1.44, 6)
 
     def test_the_other_way_round_and_in_corners(self):
@@ -195,7 +196,7 @@ class LayerPartsTest(unittest.TestCase):
         refused(self, model, "two rules", dict(UP, ids=[at(4)], layers=[{"layer": 1, "as": "none"}, {"layer": 1, "as": "sheet"}]))
         refused(self, model, "what the studs are of", dict(UP, ids=[at(4)], layers=[{"layer": 3, "as": "frame", "fill": True}]))
         refused(self, model, "goes with as: frame", dict(UP, ids=[at(4)], layers=[{"layer": 1, "as": "sheet", "spacing": 0.6}]))
-        refused(self, model, "is no wall that layers_to_parts built up", {"tool": "parts_to_layers", "ids": [at(4)]})
+        refused(self, model, "is no wall or slab that layers_to_parts built up", {"tool": "parts_to_layers", "ids": [at(4)]})
         run(model, {"tool": "create_wall_framing", "id": at(4), "layer": 3})
         refused(self, model, "has a frame drawn within it already", dict(UP, ids=[at(4)]))
 
