@@ -1302,8 +1302,8 @@ OPERATION_FIELDS = {
     "create_resource": "name:200 kind identification:200 description:200 predefined_type parent tasks work usage quantity(value unit) costs(amount category:200 unit_basis(value unit))",
     "edit_resource": "resource name:200 identification:200 description:200 work usage quantity(value unit) costs(amount category:200 unit_basis(value unit))",
     "assign_resource": "resource tasks remove",
-    "create_objective": "name:200 description:200 source:200 grade qualifier aggregator metrics(name:200 benchmark value unit source:200 property(set name:200)) ids",
-    "edit_objective": "objective name:200 description:200 source:200 grade qualifier aggregator metrics(name:200 benchmark value unit source:200 property(set name:200))",
+    "create_objective": "name:200 description:200 source:200 grade qualifier aggregator intent:200 creating_actor standard(identification:200 name:200 edition:200 location status) metrics(name:200 benchmark value unit source:200 property(set name:200)) ids",
+    "edit_objective": "objective name:200 description:200 source:200 grade qualifier aggregator intent:200 creating_actor standard(identification:200 name:200 edition:200 location status) metrics(name:200 benchmark value unit source:200 property(set name:200))",
     "assign_objective": "objective ids remove",
     "remove_objective": "objective confirm",
     "add_classification": "system edition:200 source:200 dictionary_uri system_description:2000",
@@ -15612,8 +15612,126 @@ class _Objectives:
     def objective_rels(self, o):
         return [r for r in self.m.get_inverse(o) if r.is_a("IfcRelAssociatesConstraint")]
 
-    def hold_for(self, o, objects):
-        """An objective related to objects by its IfcRelAssociatesConstraint."""
+    def intent_of(self, o):
+        """What an objective is for, its relationship's Intent; None in IFC2X3 where it is the objective's name for want of one."""
+        said = list(dict.fromkeys(t for t in ((_ifc_text(r.Intent) or "").strip() for r in sorted(self.objective_rels(o), key=lambda r: r.id())) if t))
+        if self.m.schema == "IFC2X3":
+            said = [t for t in said if t != _ifc_text(o.Name)]
+        if len(said) > 1:
+            self.note_once("the objective %r has different intents for different objects; the first is told: %s" % (_ifc_text(o.Name) or "", _ifc_list([repr(t) for t in said])))
+        return said[0] if said else None
+
+    def aim(self, o, intent):
+        """The Intent of an objective's relationships set; IFC2X3 requires one, which is the objective's name for want of another."""
+        for r in self.objective_rels(o):
+            r.Intent = intent or (_ifc_text(o.Name) if self.m.schema == "IFC2X3" else None)
+
+    def actor_given(self, op):
+        """The organisation that sets an objective, by its name: None keeps, "" is none. An address of a person's is not one."""
+        if op.get("creating_actor") is None:
+            return None
+        [name] = self.own_texts(op, "creating_actor")
+        if name and "@" in name:
+            raise DataspatiumError("creating_actor is the name of an organisation, never a person or an e-mail address")
+        return name or ""
+
+    def put_actor(self, o, name):
+        old = o.CreatingActor
+        o.CreatingActor = self.organisation(name) if name else None
+        if old is not None and old != o.CreatingActor:
+            self.drop(old)
+
+    def actor_told(self, o):
+        """The name of the organisation that set an objective; a person's name is never told."""
+        a = o.CreatingActor
+        a = a.TheOrganization if a is not None and a.is_a("IfcPersonAndOrganization") else a
+        return _ifc_text(a.Name) if a is not None and a.is_a("IfcOrganization") else None
+
+    STANDARD = {"identification": "Identification", "name": "Name", "edition": "Revision", "location": "Location", "status": "Status"}
+
+    def standard_given(self, op):
+        """The document an objective comes from: None keeps, {} is none."""
+        given = op.get("standard")
+        if given is None:
+            return None
+        if not isinstance(given, dict) or not set(given) <= set(self.STANDARD):
+            raise DataspatiumError("standard is {identification, name, edition, location, status}, {} for none, or null")
+        out = dict(zip(("identification", "name", "edition"), self.own_texts(given, "identification", "name", "edition")))
+        out["location"] = str(given.get("location") or "").strip() or None
+        if out["location"] is not None and not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:\S+$", out["location"]):
+            raise DataspatiumError("standard.location is the document's address, such as https://..., without spaces")
+        kinds = [] if self.m.schema == "IFC2X3" else _ifc_enum_items(self.check_class("IfcDocumentInformation"), "Status")
+        out["status"] = str(given.get("status") or "").strip().upper() or None
+        if kinds and out["status"] is not None and out["status"] not in kinds:
+            raise DataspatiumError("standard.status must be one of %s, or null" % ", ".join(kinds))
+        if not any(out.values()):
+            return {}
+        if not (out["identification"] or out["name"]):
+            raise DataspatiumError("standard needs an identification or a name")
+        out["identification"], out["name"] = out["identification"] or out["name"], out["name"] or out["identification"]
+        return out
+
+    def standards_of(self, o):
+        """The documents an objective refers to: [(the relationship, its IfcDocumentReference)]; IFC2X3 has none."""
+        return [(r, r.RelatingReference) for r in sorted(getattr(o, "HasExternalReferences", None) or (), key=lambda r: r.id()) if r.RelatingReference.is_a("IfcDocumentReference")]
+
+    def leave_reference(self, o, rel):
+        """An objective taken off an external reference; the reference and its document go when nothing else has them."""
+        ref, rest = rel.RelatingReference, [x for x in rel.RelatedResourceObjects if x != o]
+        if rest:
+            rel.RelatedResourceObjects = rest
+        else:
+            self.m.remove(rel)
+            self.drop(ref)
+
+    def put_standard(self, o, given):
+        """An objective's document: the model's of the same identification and edition, else a new one. A relationship to a resource takes a
+        reference, so the IfcDocumentInformation is given through an IfcDocumentReference of its own. What a document shared with others
+        says already stays, and a note tells what differs."""
+        if self.m.schema == "IFC2X3":
+            if given:
+                self.note_once("IFC2X3 has no relationship between an objective and a document, so the standard is told by the objective's source only")
+            return
+        have = self.standards_of(o)
+        told = have[0] if have else None
+        if given:
+            doc = next((x for x in self.documents_named(given["identification"]) if (_ifc_text(x.Revision) or None) == given["edition"]), None)
+            if doc is None:
+                doc = self.m.create_entity("IfcDocumentInformation", **{self.STANDARD[k]: v for k, v in given.items()})
+            else:
+                users = [u for r in self.m.get_inverse(doc) for u in ([y for x in self.m.get_inverse(r) for y in getattr(x, "RelatedResourceObjects", None) or (x,)] if r.is_a("IfcDocumentReference") else (r,))]
+                differs = [k for k in ("name", "location", "status") if given[k] is not None and given[k] != (getattr(doc, self.STANDARD[k]) or None)]
+                if all(u == o for u in users):
+                    for k in ("name", "location", "status"):
+                        setattr(doc, self.STANDARD[k], given[k])
+                elif differs:
+                    self.note_once("the document %r is in the model already with another %s, which is kept" % (given["identification"], " and ".join(differs)))
+            if told is not None and told[1].ReferencedDocument == doc:
+                return
+            ref = next((r for r in doc.HasDocumentReferences if (r.Location, r.Identification, r.Name, r.Description) == (None, doc.Identification, None, None)), None) \
+                or self.m.create_entity("IfcDocumentReference", Identification=doc.Identification, ReferencedDocument=doc)
+            rel = next((r for r in self.m.get_inverse(ref) if r.is_a("IfcExternalReferenceRelationship")), None)
+            if rel is None:
+                self.m.create_entity("IfcExternalReferenceRelationship", RelatingReference=ref, RelatedResourceObjects=[o])
+            elif o not in rel.RelatedResourceObjects:
+                rel.RelatedResourceObjects = list(rel.RelatedResourceObjects) + [o]
+        if told is not None:
+            self.leave_reference(o, told[0])
+        if len(have) > 1:
+            self.note_once("the objective %r refers to %d more document%s, which it keeps" % (_ifc_text(o.Name) or "", len(have) - 1, "s" if len(have) > 2 else ""))
+
+    def standard_told(self, o):
+        have = self.standards_of(o)
+        if len(have) > 1:
+            self.note_once("the objective %r refers to %d documents; the first is told" % (_ifc_text(o.Name) or "", len(have)))
+        if not have:
+            return None
+        ref = have[0][1]
+        told = ref.ReferencedDocument or ref
+        return {k: _ifc_text(getattr(told, a, None)) for k, a in self.STANDARD.items()}
+
+    def hold_for(self, o, objects, intent=None):
+        """An objective related to objects by its IfcRelAssociatesConstraint, new ones with the Intent of those it has."""
         import ifcopenshell.guid
         rels = self.objective_rels(o)
         have = {x.id() for r in rels for x in r.RelatedObjects}
@@ -15622,23 +15740,24 @@ class _Objectives:
             rels[0].RelatedObjects = list(rels[0].RelatedObjects) + new
         elif new:
             self.m.create_entity("IfcRelAssociatesConstraint", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=new, RelatingConstraint=o,
-                                 **({"Intent": _ifc_text(o.Name)} if self.m.schema == "IFC2X3" else {}))
+                                 Intent=intent or (_ifc_text(o.Name) if self.m.schema == "IFC2X3" else None))
         for x in new:
             self.touch_old(x)
 
     def keep_objectives(self, objectives):
-        """Objectives that hold for nothing any more put on the project, so that none lies loose in the file."""
-        for o in objectives:
+        """Objectives, each with its intent, that hold for nothing any more put on the project, so that none lies loose in the file."""
+        for o, intent in objectives:
             if not any(r.RelatedObjects for r in self.objective_rels(o)):
                 for r in self.objective_rels(o):
                     self.remove_relation(r)
-                self.hold_for(o, self.m.by_type("IfcProject")[:1])
+                self.hold_for(o, self.m.by_type("IfcProject")[:1], intent)
                 self.note_once("the objective %r holds for no object any more and is kept on the project" % (_ifc_text(o.Name) or ""))
 
     def op_create_objective(self, op):
         """An IfcObjective with a ref (1.63.0), such as a requirement, with its metrics (IfcMetric), related to the objects it holds for, or
-        to the project when none are given."""
-        name, [description, source] = self.own_name(op, "objective"), self.own_texts(op, "description", "source")
+        to the project when none are given; since 1.135.0 with what it is for, the organisation that sets it and the standard it comes from."""
+        name, [description, source, intent] = self.own_name(op, "objective"), self.own_texts(op, "description", "source", "intent")
+        actor, standard = self.actor_given(op), self.standard_given(op)
         grade, qualifier, aggregator = self.objective_kinds(op)
         metrics, objects = self.metrics_given(op.get("metrics") or []), self.constrained(op.get("ids") or [])
         if any((_ifc_text(o.Name) or "").lower() == name.lower() for o in self.m.by_type("IfcObjective")):
@@ -15648,23 +15767,33 @@ class _Objectives:
             o.LogicalAggregator = aggregator
         self.write_metrics(o, metrics)
         self.register(o)
-        self.hold_for(o, objects or self.m.by_type("IfcProject")[:1])
+        self.hold_for(o, objects or self.m.by_type("IfcProject")[:1], intent)
+        self.put_actor(o, actor)
+        self.put_standard(o, standard)
 
     def op_edit_objective(self, op):
         """An objective changed in place (1.63.0): null keeps, an empty text takes a text off, and metrics replace those it had."""
         o = self.objective_named(op.get("objective"))
         grade, qualifier, aggregator = self.objective_kinds(op)
         metrics = self.metrics_given(op["metrics"]) if op.get("metrics") is not None else None
-        given = {k: str(op[k]).strip() for k in ("name", "description", "source") if op.get(k) is not None}
+        given = {k: str(op[k]).strip() for k in ("name", "description", "source", "intent") if op.get(k) is not None}
         self.own_texts(op, *given)
+        actor, standard = self.actor_given(op), self.standard_given(op)
         if given.get("name") == "":
             raise DataspatiumError("an objective needs a name")
-        if not given and metrics is None and (grade, qualifier, aggregator) == (None, None, None):
-            raise DataspatiumError("give what to change: name, description, source, grade, qualifier, aggregator or metrics")
+        if not given and metrics is None and (grade, qualifier, aggregator, actor, standard) == (None,) * 5:
+            raise DataspatiumError("give what to change: name, description, source, grade, qualifier, aggregator, intent, creating_actor, standard or metrics")
         if "name" in given and any(x != o and (_ifc_text(x.Name) or "").lower() == given["name"].lower() for x in self.m.by_type("IfcObjective")):
             raise DataspatiumError("the model has an objective named %r already" % given["name"])
+        intent = given.pop("intent") if "intent" in given else self.intent_of(o) if self.m.schema == "IFC2X3" and "name" in given else None
         for key, text in given.items():
             setattr(o, {"name": "Name", "description": "Description", "source": "ConstraintSource"}[key], text or None)
+        if intent is not None or (self.m.schema == "IFC2X3" and "name" in given):
+            self.aim(o, intent)
+        if actor is not None:
+            self.put_actor(o, actor)
+        if standard is not None:
+            self.put_standard(o, standard)
         o.ConstraintGrade, o.ObjectiveQualifier = grade or o.ConstraintGrade, qualifier or o.ObjectiveQualifier
         if aggregator is not None:
             o.LogicalAggregator = aggregator
@@ -15678,7 +15807,7 @@ class _Objectives:
         if not isinstance(op.get("ids"), (list, tuple)) or not op["ids"] or len(op["ids"]) > self.MAX_IDS:
             raise DataspatiumError("ids names 1 to %d objects" % self.MAX_IDS)
         objects = self.constrained(op["ids"])
-        rels = self.objective_rels(o)
+        rels, intent = self.objective_rels(o), self.intent_of(o)
         if op.get("remove") is True:
             for e in objects:
                 mine = [r for r in rels if e in r.RelatedObjects]
@@ -15693,10 +15822,10 @@ class _Objectives:
                     self.remove_relation(r)
             for e in objects:
                 self.touch(e)
-            self.keep_objectives([o])
+            self.keep_objectives([(o, intent)])
         else:
             project = self.m.by_type("IfcProject")[0]
-            self.hold_for(o, objects)
+            self.hold_for(o, objects, intent)
             if project not in objects:
                 for r in self.objective_rels(o):  # it was on the project for want of objects
                     if project in r.RelatedObjects and len(r.RelatedObjects) > 1:
@@ -15711,14 +15840,17 @@ class _Objectives:
             for e in r.RelatedObjects:
                 self.touch(e)
             self.remove_relation(r)
+        for r in list(getattr(o, "HasExternalReferences", None) or ()):
+            self.leave_reference(o, r)
         self.deleted.append(self.record(o))
         self.changed.pop(o.id(), None)
         self.drop(o)
 
     def objective_facts(self):
         """The objectives as the operations take them (1.63.0): [{id: the STEP id, name, description, source, grade, qualifier, aggregator,
+        intent, creating_actor: an organisation's name, standard: {identification, name, edition, location, status} (1.135.0),
         metrics: [{name, benchmark, value, unit, source, property: {set, name}}], objects: GlobalIds, empty for the whole project}]. A value
-        of a form the operations do not make is null."""
+        of a form the operations do not make is null, and a note says where the model has several intents or documents and one is told."""
         out, sizes = [], {k: (self.COST_KINDS[v[0]][0], v[1]) for k, v in self.COST_UNITS.items()}
         for o in self.m.by_type("IfcObjective"):
             held, metrics = o.BenchmarkValues or (), []
@@ -15738,7 +15870,7 @@ class _Objectives:
                 metrics.append({"name": _ifc_text(m.Name), "benchmark": m.Benchmark, "value": getattr(v, "wrappedValue", None), "unit": unit, "source": _ifc_text(m.ValueSource),
                                 "property": {"set": names["IfcRelDefinesByProperties"], "name": names["IfcPropertySet"]} if names.get("IfcRelDefinesByProperties") and names.get("IfcPropertySet") else None})
             out.append({"id": o.id(), "name": _ifc_text(o.Name), "description": _ifc_text(o.Description), "source": _ifc_text(o.ConstraintSource), "grade": o.ConstraintGrade, "qualifier": o.ObjectiveQualifier,
-                        "aggregator": getattr(o, "LogicalAggregator", None), "metrics": metrics,
+                        "aggregator": getattr(o, "LogicalAggregator", None), "intent": self.intent_of(o), "creating_actor": self.actor_told(o), "standard": self.standard_told(o), "metrics": metrics,
                         "objects": [x.GlobalId for r in self.objective_rels(o) for x in r.RelatedObjects if not x.is_a("IfcProject")]})
         return out
 
@@ -25109,7 +25241,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         create_resource {name, kind, identification, description, predefined_type, parent, tasks, work, usage, quantity, costs},
                 edit_resource {resource, ...}, assign_resource {resource, tasks, remove}
             what the work takes, assigned to its tasks (_Resources); resource_facts reads it.
-        create_objective {name, description, source, grade, qualifier, aggregator, metrics, ids}, edit_objective {objective, ...},
+        create_objective {name, description, source, grade, qualifier, aggregator, intent, creating_actor, standard, metrics, ids}, edit_objective {objective, ...},
                 assign_objective {objective, ids, remove}, remove_objective {objective, confirm}
             what is aimed at and the values it is measured by (_Objectives); objective_facts reads it.
         delete_elements
@@ -34222,7 +34354,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         self.note_done_tasks(gone)
         self.leave_histories(gone)
         away = {x.id() for x in gone}
-        aims = [o for o in self.m.by_type("IfcObjective") if any(x.id() in away for r in self.objective_rels(o) for x in r.RelatedObjects)]
+        aims = [(o, self.intent_of(o)) for o in self.m.by_type("IfcObjective") if any(x.id() in away for r in self.objective_rels(o) for x in r.RelatedObjects)]
         self.leave_lists(gone)
         faces = self.take_faces(gone)
         for fid in going:

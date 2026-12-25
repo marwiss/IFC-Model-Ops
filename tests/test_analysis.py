@@ -53,7 +53,7 @@ def facts(model):
 
 def loose(model):
     """The resources nothing names, which no operation may leave (bSI rule IFC106)."""
-    return sorted("#%d %s" % (e.id(), e.is_a()) for e in model if not e.is_a("IfcRoot") and not model.get_total_inverses(e) and not e.is_a("IfcRepresentationContext"))
+    return sorted("#%d %s" % (e.id(), e.is_a()) for e in model if not e.is_a("IfcRoot") and not model.get_total_inverses(e) and not e.is_a("IfcRepresentationContext") and not e.is_a("IfcExternalReferenceRelationship"))
 
 
 class StructureTest(unittest.TestCase):
@@ -422,6 +422,54 @@ class ObjectiveTest(unittest.TestCase):
                 self.assertEqual((rule_errors(model), loose(model)), ([], []))
                 run(model, op("remove_objective", objective="Rooms A", confirm=True), op("remove_objective", objective="whole", confirm=True))
                 self.assertEqual([*model.by_type("IfcConstraint"), *model.by_type("IfcRelAssociatesConstraint"), *loose(model)], [])
+
+    def test_what_for_by_whom_and_from_which_standard(self):
+        """P-2685: the intent on every relationship, the organisation that sets it, and the standard as a document that objectives share."""
+        standard = {"identification": "STD 1", "name": "A standard", "edition": "2.1", "location": "https://example.org/std", "status": "DRAFT"}
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                old, model = schema == "IFC2X3", house(schema)
+                read = lambda: by_name(core._ChangeSet(model).objective_facts())  # noqa: E731
+                more = {"intent": "Quantities", "creating_actor": "Example Estates", "standard": standard}
+                cs = run(model, *self.WALLS, op("create_objective", name="A", ids=["new-1"], **more), op("create_objective", name="B", **dict(more, standard=dict(standard, name="Other"))))
+                one, two = (cs.refs[r].GlobalId for r in ("new-1", "new-2"))
+                self.assertEqual([n for n in cs.notes if "IFC2X3 has no relationship" in n or "with another name, which is kept" in n] != [], True, cs.notes)
+                self.assertEqual({k: read()["A"][k] for k in more}, dict(more, standard=None if old else standard))
+                self.assertEqual((len(model.by_type("IfcDocumentInformation")), len(model.by_type("IfcDocumentReference")), len([x for x in model.by_type("IfcOrganization") if x.Name == "Example Estates"])), (0, 0, 1) if old else (1, 1, 1))
+                self.assertEqual((rule_errors(model), loose(model)), ([], []))
+                run(model, op("assign_objective", objective="A", ids=[two]), op("edit_objective", objective="A", name="A2"))
+                self.assertEqual({r.Intent for r in model.by_type("IfcRelAssociatesConstraint")}, {"Quantities"})
+                run(model, op("assign_objective", objective="A2", ids=[one, two], remove=True))
+                self.assertEqual((read()["A2"]["intent"], read()["A2"]["objects"]), ("Quantities", []))
+                run(model, op("edit_objective", objective="B", standard=dict(standard, edition="3", status="FINAL")))
+                run(model, op("edit_objective", objective="B", standard=dict(standard, edition="3", status="REVISION")))
+                if not old:
+                    self.assertEqual([(x.Revision, x.Status) for x in model.by_type("IfcDocumentInformation")], [("2.1", "DRAFT"), ("3", "REVISION")])
+                run(model, op("edit_objective", objective="A2", intent="", creating_actor="", standard={}))
+                self.assertEqual({k: read()["A2"][k] for k in more}, dict.fromkeys(more))
+                self.assertEqual(read()["B"]["creating_actor"], "Example Estates")
+                self.assertEqual((rule_errors(model), loose(model)), ([], []))
+                run(model, op("remove_objective", objective="A2", confirm=True), op("remove_objective", objective="B", confirm=True))
+                self.assertEqual([x for c in ("IfcConstraint", "IfcDocumentInformation", "IfcDocumentReference") for x in model.by_type(c)] + [x for x in model.by_type("IfcOrganization") if x.Name == "Example Estates"] + loose(model), [])
+
+    def test_a_document_of_others_and_a_person(self):
+        """A document the project has stays when the objective leaves it, and a person's name is never told."""
+        model = house("IFC4")
+        run(model, op("create_objective", name="A", standard={"name": "Brief"}))
+        import ifcopenshell.guid
+        doc = model.by_type("IfcDocumentInformation")[0]
+        self.assertEqual((doc.Identification, doc.Name), ("Brief", "Brief"))
+        model.create_entity("IfcRelAssociatesDocument", GlobalId=ifcopenshell.guid.new(), RelatedObjects=model.by_type("IfcProject"), RelatingDocument=doc)
+        run(model, op("edit_objective", objective="A", standard={}))
+        self.assertEqual(list(model.by_type("IfcDocumentInformation")), [doc])
+        person = model.create_entity("IfcPerson", FamilyName="Made Up")
+        o = model.by_type("IfcObjective")[0]
+        for actor, want in ((person, None), (model.create_entity("IfcPersonAndOrganization", person, model.create_entity("IfcOrganization", Name="Example")), "Example")):
+            o.CreatingActor = actor
+            self.assertEqual(core._ChangeSet(model).objective_facts()[0]["creating_actor"], want)
+        for words, more in (("never a person", {"creating_actor": "a@example.org"}), ("an identification or a name", {"standard": {"edition": "2"}}), ("status must be", {"standard": {"name": "X", "status": "OLD"}}),
+                            ("address", {"standard": {"name": "X", "location": "on the shelf"}})):
+            refused(self, model, words, op("create_objective", name="X", **more))
 
     def test_refusals(self):
         model = house("IFC4")

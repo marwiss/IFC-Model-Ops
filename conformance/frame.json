@@ -1850,6 +1850,9 @@
     "grade": "HARD",
     "qualifier": "REQUIREMENT",
     "aggregator": "LOGICALAND",
+    "intent": null,
+    "creating_actor": null,
+    "standard": null,
     "metrics": [
      {
       "name": "Rating",
