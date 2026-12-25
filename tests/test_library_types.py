@@ -15,6 +15,7 @@ import ifcopenshell.util.element as el  # noqa: E402
 import ifcopenshell.util.unit as units  # noqa: E402
 import ifcopenshell.validate  # noqa: E402
 from test_core import rule_errors  # noqa: E402
+from test_fill_parts import DOOR, hole, model_of  # noqa: E402
 from test_framing import box  # noqa: E402
 from test_parts import wall  # noqa: E402
 from test_shapes import house, run  # noqa: E402
@@ -312,6 +313,29 @@ class LibraryTypesTest(unittest.TestCase):
         now = box(d)
         self.assertAlmostEqual((now[1][1] - now[0][1]) - (face[1][1] - face[0][1]), 0.05, 4, "deeper")
         self.assertTrue(any(abs(now[k][1] - face[k][1]) < 1e-6 for k in (0, 1)), "still flush with its face")
+        self.valid(model)
+
+    def test_a_door_divided_into_parts_follows(self):
+        """A door type divided by fill_to_parts (1.137.0), whose doors have plan symbols beside their parts: they follow the library's all the same."""
+        lib, lt, _ = model_of(DOOR, count=1)
+        run(lib, {"tool": "fill_to_parts", "type": lt.GlobalId})
+        model = house("IFC4X3")
+        cs = change(model, among(lib), wall((0, 0), (8, 0)), {"tool": "append_type", "library": "Lib", "type": "D"}, hole(1, width=0.9, height=2.1), hole(3, side="right"))
+        t, doors = model.by_guid(lt.GlobalId), model.by_type("IfcDoor")
+        self.assertEqual([[p.Name for p in parts(d)] for d in doors], [["Frame", "Leaf", "Handle", "Threshold"]] * 2, cs.notes)
+        handle = next(p for p in parts(lt) if p.Name == "Handle")
+        at = handle.ObjectPlacement.RelativePlacement.Location
+        at.Coordinates = (at.Coordinates[0], at.Coordinates[1], at.Coordinates[2] + 0.1)
+        el.get_type(handle).RepresentationMaps[0].MappedRepresentation.Items[0].Depth *= 2
+        was, plans = [box(parts(d)[2]) for d in doors], [d.Representation for d in doors]
+        cs = change(model, among(lib), {"tool": "update_type", "library": "Lib", "id": t.GlobalId})
+        self.assertIn("2 of its 2 occurrences follow", self.notes(cs))
+        self.assertNotIn("shape of their own", self.notes(cs))
+        for d, (low, high) in zip(doors, was):
+            now = box(parts(d)[2])
+            self.assertAlmostEqual(now[0][2] - low[2], 0.1, 5)
+            self.assertAlmostEqual(sum(b - a for a, b in zip(*now)) - sum(b - a for a, b in zip(low, high)), el.get_type(handle).RepresentationMaps[0].MappedRepresentation.Items[0].Depth / 2, 5)
+        self.assertEqual([d.Representation for d in doors], plans, "their symbols stay")
         self.valid(model)
 
 
