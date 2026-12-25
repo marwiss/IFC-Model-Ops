@@ -21659,6 +21659,8 @@ class _Alike:
             if way == "parts":
                 n["added"] += len(missing)
                 n["removed"] += len(gone)
+            else:  # a door or window that only o has goes with its opening, and is counted as it is one (1.127.1)
+                n["removed"] += len(gone) if way == "fills" else sum(len(getattr(x, "HasFillings", None) or ()) for x in gone)
             other |= way != "parts" and bool(missing or gone)
             for x in pairs:
                 inner = self.tally(x, n)
@@ -32386,8 +32388,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             self.notes.append(plan["note"])
 
     def op_delete_elements(self, op):
-        """Delete elements; the doors and windows in an element's openings go with it, and so do the parts of a whole (parts_of),
-        since 1.32.0 the coverings of a space or an element (coverings_of) and since 1.52.0 the ports on it (ports_of), so nothing is
+        """Delete elements; the doors and windows in an element's openings go with it, since 1.127.1 also those in its parts'
+        openings and in an opening deleted itself, and so do the parts of a whole (parts_of), since 1.32.0 the coverings of a space or an element (coverings_of) and since 1.52.0 the ports on it (ports_of), so nothing is
         left hanging in the air. What goes is all read first and removed after, so that nothing removed is read again (IfcOpenShell
         0.9.1 refuses that; 1.34.0). Since 1.56.0 `contents` says what becomes of what a site, a building, a storey, a space or
         another spatial element holds (held_by), and of the parts of a whole: "delete", they go with it, all the way down, or "move",
@@ -32429,16 +32431,14 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         left, holders, going = [], {}, []  # ids of the placements and relationships the deleted products used, for afterwards
         for e in targets:
             eid = e.id()
-            fillings = []
-            for rel in (getattr(e, "HasOpenings", None) or ()):
-                opening = rel.RelatedOpeningElement
-                for f in (getattr(opening, "HasFillings", None) or ()):
-                    if f.RelatedBuildingElement.id() not in ids:
-                        fillings.append(f.RelatedBuildingElement)
-            ids |= {f.id() for f in fillings}
             parts = list({p.id(): p for p in self.parts_of(e) + self.nested_of(e) + ([] if contents == "move" else self.coverings_of(e)) + self.surface_features_of(e) + self.ports_of(e) + self.structure_below(e) + self.resources_nested(e)
                           if p.id() not in ids}.values())
             ids |= {p.id() for p in parts}
+            # What fills their openings goes with them, or it hangs in the air: the element's own, since 1.127.1 its parts' too, such as the
+            # doors in an assembly's walls, and those of an opening deleted itself.
+            holes = [x for x in [e] + parts if x.is_a("IfcOpeningElement")] + [v.RelatedOpeningElement for x in [e] + parts for v in (getattr(x, "HasOpenings", None) or ())]
+            fillings = list({f.RelatedBuildingElement.id(): f.RelatedBuildingElement for h in holes for f in (getattr(h, "HasFillings", None) or ()) if f.RelatedBuildingElement.id() not in ids}.values())
+            ids |= {f.id() for f in fillings}
             parts += [p for p in costs.get(eid, ()) if p.id() not in ids]
             ids |= {p.id() for p in parts}
             parts += [p for p in self.labels_of(fillings + parts + [e], ids) if p.id() not in ids]
@@ -32826,6 +32826,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         """The ids of what goes with an element or a space deleted without a choice for its contents."""
         out = {r.RelatedOpeningElement.id() for r in (getattr(e, "HasOpenings", None) or ())}
         out |= {f.RelatedBuildingElement.id() for r in (getattr(e, "HasOpenings", None) or ()) for f in (getattr(r.RelatedOpeningElement, "HasFillings", None) or ())}
+        out |= {f.RelatedBuildingElement.id() for f in (getattr(e, "HasFillings", None) or ())}
         return out | {x.id() for x in self.parts_of(e) + self.nested_of(e) + self.coverings_of(e) + self.surface_features_of(e) + self.ports_of(e)}
 
     @staticmethod

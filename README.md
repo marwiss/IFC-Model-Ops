@@ -1210,6 +1210,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **An underside tried where edges cross** (1.127.0): `create_surface_layer` and `edit_surface_layer` try the underside against the surface where
   their triangles' edges cross as well, so that nothing can come up through a folded surface.
 - **Mirrored assemblies** (1.127.0): a mirrored whole is updated the right way, and a mirrored door without a type has its hinges on the right side.
+- **Doors go with their openings** (1.127.1): a door or window that only a copy has goes with its opening in `update_alike_assemblies`, which counts it
+  as removed and so asks for `confirm`. `delete_elements` takes what fills an opening that is deleted itself, and the doors and windows in the
+  walls of an assembly; before, they were left loose in the storey.
 - **Slabs with holes that slope, fall and are mirrored** (1.128.0, catalogue 1.110.0): `edit_element`'s `slope`, `falls` and `level`, `mirror_elements`,
   `extend_walls` and `change_type` take a slab whose profile has holes. They keep their places and stay plumb; a round one is drawn in straight
   pieces where the top is not level. `split_slab` refuses such a slab.
