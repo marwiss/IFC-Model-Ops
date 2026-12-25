@@ -21,7 +21,7 @@ and writes it. The one file the module reads is the catalogue, and only when ``c
 - ``ChangeSet(model, changeset_id=…)`` derives the GlobalIds its steps make from the id (``derived_global_id``), so that the same
   steps give the same GlobalIds wherever they run; a derived GlobalId the model holds already is refused.
 - ``new_model()`` is a new model as a client starts one, and ``facts(model)`` the facts of a model that the conformance cases
-  compare (conformance/README.md): what every copy of the core must give for the same steps, on any version of IfcOpenShell.
+  compare (README.md, "Conformance cases"): what every copy of the core must give for the same steps, on any version of IfcOpenShell.
 - ``migrate_schema(model, schema)`` gives the model in a later schema and what did not follow, and ``set_header`` and ``header_facts``
   write and read the file's header (1.58.0).
 - ``volumes_along(model)`` finds the volumes a file states wrongly for what is swept along an alignment (1.99.0).
@@ -45903,7 +45903,7 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
         source = self.entity(op.get("id"))
         target = self.form_target(source, op.get("type"))
         if target is not None:  # 1.140.0
-            return self.give_form(source, target)
+            return self.form_from_element(source, target)
         plan = self.type_changes(op.get("id"))
         e, t, follow = plan["e"], plan["t"], self.followers(plan)
         name = _ifc_text(t.Name) or ""
@@ -46100,7 +46100,7 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
                 (keeps if getattr(o, "Representation", None) is not None or self.own_parts(o) or not self.movable(o) else takes).append(o)
         return takes, keeps
 
-    def give_form(self, e, t):
+    def form_from_element(self, e, t):
         """A type without a form given an element's, which becomes an occurrence of it; its occurrences that have none get it too."""
         takes, keeps = self.form_takers(e, t)
         label = self.element_label(e)
@@ -53831,7 +53831,7 @@ IFC_NEW_SCHEMAS = ("IFC4X3_ADD2", "IFC4", "IFC2X3")
 
 # ---- a new model and the facts the conformance cases compare -----------------------------------------------------------------
 def new_model(schema="IFC4X3_ADD2", project="Project", site="Site", building="Building"):
-    """A new model as a client starts one and as the conformance cases start from (conformance/README.md): an IfcProject in metres,
+    """A new model as a client starts one and as the conformance cases start from (README.md, "Conformance cases"): an IfcProject in metres,
     square metres, cubic metres and radians, the Model context with its Body and Axis sub-contexts, and an IfcSite with an
     IfcBuilding, each placed at the origin, without a storey. A client may add the plan's contexts (new_plan_contexts). IFC4X3_ADD2 or IFC4; IFC2X3 needs an owner history on every IfcRoot,
     which names the application, and so is the host's to make."""
@@ -54394,7 +54394,7 @@ def _is_placeholder(e):
 
 
 def facts(model, digits=3):
-    """The facts of a model that the conformance cases compare (conformance/README.md): what every copy of the core must give for
+    """The facts of a model that the conformance cases compare (README.md, "Conformance cases"): what every copy of the core must give for
     the same steps on the same base, on any version of IfcOpenShell. Not the file's bytes, nor the GlobalIds, nor the order of the
     instances: the classes and how many of each, the storeys and the grid, the elements with their storey, type, material,
     quantities and properties, the types, the materials with their category, properties and library references (since 1.5.0), the

@@ -4,6 +4,7 @@
 Run from the repository's root: python -I -m unittest discover -s tests
 """
 
+import ast
 import copy
 import contextlib
 import importlib.util
@@ -35,6 +36,14 @@ class CatalogueTest(unittest.TestCase):
         ops = self.catalogue["operations"]
         self.assertEqual(len(ops), 197)
         self.assertTrue(all(o["examples"] for o in ops))
+
+    def test_no_method_is_defined_twice(self):
+        """Two branches that each give a class a method of the same name merge without a conflict, and the later one silently wins."""
+        for node in ast.walk(ast.parse((ROOT / "ifc_model_ops.py").read_text(encoding="utf-8"))):
+            if isinstance(node, ast.ClassDef):
+                names = [f.name for f in node.body if isinstance(f, ast.FunctionDef)
+                         and not any(isinstance(d, ast.Attribute) and d.attr in ("setter", "deleter") for d in f.decorator_list)]
+                self.assertEqual(sorted({n for n in names if names.count(n) > 1}), [], node.name)
 
     def test_missing_required_key(self):
         broken = copy.deepcopy(self.catalogue)
