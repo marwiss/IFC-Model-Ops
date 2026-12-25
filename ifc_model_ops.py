@@ -1319,7 +1319,6 @@ OPERATION_FIELDS = {
     "relate_interference": "element other interference_type implied_order name:200 description:200 remove",
     "set_library": "ids library identification name location remove",
     "create_line": "name:200 points element description:200 object_type:200",
-    "create_annotation": "name:200 kind points faces element description:200 object_type:200",
     "set_line_events": "id superelevation(distance side value transition name:255) width(distance side value transition name:255) edges(side name:255)",
     "create_surface_feature": "name:200 element kind faces length object_type:200 description:200",
     "create_pavement": "ids name:200 kind object_type:200 description:200",
@@ -1330,6 +1329,7 @@ OPERATION_FIELDS = {
     "edit_surface_feature": "id faces length name:200 description:200",
     "edit_sections": "id sections(distance outline holes)",
     "edit_surface_layer": "id surface(points triangles) thickness underside length",
+    "create_annotation": "name:200 kind points faces element description:200 object_type:200",
 }
 # ---- the operations' fields: end ----
 
