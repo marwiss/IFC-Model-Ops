@@ -1,5 +1,7 @@
 # ifc-model-ops
 
+**Repositories about IFC:** [Dataregium](https://github.com/marwiss/Dataregium) · [Dataspatium](https://github.com/marwiss/Dataspatium) · [IFC-3Way-Merge](https://github.com/marwiss/IFC-3Way-Merge) · [IFC-DB](https://github.com/marwiss/IFC-DB) · [IFC-Examples](https://github.com/marwiss/IFC-Examples) · **IFC-Model-Ops** · [IFC-Schema-Viewer](https://github.com/marwiss/IFC-Schema-Viewer)
+
 One catalogue of operations for building and changing IFC models, and one Python core that carries them out with IfcOpenShell,
 for every program that models through them: buttons and the mouse, code and AI, in the browser and on a server.
 
