@@ -1192,7 +1192,7 @@ OPERATION_FIELDS = {
     "create_coverings": "ids predefined_type type thickness height side name:200 base top",
     "create_slab_opening": "slab_id outline at width length depth side name:200 stair clear_height margin diameter",
     "define_type_from_element": "id name:200",
-    "update_type_from_element": "id",
+    "update_type_from_element": "id type",
     "create_separation_line": "storey start end name:200",
     "create_terrain": "grid(origin step rows) points triangles name:200",
     "cut_terrain": "id outline level slope margin within keep earthworks",
@@ -1339,6 +1339,7 @@ OPERATION_FIELDS = {
     "fill_wall_opening": "id status type load_bearing name:200",
     "create_action_request": "name:200 identification:200 description:2000 long_description predefined_type status:200 ids",
     "create_project_order": "name:200 identification:200 description:2000 long_description predefined_type status:200 ids requests tasks",
+    "create_type": "name:200 ifc_class predefined_type object_type:200 description:2000",
 }
 # ---- the operations' fields: end ----
 
@@ -26799,9 +26800,15 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
         update_type gives a type the library's form, profile and parts too, by update_type_from_element's rule for what an occurrence keeps, and updates the
             types of its parts that came from the same library; library_update_facts tells a form what it would do.
         lift_type keeps where a type came from before, and a library's terms (libraries: terms) are its IfcLibraryInformation's Description.
+
+    Since 1.140.0 (catalogue 1.119.0):
+        create_type {name, ifc_class, predefined_type, object_type, description}: a type with a name and a class but no form yet, a proxy's without a class.
+        change_class {ids}: a type named by itself changes its class with its occurrences, or alone when it has none.
+        update_type_from_element {type}: a type without a form gets the element's, and so do its occurrences that have none.
+        create_element refuses to place a type without a form.
     """
 
-    CREATES = ("create_wall", "fill_wall_opening", "create_line", "create_annotation", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "create_surface_layer", "array_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification", "create_action_request", "create_project_order")
+    CREATES = ("create_type", "create_wall", "fill_wall_opening", "create_line", "create_annotation", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "create_surface_layer", "array_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification", "create_action_request", "create_project_order")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -44813,23 +44820,22 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
         without a shape of its own gets a type that is made of its parts (type_parts_of)."""
         self.type_from_element(self.entity(op.get("id")), op.get("name"))
 
-    def type_from_element(self, e, given=None, ref=True):
-        """op_define_type_from_element for an element, whose type is returned; ref false for one made on the way to another."""
+    def type_from_element(self, e, given=None, ref=True, into=None, dry=False):
+        """op_define_type_from_element for an element, whose type is returned; ref false for one made on the way to another; into, a type without a form
+        that gets the element's instead of a new one (give_form); dry checks alone, and tells what the form is: shape, parts or layers."""
         import ifcopenshell.util.element as el
         label = "%s %s" % (e.is_a(), self.element_label(e))
         if not e.is_a("IfcElement") or e.is_a("IfcFeatureElement"):
             raise DataspatiumError("%s is not a building element: a type is made from an element, not from an opening, the spatial structure or a type" % label)
         old = el.get_type(e)
-        if old is not None:
+        if old is not None and old != into:
             raise DataspatiumError("%s has a type already, %s %r; change_type gives it another" % (label, old.is_a(), _ifc_text(old.Name) or ""))
-        cls = self.type_class_of(e)
-        name = str(given or getattr(e, "Name", None) or "").strip()[:255]
-        if not name:
-            raise DataspatiumError("the type needs a name: give name, or name the element first")
-        twin = next((t for t in self.m.by_type(cls) if str(t.Name or "").strip().lower() == name.lower()), None)
-        if twin is not None:
-            raise DataspatiumError("the model has an %s of the same name already (GlobalId %s, id %d); give the element that type with change_type, or choose another name"
-                                   % (cls, twin.GlobalId, twin.id()))
+        ecls, cls = (e.is_a(), self.type_class_of(e)) if into is None else self.form_classes(e, into)
+        name = str(given or getattr(e if into is None else into, "Name", None) or "").strip()[:255]
+        if into is None:
+            if not name:
+                raise DataspatiumError("the type needs a name: give name, or name the element first")
+            self.type_name_free(cls, name, "give the element that type with change_type, or choose another name")
         rels = [r for r in (getattr(e, "HasAssociations", None) or ()) if r.is_a("IfcRelAssociatesMaterial")]
         material = rels[0].RelatingMaterial if rels else None
         usage = material if material is not None and (material.is_a("IfcMaterialLayerSetUsage") or material.is_a("IfcMaterialProfileSetUsage")) else None
@@ -44847,6 +44853,15 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
             for r in reps:
                 if not r.is_a("IfcShapeRepresentation") or any(i.is_a("IfcMappedItem") for i in (r.Items or ())):
                     raise DataspatiumError("%s maps a shape already, or has a representation that is not a shape; its shape cannot become a type's" % label)
+        held = el.get_material(into, should_inherit=False) if into is not None else None
+        if into is not None:
+            if held is not None and usage is not None:
+                raise DataspatiumError("type %r has a material already, and %s is drawn from layers or a profile that would be the type's: take the type's material off first" % (name, label))
+            if any(el.get_type(p) is not None and into.id() in self.types_within(el.get_type(p)) for p in parts):
+                raise DataspatiumError("%s holds something of the type %r itself, and a type cannot be a part of itself" % (label, name))
+            fills = {x.id(): self.class_fills(x, self.check_class(c)) for x, c in ((e, ecls), (into, cls)) if x.is_a() != c}
+        if dry:
+            return "parts" if parts else "layers" if usage is not None else "shape"
         value, values = getattr(e, "PredefinedType", None), _ifc_enum_items(self.check_class(cls))
         object_type = str(getattr(e, "ObjectType", None) or "").strip() if hasattr(e, "ObjectType") else ""
         if values is not None and (value not in values or (value == "USERDEFINED" and not object_type)):
@@ -44854,13 +44869,22 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
                 self.notes.append("type %s: %s is not a PredefinedType of %s in %s, so it is NOTDEFINED" % (name, value, cls, self.m.schema))
             value = "NOTDEFINED"
         # Made from here on: what is refused is refused above.
+        if into is not None and e.is_a() != ecls:
+            e = self.reclass(e, ecls, fills[e.id()])
+            self.refit_sets(e)
+        if into is not None and into.is_a() != cls:
+            into = self.reclass(into, cls, fills[into.id()])
+            self.refit_sets(into)
         lining = self.fill_origin(e, parts) if parts and (e.is_a("IfcDoor") or e.is_a("IfcWindow")) else None
-        t = self.root(cls, name)
-        if values is not None:
+        t = self.root(cls, name) if into is None else into
+        if values is not None and (into is None or t.PredefinedType in (None, "NOTDEFINED")):
             if value == "USERDEFINED":
                 t.ElementType = object_type[:255]
             self.check_enum(t, value)
             t.PredefinedType = value
+        for a in ("OperationType", "PartitioningType") if into is not None else ():
+            if getattr(t, a, None) == "NOTDEFINED" and getattr(e, a, None) is not None:
+                setattr(t, a, getattr(e, a))
         self.fill_required(t, e)
         if usage is None and reps:
             maps, mapped = [], []
@@ -44875,16 +44899,25 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
         if usage is not None:
             self.associate(t, usage.ForLayerSet if usage.is_a("IfcMaterialLayerSetUsage") else usage.ForProfileSet)
             self.note_once("%s keeps its own shape and its material usage, from which IFC derives it; type %s has its material set" % (label, name))
-        elif material is not None:
+        elif material is not None and held is None:
             self.associate(t, material)
             for r in rels:
                 if len(r.RelatedObjects) > 1:
                     r.RelatedObjects = [x for x in r.RelatedObjects if x.id() != e.id()]
                 else:
                     self.m.remove(r)
-        self.relate_type(e, t)
-        self.declare(t)
-        self.register(t, ref=ref)
+        if old is None:
+            self.relate_type(e, t)
+        if into is None:
+            self.declare(t)
+            self.register(t, ref=ref)
+        else:
+            self.touch(t)
+            for o in el.get_types(t) if getattr(t, "PredefinedType", None) not in (None, "NOTDEFINED") else ():
+                for a in ("PredefinedType", "ObjectType"):  # the type says it now (OJT001)
+                    if getattr(o, a, None) is not None:
+                        setattr(o, a, None)
+                        self.touch(o)
         self.touch(e)
         if lining is not None:
             kind = "IfcDoorLiningProperties" if e.is_a("IfcDoor") else "IfcWindowLiningProperties"
@@ -45270,11 +45303,19 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
         tied, free = self.tied_parts(e, holders)
         return bool(free) or any(tied.get(h.id()) is None or self.part_differs(tied[h.id()], h, e) for h in holders) or any(self.differs_within(p) for p in tied.values())
 
-    def type_update_facts(self, given):
+    def type_update_facts(self, given, type=None):
         """What update_type_from_element would do with an occurrence (its GlobalId, id or ref), for a form to say before anything is written, or the refusal
         it would give: {type: {id, name}, occurrences: how many others the type has, follow: how many of them change, moved, retyped, removed and
         added: the names of the type's parts that do, kept: [{occurrence, part: GlobalIds, name, why: place, type, shape, missing or own}] of what an occurrence
-        keeps that the change would else reach, untied: the GlobalIds of occurrences that cannot follow}."""
+        keeps that the change would else reach, untied: the GlobalIds of occurrences that cannot follow}. For a type without a form (the element's, or `type`), which gets the element's, also form: shape, parts
+        or layers, with follow the occurrences without a form that get it and untied those that keep one of their own (1.140.0)."""
+        e = self.entity(given)
+        t = self.form_target(e, type)
+        if t is not None:
+            takes, keeps = self.form_takers(e, t)
+            form = self.type_from_element(e, into=t, dry=True)
+            return {"type": {"id": t.GlobalId, "name": _ifc_text(t.Name) or ""}, "occurrences": len(takes) + len(keeps), "follow": len(takes) if form != "layers" else 0,
+                    "moved": [], "retyped": [], "removed": [], "added": [], "kept": [], "untied": [o.GlobalId for o in keeps], "form": form}
         return self.plan_facts(self.type_changes(given))
 
     def plan_facts(self, plan):
@@ -45319,6 +45360,10 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
         was taken away before, and a part that goes from the type but has properties, a cost, a task or anything else of its own. Everything is
         read, and refused, before anything is written (type_changes; type_update_facts tells it to a form)."""
         import ifcopenshell.util.element as el
+        source = self.entity(op.get("id"))
+        target = self.form_target(source, op.get("type"))
+        if target is not None:  # 1.140.0
+            return self.give_form(source, target)
         plan = self.type_changes(op.get("id"))
         e, t, follow = plan["e"], plan["t"], self.followers(plan)
         name = _ifc_text(t.Name) or ""
@@ -45398,14 +45443,135 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
     def type_class_of(self, e):
         """The class of type IFC gives an element of e's class in the file's schema: its own name with Type when that is one of them
         (IfcFurnitureType for IfcFurniture), else the first (IfcDoorStyle for an IfcDoor in IFC2X3); refused when IFC gives none."""
+        cls = e if isinstance(e, str) else e.is_a()
+        classes = self.type_classes(cls)
+        if not classes:
+            raise DataspatiumError("IFC gives an %s no type in %s" % (cls, self.m.schema))
+        return cls + "Type" if cls + "Type" in classes else classes[0]
+
+    def type_classes(self, cls):
+        """The classes of type that the file's schema lets an element class take."""
         import ifcopenshell.util.type
         try:
-            classes = list(ifcopenshell.util.type.get_applicable_types(e.is_a(), schema=getattr(self.m, "schema_identifier", None) or self.m.schema))
+            return list(ifcopenshell.util.type.get_applicable_types(cls, schema=getattr(self.m, "schema_identifier", None) or self.m.schema))
         except Exception:
-            classes = []
-        if not classes:
-            raise DataspatiumError("IFC gives an %s no type in %s" % (e.is_a(), self.m.schema))
-        return e.is_a() + "Type" if e.is_a() + "Type" in classes else classes[0]
+            return []
+
+    # -- a type before it has a form (1.140.0; Dataspatium's P-2706)
+
+    def class_pair(self, given):
+        """(the element class, the type class) of a class given as either, such as IfcFurniture or IfcFurnitureType, in the file's schema."""
+        decl = self.check_class(str(given).strip())
+        name = decl.name()
+        if self.kind_of(decl, "IfcTypeObject"):
+            base = re.sub("(Type|Style)$", "", name)
+            twin = _ifc_declaration(self.schema_def(), base)
+            if twin is None and base == "IfcFurniture":
+                twin = _ifc_declaration(self.schema_def(), "IfcFurnishingElement")
+            if twin is not None and self.kind_of(twin, "IfcElement") and name in self.type_classes(twin.name()):
+                return twin.name(), name
+        elif self.kind_of(decl, "IfcElement") and not self.kind_of(decl, "IfcFeatureElement"):
+            return name, self.type_class_of(name)
+        raise DataspatiumError("%s is not a building element's class, nor the class of its type; name one such as IfcFurniture or IfcFurnitureType" % name)
+
+    def formless(self, t):
+        """Whether a type has nothing to draw an occurrence by: no shape, no parts, and neither layers nor a profile."""
+        import ifcopenshell.util.element as el
+        if getattr(t, "RepresentationMaps", None) or self.own_parts(t):
+            return False
+        material = el.get_material(t, should_inherit=False)
+        return material is None or material.is_a() not in ("IfcMaterialLayerSet", "IfcMaterialProfileSet")
+
+    def type_name_free(self, cls, name, why):
+        """Refuse a name that another type of the class has."""
+        twin = next((t for t in self.m.by_type(cls) if str(t.Name or "").strip().lower() == name.lower()), None)
+        if twin is not None:
+            raise DataspatiumError("the model has an %s of the same name already (GlobalId %s, id %d); %s" % (cls, twin.GlobalId, twin.id(), why))
+
+    def op_create_type(self, op):
+        """A type that has a name and a class alone, with a ref (1.140.0): something that is meant to be drawn but is not yet, declared to the project. Without
+        a class it is an IfcBuildingElementProxyType NOTDEFINED, IFC's own way to say that what it is has not been settled. change_class
+        gives it a class and update_type_from_element a form later; until it has one, create_element refuses to place it."""
+        name = str(op.get("name") or "").strip()[:255]
+        if not name:
+            raise DataspatiumError("the type needs a name")
+        cls = self.class_pair(op.get("ifc_class") or "IfcBuildingElementProxyType")[1]
+        decl = self.check_class(cls)
+        self.type_name_free(cls, name, "choose another name")
+        value = str(op.get("predefined_type") or "").strip().upper() or None
+        kind = str(op.get("object_type") or "").strip()[:255] or None
+        if kind and value not in (None, "USERDEFINED"):
+            raise DataspatiumError("object_type names a user-defined type: it goes with predefined_type USERDEFINED or none")
+        if value == "USERDEFINED" and not kind:
+            raise DataspatiumError("predefined_type USERDEFINED needs object_type, the name of the user-defined type")
+        value = "USERDEFINED" if kind else value
+        items = _ifc_enum_items(decl)
+        if value and items is None:
+            raise DataspatiumError("%s has no PredefinedType in %s; leave predefined_type null" % (cls, self.m.schema))
+        if value:
+            self.class_value(decl, value)
+        t = self.root(cls, name)
+        if items is not None and (value or "NOTDEFINED" in items):
+            t.PredefinedType = value or "NOTDEFINED"
+        if kind:
+            t.ElementType = kind
+        if str(op.get("description") or "").strip():
+            t.Description = str(op["description"]).strip()
+        self.fill_required(t, t)
+        self.declare(t)
+        self.register(t)
+
+    def form_target(self, e, given):
+        """The type that update_type_from_element gives its first form by an element, or None when it is to make a type follow its occurrence:
+        the type given, else the element's own when that has no form."""
+        import ifcopenshell.util.element as el
+        own = el.get_type(e) if e.is_a("IfcElement") else None
+        if given in (None, ""):
+            return own if own is not None and self.formless(own) else None
+        t = self.entity(given)
+        if not t.is_a("IfcTypeObject"):
+            raise DataspatiumError("type must name a type, not the %s #%d" % (t.is_a(), t.id()))
+        if own is not None and own != t:
+            raise DataspatiumError("%s has the type %r, so its form is that one's; draw what %r is to be without a type" % (self.full_label(e), _ifc_text(own.Name) or "", _ifc_text(t.Name) or ""))
+        if self.formless(t):
+            return t
+        if own is None:
+            raise DataspatiumError("type %r has a form already; change_type gives %s that type, and define_type_from_element makes another of it" % (_ifc_text(t.Name) or "", self.full_label(e)))
+        return None
+
+    def form_classes(self, e, t):
+        """(the class of the element, the class of the type) once the type has its form from the element: a proxy, whose class is not settled, takes the other's."""
+        import ifcopenshell.util.element as el
+        if t.is_a() in self.type_classes(e.is_a()):
+            return e.is_a(), t.is_a()
+        if t.is_a("IfcBuildingElementProxyType") and not el.get_types(t):
+            return e.is_a(), self.type_class_of(e)
+        if e.is_a("IfcBuildingElementProxy"):
+            return self.class_pair(t.is_a())[0], t.is_a()
+        raise DataspatiumError("%s cannot give the %s %r its form, since IFC does not let an %s have such a type; change_class gives one of them the other's class first"
+                               % (self.full_label(e), t.is_a(), _ifc_text(t.Name) or "", e.is_a()))
+
+    def form_takers(self, e, t):
+        """The other occurrences of a type without a form: (those that get its form, those that have a shape or parts of their own and keep them)."""
+        import ifcopenshell.util.element as el
+        takes, keeps = [], []
+        for o in el.get_types(t):
+            if o != e and not _is_placeholder(o):
+                (keeps if getattr(o, "Representation", None) is not None or self.own_parts(o) or not self.movable(o) else takes).append(o)
+        return takes, keeps
+
+    def give_form(self, e, t):
+        """A type without a form given an element's, which becomes an occurrence of it; its occurrences that have none get it too."""
+        takes, keeps = self.form_takers(e, t)
+        label = self.element_label(e)
+        t = self.type_from_element(e, ref=False, into=t)
+        takes = takes if t.RepresentationMaps or self.own_parts(t) else []
+        for o in takes:
+            o.Representation = self.mapped_shape(t)
+            self.set_out(o, t, self.container(o))
+            self.touch(o)
+        self.notes.append("type %r has its form from %s%s%s" % (_ifc_text(t.Name) or "", label, "; %d other occurrences got it" % len(takes) if takes else "",
+                                                              "; %d have a form of their own and keep it: %s" % (len(keeps), _ifc_list([self.element_label(o) for o in keeps], 5)) if keeps else ""))
 
     def fill_required(self, t, e):
         """A new type's attributes that its schema requires and that are still empty: an enumeration the element's attribute of the
@@ -45450,6 +45616,12 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
         cls = str(op.get("ifc_class") or "").strip()
         if not cls:
             raise DataspatiumError("ifc_class is required: the class the elements become, such as IfcDoor")
+        elements, types = self.with_types(op)
+        tcls = None
+        if types:  # 1.140.0
+            cls, tcls = self.class_pair(cls)
+            if op.get("detach"):
+                raise DataspatiumError("a type named by itself changes its class with its elements; leave detach out")
         decl = self.check_class(cls)
         cls = decl.name()
         if not decl._is("IfcElement") or decl._is("IfcFeatureElement"):
@@ -45467,18 +45639,21 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
         if detach not in (None, True, False):
             raise DataspatiumError("detach must be true, false or null")
         schema = getattr(self.m, "schema_identifier", None) or self.m.schema
-        elements = list({e.id(): e for e in self.elements(op)}.values())
         ids = {e.id() for e in elements}
         try:
             type_classes = list(ifcopenshell.util.type.get_applicable_types(cls, schema=schema))
         except Exception:
             type_classes = []
         plan, follow = [], {}  # [(element, type or None, keep | follow | detach)], type id -> (type, its new class)
+        follow.update((t.id(), (t, tcls)) for t in types)
         for e in elements:
             label = "%s %s" % (e.is_a(), self.element_label(e))
             if self.spatial(e) or not e.is_a("IfcElement") or e.is_a("IfcFeatureElement"):
                 raise DataspatiumError("%s is not a building element: change_class takes elements, neither openings or other features nor the spatial structure" % label)
             t = el.get_type(e)
+            if t is not None and t in types:
+                plan.append((e, t, "follow"))
+                continue
             if t is None or any(t.is_a(c) for c in type_classes):
                 plan.append((e, t, "keep"))
                 continue
@@ -45497,6 +45672,8 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
                                        % (label, _ifc_text(t.Name) or "", "name every element of the type" if others else "leave detach out"))
             plan.append((e, t, "detach"))
         if predefined is not None:
+            if types:
+                self.class_value(self.schema_def().declaration_by_name(tcls), predefined)
             for e, t, how in plan:
                 target = self.schema_def().declaration_by_name(follow[t.id()][1]) if how == "follow" else decl
                 self.class_value(target, predefined)
@@ -45506,7 +45683,8 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
             fills[x.id()] = self.class_fills(x, d)
         # The step is checked; now the model changes.
         for tid, (t, tcls) in list(follow.items()):
-            t = self.reclass(t, tcls, fills[tid])
+            if t.is_a() != tcls:
+                t = self.reclass(t, tcls, fills[tid])
             follow[tid] = (t, tcls)
             if predefined is not None and hasattr(t, "PredefinedType") and _ifc_enum_items(self.schema_def().declaration_by_name(tcls)) is not None:
                 t.PredefinedType = predefined
@@ -45532,6 +45710,13 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
                 e.PredefinedType = None  # the type gives it (IFC: an occurrence's PredefinedType only when its type gives none)
             self.refit_sets(e)
             self.touch(e)
+
+    def with_types(self, op):
+        """(the elements change_class names, with the occurrences of the types it names and the parts of other types that are of them, those types) (1.140.0)."""
+        import ifcopenshell.util.element as el
+        given = list({e.id(): e for e in self.elements(op)}.values())
+        types = [t for t in given if t.is_a("IfcTypeObject")]
+        return list({e.id(): e for e in [e for e in given if e not in types] + [o for t in types for o in el.get_types(t)]}.values()), types
 
     def class_value(self, decl, value):
         """A PredefinedType checked against a class's enumeration, deprecated values refused; True when the class has one."""
@@ -46386,6 +46571,8 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
         typ = self.element_type(op, cls)
         if typ is not None and shape["profile"] is not None and self.own_parts(typ):
             raise DataspatiumError("type %r is made of parts, which are the element's shape; leave shape null" % (_ifc_text(typ.Name) or ""))
+        if typ is not None and shape["profile"] is None and self.formless(typ):  # 1.140.0
+            raise DataspatiumError("type %r has no form yet, so there is nothing to place: give shape, or draw it once and let update_type_from_element give the type its form" % (_ifc_text(typ.Name) or ""))
         depth = shape["depth"]
         layers = self.type_layers(typ) if typ is not None and cls == "IfcCovering" else None
         if layers is not None:
