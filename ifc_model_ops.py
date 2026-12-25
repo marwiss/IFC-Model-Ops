@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.135.0"
+__version__ = "1.136.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1134,6 +1134,7 @@ LIMITS = {
     "max_annotation_lines": 20,
     "max_dimension_points": 100,
     "max_property_values": 250,
+    "description_length": 2000,
     "entity_text_length": 10000,
     "max_entity_values": 10000,
     "rule_instances": 20000,
@@ -1143,7 +1144,7 @@ LIMITS = {
     "max_repair_tolerance": 0.001,
 }
 OPERATION_FIELDS = {
-    "create_storeys_and_grid": "storeys(name:200 elevation description:200 long_name:200) building grid(x_spacing x_count y_spacing y_count)",
+    "create_storeys_and_grid": "storeys(name:200 elevation description:2000 long_name:200) building grid(x_spacing x_count y_spacing y_count)",
     "define_type": "kind name:200 layers(material thickness category role:200) predefined_type material material_category operation partitioning width height lining_depth transom_offset transom_thickness threshold_depth threshold_thickness casing_depth casing_thickness panel_material member_width member_depth transom_width transom_depth panel_thickness profile(profile x y radius wall flange fillet section outer_fillet edge_radius)",
     "create_wall": "storey start end thickness height name:200 type base partition load_bearing status slant through like",
     "create_slab": "storey outline thickness name:200 type load_bearing status part_of slope(direction angle rise at) falls(drains fall depth underside) top",
@@ -1157,7 +1158,7 @@ OPERATION_FIELDS = {
     "set_classification": "ids materials profiles system code name:200 uri edition:200 source:200 dictionary_uri parents(code name:200 uri) system_description:2000 description:2000",
     "remove_classification": "ids materials profiles system code name",
     "assign": "ids storey material category container",
-    "set_material": "material category density resource(library version:200 date library_uri code name:200 uri) rename:200 description:200",
+    "set_material": "material category density resource(library version:200 date library_uri code name:200 uri) rename:200 description:2000",
     "edit_element": "id name:200 start end outline thickness height width diameter offset sill base pitch overhang lower_pitch break type slant through pitches slope(direction angle rise at) depth stair(risers riser_height tread_length thickness landing turn first angle rise max_riser tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders nosing) heights top shape(profile x y radius wall flange fillet section depth line outer_fillet edge_radius) falls(drains fall depth underside) level follow straight uncut railing(path height rail spacing panel sides inset start end wall(side distance start end rise))",
     "transform_elements": "ids dx dy dz follow",
     "delete_elements": "ids confirm contents container",
@@ -1165,7 +1166,7 @@ OPERATION_FIELDS = {
     "set_responsible_party": "organization role user_role designation contact_role contact_person",
     "set_document": "ids name identification location description revision created revised valid_from valid_until purpose remove",
     "set_group": "kind name ids predefined_type long_name:200 remove id",
-    "set_approval": "name identifier status:200 level:200 description:200 date requested_by given_by requested_by_person(given_name family_name) given_by_person(given_name family_name) ids remove",
+    "set_approval": "name identifier status:200 level:200 description:2000 date requested_by given_by requested_by_person(given_name family_name) given_by_person(given_name family_name) ids remove",
     "append_type": "library type",
     "update_type": "id library",
     "change_type": "ids type",
@@ -1191,11 +1192,12 @@ OPERATION_FIELDS = {
     "create_coverings": "ids predefined_type type thickness height side name:200 base top",
     "create_slab_opening": "slab_id outline at width length depth side name:200 stair clear_height margin diameter",
     "define_type_from_element": "id name:200",
+    "update_type_from_element": "id",
     "create_separation_line": "storey start end name:200",
     "create_terrain": "grid(origin step rows) points triangles name:200",
     "cut_terrain": "id outline level slope margin within keep earthworks",
     "grade_terrain": "id alignment path from to section sections(distance outline) slope earthworks",
-    "create_building": "name:200 long_name:200 description:200 at elevation rotation site",
+    "create_building": "name:200 long_name:200 description:2000 at elevation rotation site",
     "create_existing_building": "name:200 outline base height top status building roof(shape eaves ridge_along) mesh(points triangles)",
     "create_property_line": "outline points further_outlines boundary distances kind name:200 land_id:200",
     "copy_building": "id name:200 at elevation rotation mirror",
@@ -1211,25 +1213,25 @@ OPERATION_FIELDS = {
     "remove_drawing": "id confirm",
     "set_material_style": "material target_view target_scale curve(colour width) hatching(angle spacing colour width) fill remove surface(colour transparency reflectance roughness) remove_surface",
     "set_status": "ids status",
-    "create_phase": "name:200 identification:200 description:200 schedule predefined_type start finish sequence_after",
+    "create_phase": "name:200 identification:200 description:2000 schedule predefined_type start finish sequence_after",
     "assign_phase": "ids phase remove",
     "remove_phase": "id confirm",
     "edit_type": "id name:200 predefined_type layers(material thickness category role:200) profile(profile x y radius wall flange fillet section outer_fillet edge_radius) material material_category",
-    "create_site": "name:200 long_name:200 description:200 at elevation rotation",
+    "create_site": "name:200 long_name:200 description:2000 at elevation rotation",
     "create_grid": "name:200 container storeys rectangular(x_spacing x_count y_spacing y_count) radial(center radii angles start_angle end_angle inner outer) u_axes(tag start end arc(center radius start_angle end_angle)) v_axes(tag start end arc(center radius start_angle end_angle)) origin rotation",
     "edit_grid": "grid changes(tag move rename:200 add start end arc(center radius start_angle end_angle) remove) extend",
-    "create_dimension": "container points name:200 description:200 drawing",
-    "create_spatial": "ifc_class parent name:200 long_name:200 description:200 predefined_type object_type:200 usage_type at elevation rotation outline height",
+    "create_dimension": "container points name:200 description:2000 drawing",
+    "create_spatial": "ifc_class parent name:200 long_name:200 description:2000 predefined_type object_type:200 usage_type at elevation rotation outline height",
     "set_entity_attributes": "id attributes",
     "add_to_assembly": "whole ids move",
-    "create_group": "ifc_class name:200 description:200 object_type:200 long_name:200 predefined_type ids parent spatial origin_port",
+    "create_group": "ifc_class name:200 description:2000 object_type:200 long_name:200 predefined_type ids parent spatial origin_port",
     "create_port": "element name:200 flow_direction predefined_type system_type object_type:200 at",
     "connect_ports": "port other realizing_element remove",
     "normalize_georeference": "crs eastings northings height rotation",
     "attach_fill": "ids host",
     "rebase_coordinates": "point conversion crs confirm",
     "merge_storeys": "ids into confirm",
-    "edit_storey": "storey name:200 description:200 long_name:200 elevation contents",
+    "edit_storey": "storey name:200 description:2000 long_name:200 elevation contents",
     "adopt_guids": "pairs(id global_id) library by distance ids confirm",
     "renew_guids": "ids confirm",
     "remove_representation": "ids identifier empty confirm",
@@ -1242,38 +1244,38 @@ OPERATION_FIELDS = {
     "move_spatial": "id parent keep_place",
     "join_walls": "ids join ends corners(walls join through)",
     "clip_elements": "ids by keep remove",
-    "create_work_schedule": "name:200 identification:200 description:200 predefined_type start finish plan",
-    "create_task": "schedule parent name:200 identification:200 description:200 predefined_type milestone start finish duration worktime after procedures",
+    "create_work_schedule": "name:200 identification:200 description:2000 predefined_type start finish plan",
+    "create_task": "schedule parent name:200 identification:200 description:2000 predefined_type milestone start finish duration worktime after procedures",
     "set_task_time": "task start finish duration worktime completion actual_start actual_finish recurrence(type interval months days weekdays position occurrences)",
     "link_tasks": "from to type lag worktime remove",
     "move_task": "task parent schedule before",
-    "create_cost_schedule": "name:200 identification:200 description:200 predefined_type status:200 currency",
-    "create_cost_item": "schedule parent name:200 identification:200 description:200 values(amount category:200 unit_basis(value unit)) quantities(name:200 value unit)",
+    "create_cost_schedule": "name:200 identification:200 description:2000 predefined_type status:200 currency",
+    "create_cost_item": "schedule parent name:200 identification:200 description:2000 values(amount category:200 unit_basis(value unit)) quantities(name:200 value unit)",
     "assign_cost": "item ids quantity_name remove",
     "set_units": "length area volume angle pressure currency convert",
     "create_context": "type identifier:200 target_view parent precision",
     "set_true_north": "angle",
     "assign_actor": "ids organization role user_role person(given_name family_name) remove",
     "create_elements": "operation common items",
-    "create_geographic_element": "name:200 description:200 object_type:200 predefined_type points triangles outline path width tree(at height crown trunk)",
+    "create_geographic_element": "name:200 description:2000 object_type:200 predefined_type points triangles outline path width tree(at height crown trunk)",
     "edit_curtain_wall": "id lines(direction line at remove) panels(bay row type ifc_class)",
-    "edit_cost_item": "item parent schedule before name:200 identification:200 description:200 values(amount category:200 unit_basis(value unit)) quantities(name:200 value unit)",
+    "edit_cost_item": "item parent schedule before name:200 identification:200 description:2000 values(amount category:200 unit_basis(value unit)) quantities(name:200 value unit)",
     "remove_cost_item": "item nested confirm",
-    "create_work_calendar": "name:200 identification:200 description:200 predefined_type work_times(name:200 weekdays hours(start finish) start finish) days_off(name:200 start finish yearly)",
-    "edit_work_calendar": "calendar name:200 identification:200 description:200 predefined_type work_times(name:200 weekdays hours(start finish) start finish) days_off(name:200 start finish yearly)",
+    "create_work_calendar": "name:200 identification:200 description:2000 predefined_type work_times(name:200 weekdays hours(start finish) start finish) days_off(name:200 start finish yearly)",
+    "edit_work_calendar": "calendar name:200 identification:200 description:2000 predefined_type work_times(name:200 weekdays hours(start finish) start finish) days_off(name:200 start finish yearly)",
     "assign_work_calendar": "calendar ids remove",
     "move_opening": "id wall_id offset sill",
     "flip_fill": "ids flip",
     "swap_fill": "id fill type width height sill side name:200 operation",
     "update_coverings": "ids height under_slab from_foot thickness",
-    "set_constituents": "set name:200 description:200 constituents(name:200 material fraction category:200 description:200) ids",
+    "set_constituents": "set name:200 description:2000 constituents(name:200 material fraction category:200 description:2000) ids",
     "set_clearance": "id box(x y depth at) name:200",
-    "set_shape_aspect": "id name:200 description:200 items remove",
+    "set_shape_aspect": "id name:200 description:2000 items remove",
     "set_surface_texture": "id image extent(origin width height rotation) coordinates repeat remove",
     "create_plan_symbols": "ids replace remove",
     "edit_array": "id count step rows(count step) confirm",
-    "assign_layer": "ids name:255 description:255 identifier:255",
-    "edit_layer": "layer name:255 description:255 identifier:255 merge",
+    "assign_layer": "ids name:255 description:2000 identifier:255",
+    "edit_layer": "layer name:255 description:2000 identifier:255 merge",
     "remove_layer": "layer",
     "set_face_style": "id faces colour transparency remove",
     "split_segment": "id at gap",
@@ -1288,22 +1290,22 @@ OPERATION_FIELDS = {
     "parts_to_layers": "ids lose",
     "create_reinforcing_bar": "storey path diameter mandrel mark:200 shape_code:200 parameters count spacing direction surface predefined_type material part_of name:200",
     "create_stirrups": "id spacing diameter mandrel mark:200 shape_code:200 parameters cover hook start end surface predefined_type material part_of name:200",
-    "create_alignment": "name:255 description:255 start direction horizontal(type length start_radius end_radius gravity_height turn) start_height vertical(type length start_gradient end_gradient) cant(type length left right) rail_head_distance start_station",
-    "edit_alignment": "id name:255 description:255 start direction horizontal(type length start_radius end_radius gravity_height turn) start_height vertical(type length start_gradient end_gradient) cant(type length left right) rail_head_distance",
+    "create_alignment": "name:255 description:2000 start direction horizontal(type length start_radius end_radius gravity_height turn) start_height vertical(type length start_gradient end_gradient) cant(type length left right) rail_head_distance start_station",
+    "edit_alignment": "id name:255 description:2000 start direction horizontal(type length start_radius end_radius gravity_height turn) start_height vertical(type length start_gradient end_gradient) cant(type length left right) rail_head_distance",
     "set_stationing": "id referents(distance station incoming_station name:255 increasing)",
     "place_along": "ids alignment distance station spacing offset_lateral offset_vertical rotation follow",
     "compute_space_boundaries": "spaces level",
-    "create_structural_model": "name:200 description:200 predefined_type building",
-    "create_structural_connection": "model name:200 description:200 at support(x y z rx ry rz) members",
-    "create_structural_member": "model name:200 description:200 start end axis start_release end_release outline thickness predefined_type element node_names",
-    "create_load_group": "model name:200 description:200 type action_type action_source coefficient purpose:200 self_weight groups(id factor)",
-    "create_structural_load": "on group name:200 description:200 force end_force moment distance coordinates projected",
-    "edit_structural_item": "id name:200 description:200 at support(x y z rx ry rz) predefined_type axis start_release end_release thickness element force end_force moment distance coordinates projected group action_type action_source coefficient purpose:200 self_weight groups(id factor)",
-    "create_resource": "name:200 kind identification:200 description:200 predefined_type parent tasks work usage quantity(value unit) costs(amount category:200 unit_basis(value unit))",
-    "edit_resource": "resource name:200 identification:200 description:200 work usage quantity(value unit) costs(amount category:200 unit_basis(value unit))",
+    "create_structural_model": "name:200 description:2000 predefined_type building",
+    "create_structural_connection": "model name:200 description:2000 at support(x y z rx ry rz) members",
+    "create_structural_member": "model name:200 description:2000 start end axis start_release end_release outline thickness predefined_type element node_names",
+    "create_load_group": "model name:200 description:2000 type action_type action_source coefficient purpose:200 self_weight groups(id factor)",
+    "create_structural_load": "on group name:200 description:2000 force end_force moment distance coordinates projected",
+    "edit_structural_item": "id name:200 description:2000 at support(x y z rx ry rz) predefined_type axis start_release end_release thickness element force end_force moment distance coordinates projected group action_type action_source coefficient purpose:200 self_weight groups(id factor)",
+    "create_resource": "name:200 kind identification:200 description:2000 predefined_type parent tasks work usage quantity(value unit) costs(amount category:200 unit_basis(value unit))",
+    "edit_resource": "resource name:200 identification:200 description:2000 work usage quantity(value unit) costs(amount category:200 unit_basis(value unit))",
     "assign_resource": "resource tasks remove",
-    "create_objective": "name:200 description:200 source:200 grade qualifier aggregator intent:200 creating_actor standard(identification:200 name:200 edition:200 location status) metrics(name:200 benchmark value unit source:200 property(set name:200)) ids",
-    "edit_objective": "objective name:200 description:200 source:200 grade qualifier aggregator intent:200 creating_actor standard(identification:200 name:200 edition:200 location status) metrics(name:200 benchmark value unit source:200 property(set name:200))",
+    "create_objective": "name:200 description:2000 source:200 grade qualifier aggregator intent:200 creating_actor standard(identification:200 name:200 edition:200 location status) metrics(name:200 benchmark value unit source:200 property(set name:200)) ids",
+    "edit_objective": "objective name:200 description:2000 source:200 grade qualifier aggregator intent:200 creating_actor standard(identification:200 name:200 edition:200 location status) metrics(name:200 benchmark value unit source:200 property(set name:200))",
     "assign_objective": "objective ids remove",
     "remove_objective": "objective confirm",
     "add_classification": "system edition:200 source:200 dictionary_uri system_description:2000",
@@ -1312,29 +1314,29 @@ OPERATION_FIELDS = {
     "release_assemblies": "ids",
     "split_slab": "id line across drains",
     "reference_elements": "ids structures remove",
-    "set_performance_history": "name:200 ids identification:200 description:200 life_cycle_phase consumption(kind unit origin values(year month value)) source(name:255 identification:255 location description:255)",
+    "set_performance_history": "name:200 ids identification:200 description:2000 life_cycle_phase consumption(kind unit origin values(year month value)) source(name:255 identification:255 location description:2000)",
     "set_service_life": "ids years source:2000",
-    "copy_work_schedule": "schedule name:200 identification:200 description:200 predefined_type progress",
+    "copy_work_schedule": "schedule name:200 identification:200 description:2000 predefined_type progress",
     "edit_property_line": "id outline points further_outlines boundary distances name:200",
     "edit_port": "port name:200 flow_direction predefined_type system_type object_type:200 at connected along",
     "change_group_class": "ids ifc_class predefined_type object_type:200",
-    "relate_interference": "element other interference_type implied_order name:200 description:200 remove",
+    "relate_interference": "element other interference_type implied_order name:200 description:2000 remove",
     "set_library": "ids library identification name location remove",
-    "create_line": "name:200 points element description:200 object_type:200",
+    "create_line": "name:200 points element description:2000 object_type:200",
     "set_line_events": "id superelevation(distance side value transition name:255) width(distance side value transition name:255) edges(side name:255)",
-    "create_surface_feature": "name:200 element kind faces length object_type:200 description:200",
-    "create_pavement": "ids name:200 kind object_type:200 description:200",
+    "create_surface_feature": "name:200 element kind faces length object_type:200 description:2000",
+    "create_pavement": "ids name:200 kind object_type:200 description:2000",
     "split_along": "id at",
     "array_along": "id alignment count spacing distance station offset_lateral offset_vertical rotation follow outer_offset",
-    "create_surface_layer": "storey ifc_class predefined_type object_type:200 name:200 surface(points triangles) underside thickness length description:200",
+    "create_surface_layer": "storey ifc_class predefined_type object_type:200 name:200 surface(points triangles) underside thickness length description:2000",
     "mark_junction": "part lines(alignment distance)",
-    "edit_surface_feature": "id faces length name:200 description:200",
+    "edit_surface_feature": "id faces length name:200 description:2000",
     "edit_sections": "id sections(distance outline holes)",
     "edit_surface_layer": "id surface(points triangles) thickness underside length",
-    "create_annotation": "name:200 kind points faces element description:200 object_type:200",
+    "create_annotation": "name:200 kind points faces element description:2000 object_type:200",
     "fill_wall_opening": "id status type load_bearing name:200",
-    "create_action_request": "name:200 identification:200 description:200 long_description predefined_type status:200 ids",
-    "create_project_order": "name:200 identification:200 description:200 long_description predefined_type status:200 ids requests tasks",
+    "create_action_request": "name:200 identification:200 description:2000 long_description predefined_type status:200 ids",
+    "create_project_order": "name:200 identification:200 description:2000 long_description predefined_type status:200 ids requests tasks",
 }
 # ---- the operations' fields: end ----
 
@@ -5124,13 +5126,18 @@ class _Schedules:
             raise DataspatiumError("name is the %s's name, 1 to %d characters" % (what, self.IFC_TEXT))
         return name
 
+    @staticmethod
+    def longest(key):
+        """The longest text of a field: a description is an IfcText, which IFC sets no limit for (1.136.0), the others IfcLabel and IfcIdentifier."""
+        return LIMITS["description_length" if key == "description" else "attribute_length"]
+
     def own_texts(self, op, *keys):
         """The texts of a step, None for what is null or blank."""
         out = []
         for key in keys:
             text = str(op.get(key) or "").strip() or None
-            if text is not None and len(text) > self.IFC_TEXT:
-                raise DataspatiumError("%s is at most %d characters" % (key, self.IFC_TEXT))
+            if text is not None and len(text) > self.longest(key):
+                raise DataspatiumError("%s is at most %d characters" % (key, self.longest(key)))
             out.append(text)
         return out
 
@@ -7263,7 +7270,7 @@ class _Landscape:
         for key, form in (("triangles", "points"), ("width", "path")):
             if (op.get(key) is not None) != (form in forms):
                 raise DataspatiumError("%s goes with %s" % (key, form))
-        object_type, description = (str(op.get(k) or "").strip()[:200] or None for k in ("object_type", "description"))
+        object_type, description = (str(op.get(k) or "").strip()[:self.longest(k)] or None for k in ("object_type", "description"))
         kind = str(op.get("predefined_type") or "").strip().upper() or ("USERDEFINED" if object_type else "NOTDEFINED")
         if kind == "TERRAIN":
             raise DataspatiumError("the ground itself is create_terrain's")
@@ -10375,7 +10382,7 @@ class _Constituents:
                 if fraction > 1.0:
                     raise DataspatiumError("%s: fraction is a share of the whole, more than 0 and at most 1" % where)
                 total += fraction
-            texts = {k: (str(c[k]).strip()[:255] or None) if c.get(k) is not None else None for k in ("category", "description")}
+            texts = {k: (str(c[k]).strip()[:self.longest(k)] or None) if c.get(k) is not None else None for k in ("category", "description")}
             out.append(dict(texts, name=name, material=material, fraction=fraction))
         if total > 1.0 + 1e-6:
             raise DataspatiumError("the fractions add up to %g; together they are at most 1" % round(total, 6))
@@ -10405,7 +10412,7 @@ class _Constituents:
         elif name is not None:
             s.Name = name
         if op.get("description") is not None:
-            s.Description = str(op["description"]).strip()[:255] or None
+            s.Description = str(op["description"]).strip()[:self.longest("description")] or None
         if parts is not None:
             old = {_ifc_text(c.Name): c for c in (s.MaterialConstituents or ())}
             now = []
@@ -10490,14 +10497,14 @@ class _Constituents:
         elif not isinstance(given, list) or not given or any(isinstance(i, bool) or not isinstance(i, int) or not 1 <= i <= len(have) for i in given) or len(set(given)) != len(given):
             raise DataspatiumError("items must be places in the Body of %s, each once, from 1 to %d" % (self.element_label(e), len(have)))
         if op.get("description") is not None and aspect is not None:
-            aspect.Description = str(op["description"]).strip()[:255] or None
+            aspect.Description = str(op["description"]).strip()[:self.longest("description")] or None
         if given is not None:
             chosen = [have[i - 1] for i in given]
             for a in aspects:
                 if a != aspect:
                     self.thin_aspect(a, chosen, name)
             if aspect is None:
-                aspect = self.m.create_entity("IfcShapeAspect", Name=name, Description=str(op.get("description") or "").strip()[:255] or None, ProductDefinitional=True, PartOfProductDefinitionShape=home,
+                aspect = self.m.create_entity("IfcShapeAspect", Name=name, Description=str(op.get("description") or "").strip()[:self.longest("description")] or None, ProductDefinitional=True, PartOfProductDefinitionShape=home,
                                               ShapeRepresentations=[self.m.createIfcShapeRepresentation(body.ContextOfItems, "Body", body.RepresentationType, chosen)])
             else:
                 rep = next((r for r in aspect.ShapeRepresentations if (r.RepresentationIdentifier or "") == "Body"), None)
@@ -11604,7 +11611,7 @@ class _Alignments:
         spec = self.alignment_spec(op, None)
         station = None if op.get("start_station") is None else _cs_num(op, "start_station")
         e = self.root("IfcAlignment", name)
-        e.Description = str(op.get("description") or "").strip()[:255] or None
+        e.Description = str(op.get("description") or "").strip()[:self.longest("description")] or None
         e.PredefinedType = "NOTDEFINED"
         e.ObjectPlacement = self.placement(None, 0, 0, 0)
         ifcopenshell.api.aggregate.assign_object(self.m, products=[e], relating_object=projects[0])
@@ -11630,7 +11637,7 @@ class _Alignments:
                 raise DataspatiumError("the model has another alignment named %r" % name)
             e.Name = name
         if op.get("description") is not None:
-            e.Description = str(op["description"]).strip()[:255] or None
+            e.Description = str(op["description"]).strip()[:self.longest("description")] or None
         parts = {"horizontal": ("start", "direction", "horizontal"), "vertical": ("start_height", "vertical"), "cant": ("rail_head_distance", "cant")}
         given = [k for k, keys in parts.items() if any(op.get(x) is not None for x in keys)]
         if not given:
@@ -15981,8 +15988,6 @@ class _Layers:
     """Presentation layers (IfcPresentationLayerAssignment) given to elements, renamed and taken away (1.61.0, catalogue 1.52.0). A layer is
     its name: assignments of the same name are one layer, whose shapes are hung on it as whole representations."""
 
-    MAX_LAYER_TEXT = 255
-
     def layers_named(self, name):
         return [a for a in self.m.by_type("IfcPresentationLayerAssignment") if (_ifc_text(a.Name) or "") == name]
 
@@ -16002,8 +16007,8 @@ class _Layers:
 
     def layer_text(self, op, key):
         text = str(op.get(key) or "").strip()
-        if len(text) > self.MAX_LAYER_TEXT:
-            raise DataspatiumError("%s is at most %d characters" % (key, self.MAX_LAYER_TEXT))
+        if len(text) > self.longest(key):
+            raise DataspatiumError("%s is at most %d characters" % (key, self.longest(key)))
         return text
 
     def leave_layers(self, items):
@@ -25704,6 +25709,10 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         layers_to_parts {ids, layers}: walls of layers built up in parts, a frame, insulation, sheets,
             cladding and what else each layer is, by a rule per layer.
         parts_to_layers {ids, lose}: such walls taken back to one body of layers; what would be lost is told first.
+
+    Since 1.136.0 (catalogue 1.115.0):
+        update_type_from_element {id}: a type made of parts made as one of its occurrences is, and the others follow but for what is their own;
+            type_update_facts tells a form what it would do.
     """
 
     CREATES = ("create_wall", "fill_wall_opening", "create_line", "create_annotation", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "create_surface_layer", "array_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification", "create_action_request", "create_project_order")
@@ -26610,7 +26619,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         (LongName), recommendation 2 of the Praxi study; on a storey that exists already only what differs is set, and it is changed."""
         changed = False
         for key, attribute in (("description", "Description"), ("long_name", "LongName")):
-            value = str(s.get(key) or "").strip()[:255]
+            value = str(s.get(key) or "").strip()[:self.longest(key)]
             if value and getattr(storey, attribute, None) != value:
                 setattr(storey, attribute, value)
                 changed = True
@@ -29172,8 +29181,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 raise DataspatiumError("item %d gives no attribute to set" % i)
             names = {a.name() for a in self.schema_def().declaration_by_name(e.is_a()).all_attributes()}
             for key, attr, value in given:
-                if not isinstance(value, str) or len(value.strip()) > self.IFC_TEXT:
-                    raise DataspatiumError("%s: %s is a text of at most %d characters" % (label, key, self.IFC_TEXT))
+                if not isinstance(value, str) or len(value.strip()) > self.longest(key):
+                    raise DataspatiumError("%s: %s is a text of at most %d characters" % (label, key, self.longest(key)))
                 if attr not in names:
                     hint = "; give it a property with set_properties" if attr == "Tag" else ""
                     raise DataspatiumError("%s has no %s%s" % (label, attr, hint))
@@ -29752,8 +29761,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         resource = self.resource_of(op.get("resource"))
         rename, description = op.get("rename"), op.get("description")  # catalogue 1.32.0
         for key, value in (("rename", rename), ("description", description)):
-            if value is not None and (not isinstance(value, str) or len(value) > self.IFC_TEXT or (key == "rename" and not value.strip())):
-                raise DataspatiumError("%s is a text of %s to %d characters, or null" % (key, "1" if key == "rename" else "0", self.IFC_TEXT))
+            if value is not None and (not isinstance(value, str) or len(value) > self.longest(key) or (key == "rename" and not value.strip())):
+                raise DataspatiumError("%s is a text of %s to %d characters, or null" % (key, "1" if key == "rename" else "0", self.longest(key)))
         rename = rename.strip() if rename is not None else None
         if category is None and density is None and resource is None and rename is None and description is None:
             raise DataspatiumError("give a category, a density, a resource, a new name, a description or more of them")
@@ -33424,7 +33433,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             raise DataspatiumError("the placement of %s cannot be followed, so the pavement cannot be placed" % self.full_label(courses[0]))
         e = self.root("IfcPavement", name)
         e.ObjectType = str(op.get("object_type") or "").strip()[:self.IFC_TEXT] or None
-        e.Description = str(op.get("description") or "").strip()[:self.IFC_TEXT] or None
+        e.Description = str(op.get("description") or "").strip()[:self.longest("description")] or None
         try:
             self.element_predefined(e, None, op.get("kind"))
         except DataspatiumError:
@@ -33466,7 +33475,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         low = [round(min(c[k] for c in both), 9) + 0.0 for k in range(3)]
         e = self.root(cls, name)
         e.ObjectType = str(op.get("object_type") or "").strip()[:self.IFC_TEXT] or None
-        e.Description = str(op.get("description") or "").strip()[:self.IFC_TEXT] or None
+        e.Description = str(op.get("description") or "").strip()[:self.longest("description")] or None
         try:
             self.element_predefined(e, None, op.get("predefined_type"))
         except DataspatiumError:
@@ -35810,7 +35819,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         b = self.root("IfcBuilding", name)
         b.CompositionType = "ELEMENT"
         for key, attribute in (("long_name", "LongName"), ("description", "Description")):
-            value = str(op.get(key) or "").strip()[:self.IFC_TEXT]
+            value = str(op.get(key) or "").strip()[:self.longest(key)]
             if value:
                 setattr(b, attribute, value)
         b.ObjectPlacement = self.project_placement(site.ObjectPlacement, x, y, z, angle)
@@ -35840,7 +35849,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         site = self.root("IfcSite", name)
         site.CompositionType = "ELEMENT"
         for key, attribute in (("long_name", "LongName"), ("description", "Description")):
-            value = str(op.get(key) or "").strip()[:self.IFC_TEXT]
+            value = str(op.get(key) or "").strip()[:self.longest(key)]
             if value:
                 setattr(site, attribute, value)
         a = math.radians(angle)
@@ -36025,7 +36034,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             if "CompositionType" in attributes:
                 e.CompositionType = "PARTIAL" if partial else "ELEMENT"
             for key, attribute in (("long_name", "LongName"), ("description", "Description"), ("object_type", "ObjectType")):
-                value = str(op.get(key) or "").strip()[:self.IFC_TEXT]
+                value = str(op.get(key) or "").strip()[:self.longest(key)]
                 if value:
                     setattr(e, attribute, value)
             if predefined:
@@ -36734,7 +36743,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             raise DataspatiumError("a line needs a name")
         pts = self.dimension_points(op.get("points"), self.MAX_OUTLINE, "line")
         product, home = self.line_belongs(op.get("element"))
-        said = {k: str(op.get(k) or "").strip()[:self.IFC_TEXT] or None for k in ("description", "object_type")}
+        said = {k: str(op.get(k) or "").strip()[:self.longest(k)] or None for k in ("description", "object_type")}
         x0, y0, z0 = pts[0]
         e = self.root("IfcAnnotation", name)
         e.Description, e.ObjectType = said["description"], said["object_type"]
@@ -36775,7 +36784,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 points.append(tuple(float(c) for c in p))
             at = points[0]
         product, home = self.line_belongs(op.get("element"))
-        said = {k: str(op.get(k) or "").strip()[:self.IFC_TEXT] or None for k in ("description", "object_type")}
+        said = {k: str(op.get(k) or "").strip()[:self.longest(k)] or None for k in ("description", "object_type")}
         e = self.root("IfcAnnotation", name)
         e.Description, e.ObjectType = said["description"], said["object_type"]
         if _ifc_enum_items(self.check_class("IfcAnnotation")) is not None:
@@ -36926,7 +36935,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             raise DataspatiumError("%s adheres to no element, so there is nothing to place its new shape in" % self.full_label(e))
         if _cs_placement(getattr(host, "ObjectPlacement", None)) is None:
             raise DataspatiumError("the placement of %s cannot be followed, so nothing can be placed on it" % self.full_label(host))
-        said = {k: str(op.get(k)).strip()[:self.IFC_TEXT] for k in ("name", "description") if op.get(k) is not None}
+        said = {k: str(op.get(k)).strip()[:self.longest(k)] for k in ("name", "description") if op.get(k) is not None}
         if said.get("name") == "":
             raise DataspatiumError("a surface feature needs a name")
         length = None if op.get("length") is None else _cs_num(op, "length", positive=True)
@@ -36963,7 +36972,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             raise DataspatiumError("element is what the feature lies on, an element such as a pavement or a slab, not %s" % self.full_label(host))
         if _cs_placement(getattr(host, "ObjectPlacement", None)) is None:
             raise DataspatiumError("the placement of %s cannot be followed, so nothing can be placed on it" % self.full_label(host))
-        said = {k: str(op.get(k) or "").strip()[:self.IFC_TEXT] or None for k in ("description", "object_type")}
+        said = {k: str(op.get(k) or "").strip()[:self.longest(k)] or None for k in ("description", "object_type")}
         kind = str(op.get("kind") or "").strip().upper()
         if not kind:
             raise DataspatiumError("kind says what the feature is, such as LINEMARKING")
@@ -37017,7 +37026,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 raise DataspatiumError("the drawing #%d %r states no view and scale to draw the dimension in: give it target_view and target_scale with update_drawing first" % (drawing.id(), _ifc_text(drawing.Name) or ""))
         pts = self.dimension_points(op.get("points"))
         name = str(op.get("name") or "").strip()[:self.IFC_TEXT] or None
-        description = str(op.get("description") or "").strip()[:self.IFC_TEXT] or None
+        description = str(op.get("description") or "").strip()[:self.longest("description")] or None
         x0, y0, z0 = pts[0]
         flat = all(abs(p[2] - z0) <= self.FLAT for p in pts)
         e = self.root("IfcAnnotation", name or "")
@@ -38498,7 +38507,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         import ifcopenshell.guid
         import re
         text = lambda key, n=LIMITS["document_text_length"]: str(op.get(key) or "").strip()[:n] or None  # noqa: E731
-        name, location, ident, about = text("name"), text("location", LIMITS["location_length"]), text("identification"), text("description")
+        name, location, ident, about = text("name"), text("location", LIMITS["location_length"]), text("identification"), text("description", LIMITS["description_length"])
         if location is not None and not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:\S+$", location):
             raise DataspatiumError("location must be an address (a URI such as https://...), or null")
         if not name and not ident and not location:
@@ -40521,7 +40530,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 cls, schema.name(), " or make an IfcDistributionSystem or " + self.built_system() if cls == "IfcSystem" and self.m.schema != "IFC2X3" else ""))
         texts = {}
         for key, attribute in (("description", "Description"), ("object_type", "ObjectType"), ("long_name", "LongName")):
-            value = str(op.get(key) or "").strip()[:self.IFC_TEXT]
+            value = str(op.get(key) or "").strip()[:self.longest(key)]
             if value and attribute not in attributes:
                 raise DataspatiumError("%s has no %s in %s; leave %s null" % (cls, attribute, schema.name(), key))
             if value:
@@ -40881,7 +40890,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         if a == b:
             raise DataspatiumError("an element cannot interfere with itself")
         kind = str(op.get("interference_type") or "").strip()[:self.IFC_TEXT] or None
-        name, description = (str(op.get(k) or "").strip()[:self.IFC_TEXT] or None for k in ("name", "description"))
+        name, description = (str(op.get(k) or "").strip()[:self.longest(k)] or None for k in ("name", "description"))
         order = op.get("implied_order")
         if order not in (None, True, False):
             raise DataspatiumError("implied_order must be true, false or null")
@@ -40964,7 +40973,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         if not name:
             raise DataspatiumError("name is required: the approval's name, such as Release of control area B2")
         identifier = text("identifier")
-        status, level, description = text("status"), text("level"), text("description")
+        status, level, description = text("status"), text("level"), text("description", LIMITS["description_length"])
         date = text("date", 10)
         if date is not None and not re.match(r"^\d{4}-\d{2}-\d{2}$", date):
             raise DataspatiumError("date must be YYYY-MM-DD, or null")
@@ -41316,8 +41325,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         identification = str(op.get("identification") or "").strip() or None
         description = str(op.get("description") or "").strip() or None
         for key, value in (("identification", identification), ("description", description)):
-            if value is not None and len(value) > self.IFC_TEXT:
-                raise DataspatiumError("%s is at most %d characters" % (key, self.IFC_TEXT))
+            if value is not None and len(value) > self.longest(key):
+                raise DataspatiumError("%s is at most %d characters" % (key, self.longest(key)))
         kind = str(op.get("predefined_type") or "").strip().upper()
         if kind not in self.TASK_TYPES:
             raise DataspatiumError("predefined_type must be one of %s (IFC's IfcTaskTypeEnum)" % ", ".join(self.TASK_TYPES))
@@ -43293,18 +43302,23 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             self.type_parts_of(t, e, parts)
         return t
 
-    def fill_origin(self, e, parts):
-        """A door or window drawn as parts and standing by itself given the origin and the size that one in an opening has: its x along its width from the
-        left, its y from the front of its frame, its z from its foot, OverallWidth and OverallHeight; its parts stay where they are. The frame is the deepest of
-        the parts that are as high as it: (its depth, its thickness) in metres, for the type's lining. None for one in an opening, or that cannot be measured."""
-        if getattr(e, "FillsVoids", None):
-            return None
+    def part_boxes(self, e, parts):
+        """The box of each part of a whole that has a shape, all the way down: [(low, high)] along the x, y and z of the whole's placement, in file units."""
         leaves = lambda p: [x for q in self.own_parts(p) for x in leaves(q)] if self.own_parts(p) else [p]  # noqa: E731
         here, found = _cs_invert(_cs_placement(e.ObjectPlacement)), []
         for p in (x for q in parts for x in leaves(q)):
             pts = [_cs_at(here, [c / self.scale for c in q]) for q in self.world_points(p)]
             if pts:
                 found.append([(min(c), max(c)) for c in zip(*pts)])
+        return found
+
+    def fill_origin(self, e, parts):
+        """A door or window drawn as parts and standing by itself given the origin and the size that one in an opening has: its x along its width from the
+        left, its y from the front of its frame, its z from its foot, OverallWidth and OverallHeight; its parts stay where they are. The frame is the deepest of
+        the parts that are as high as it: (its depth, its thickness) in metres, for the type's lining. None for one in an opening, or that cannot be measured."""
+        if getattr(e, "FillsVoids", None):
+            return None
+        found = self.part_boxes(e, parts)
         if not found:
             return None
         whole = [(min(b[k][0] for b in found), max(b[k][1] for b in found)) for k in range(3)]
@@ -43379,19 +43393,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         name tells an occurrence's parts apart."""
         import ifcopenshell.guid
         import ifcopenshell.util.element as el
-        made = {}
-        for p in parts:
-            if el.get_type(p) is not None:
-                continue
-            key = self.part_print(p)
-            if key in made:
-                self.follow_type(p, made[key])
-                continue
-            cls = self.type_class_of(p)
-            taken = {str(x.Name or "").strip().lower() for x in self.m.by_type(cls)}
-            base = re.sub(r"\s+\d+$", "", str(p.Name or "").strip()) or p.is_a()[3:]
-            name = next(n for n in [base] + ["%s %d" % (base, k) for k in range(2, len(taken) + 3)] if n.lower() not in taken)
-            made[key] = self.type_from_element(p, name, ref=False)
+        self.type_loose(parts)
         names, seen = [str(p.Name or "").strip() or p.is_a()[3:] for p in parts], set()
         for n in [n for n in dict.fromkeys(names) if names.count(n) > 1]:
             k = 0
@@ -43406,17 +43408,39 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 p.Name = name
                 self.touch(p)
                 seen.add(p.id())
-            h = self.root(p.is_a(), name)
-            h.ObjectPlacement = self.placement(None, 0, 0, 0)
-            self.set_local(h.ObjectPlacement, _cs_compose(back, _cs_placement(p.ObjectPlacement)))
-            self.fill_required(h, p)
-            self.relate_type(h, el.get_type(p))
-            holders.append(h)
+            holders.append(self.placeholder(p, name, back))
         self.m.create_entity("IfcRelAggregates", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingObject=t, RelatedObjects=holders)
         for p, h in zip(parts, holders):
             self.tie_part(p, h)
         self.notes.append("type %s is made of %d parts, of %d types%s" % (_ifc_text(t.Name), len(parts), len({el.get_type(h).id() for h in holders}),
                                                                         "; %d parts of the same name were numbered" % len(seen) if seen else ""))
+
+    def type_loose(self, parts):
+        """Each part without a type given one, alike parts the same, named after the first."""
+        import ifcopenshell.util.element as el
+        made = {}
+        for p in parts:
+            if el.get_type(p) is not None:
+                continue
+            key = self.part_print(p)
+            if key in made:
+                self.follow_type(p, made[key])
+                continue
+            cls = self.type_class_of(p)
+            taken = {str(x.Name or "").strip().lower() for x in self.m.by_type(cls)}
+            base = re.sub(r"\s+\d+$", "", str(p.Name or "").strip()) or p.is_a()[3:]
+            name = next(n for n in [base] + ["%s %d" % (base, k) for k in range(2, len(taken) + 3)] if n.lower() not in taken)
+            made[key] = self.type_from_element(p, name, ref=False)
+
+    def placeholder(self, p, name, back):
+        """The part of a type that stands for the part p of an occurrence, whose inverted placement is back: its class, type and place, without a shape."""
+        import ifcopenshell.util.element as el
+        h = self.root(p.is_a(), name)
+        h.ObjectPlacement = self.placement(None, 0, 0, 0)
+        self.set_local(h.ObjectPlacement, _cs_compose(back, _cs_placement(p.ObjectPlacement)))
+        self.fill_required(h, p)
+        self.relate_type(h, el.get_type(p))
+        return h
 
     def follow_type(self, e, t):
         """An element of the same shape and material as a type's made an occurrence of it: it maps the type's shape, or its parts are tied to the type's."""
@@ -43459,12 +43483,12 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         else:
             rel.RelatedObjects = list(rel.RelatedObjects) + [p]
 
-    def set_out(self, e, t, storey):
-        """The parts of a new occurrence of a type made of parts, all the way down: one for each placeholder, of its class, name and type, where it stands in the
+    def set_out(self, e, t, storey, only=None):
+        """The parts of a new occurrence of a type made of parts (or those of `only`), all the way down: one for each placeholder, of its class, name and type, where it stands in the
         type, with the shape mapped from its own type. How many were made."""
         import ifcopenshell.util.element as el
         count, parts = 0, []
-        for h in self.own_parts(t):
+        for h in self.own_parts(t) if only is None else only:
             own = el.get_type(h)
             p = self.root(h.is_a(), h.Name)
             for a in ("Description", "Tag", "ObjectType", "PredefinedType"):
@@ -43484,6 +43508,262 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 self.tie_part(p, h)
             count += 1 + (self.set_out(p, own, storey) if own is not None and self.own_parts(own) else 0)
         return count
+
+    # -- a type made of parts that follows one of its occurrences (1.136.0; Dataspatium's P-2636)
+    SAME_PLACE = 1e-4  # metres, and the sine of an angle: a part closer to its place in the type than this stands there
+
+    def stands_as(self, a, b):
+        """Whether two placements relative to a whole are the same place."""
+        return max(abs(x - y) for p, q in zip(a[:3], b[:3]) for x, y in zip(p, q)) <= self.SAME_PLACE and max(abs(x - y) for x, y in zip(a[3], b[3])) * self.scale <= self.SAME_PLACE
+
+    @staticmethod
+    def place_in(p, whole):
+        """A part's placement relative to its whole."""
+        return _cs_compose(_cs_invert(_cs_placement(whole.ObjectPlacement)), _cs_placement(p.ObjectPlacement))
+
+    def tied_parts(self, e, holders):
+        """({the id of a type's part: the occurrence's part tied to it}, the occurrence's other parts); of several tied to one, as a copied part is, the first."""
+        known, tied, free = {h.id() for h in holders}, {}, []
+        for p in self.own_parts(e):
+            h = next((r.RelatingObject.id() for r in (getattr(p, "IsDeclaredBy", None) or ()) if r.RelatingObject.id() in known), None)
+            if h is None or h in tied:
+                free.append(p)
+            else:
+                tied[h] = p
+        return tied, free
+
+    def own_shape_of(self, p):
+        """Whether a part has another shape than its type's: one of its own, or none where the type has one."""
+        import ifcopenshell.util.element as el
+        t = el.get_type(p)
+        return t is None or not (getattr(p, "Representation", None) is None and self.own_parts(t) or self.mapped_from(p, t))
+
+    def part_differs(self, p, h, whole):
+        """How a part of an occurrence differs from the type's part it is tied to: "type", "shape", "place" or None."""
+        import ifcopenshell.util.element as el
+        if el.get_type(p) != el.get_type(h) or p.is_a() != h.is_a():
+            return "type"
+        if self.own_shape_of(p):
+            return "shape"
+        return None if self.movable(p) and self.stands_as(self.place_in(p, whole), _cs_placement(h.ObjectPlacement)) else "place"
+
+    def has_of_its_own(self, p):
+        """Whether an element, or a part of it, has something that would go with it: property sets, a class, a document, a material or another association,
+        a task, a cost, a group, an opening, a covering, or something connected to it. Its quantities are measured, and come with any part."""
+        for x in [p] + self.parts_of(p):
+            for r in self.m.get_inverse(x):
+                if r.is_a("IfcRelDefinesByProperties"):
+                    d = r.RelatingPropertyDefinition
+                    if any(not s.is_a("IfcElementQuantity") for s in (d if isinstance(d, (list, tuple)) else (d,))):
+                        return True
+                elif r.is_a("IfcRelAssociates") or r.is_a("IfcRelAssigns") or r.is_a("IfcRelConnects") and not r.is_a("IfcRelContainedInSpatialStructure"):
+                    return True
+        return False
+
+    def types_within(self, t):
+        """The ids of a type and of the types its parts are of, all the way down."""
+        import ifcopenshell.util.element as el
+        out, todo = set(), [t]
+        while todo:
+            x = todo.pop()
+            if x is not None and x.id() not in out:
+                out.add(x.id())
+                todo += [el.get_type(h) for h in self.own_parts(x)]
+        return out
+
+    def type_changes(self, given):
+        """What making a type as one of its occurrences is would change, before anything does (op_update_type_from_element): {e, t, moved: [(the type's part,
+        its new place)], retyped: [(the type's part, its new type)], removed: the type's parts that go, added: the occurrence's parts that the type
+        gets, others: a row of each other occurrence: {e, move, retype, remove: [(its part, the type's part)], kept: [(its part or None, the type's
+        part, why)]}, untied: the occurrences whose parts do not say which of the type's they are}. Refuses what cannot be done."""
+        import ifcopenshell.util.element as el
+        e = self.entity(given)
+        label = self.full_label(e)
+        if not e.is_a("IfcElement") or _is_placeholder(e):
+            raise DataspatiumError("%s is not an occurrence of a type: name the element that is as the type is to be" % label)
+        t = el.get_type(e)
+        if t is None:
+            raise DataspatiumError("%s has no type: define_type_from_element makes one of it" % label)
+        name, holders = _ifc_text(t.Name) or "", self.own_parts(t)
+        if not holders or getattr(e, "Representation", None) is not None:
+            raise DataspatiumError("the type %r of %s is not made of parts; edit_type changes a type with a shape or layers of its own" % (name, label))
+        parts = self.own_parts(e)
+        tied, free = self.tied_parts(e, holders)
+        if not tied:
+            raise DataspatiumError("no part of %s says which part of the type %r it is (IfcRelDefinesByObject), so the type cannot follow it" % (label, name))
+        self.check_type_parts(e, parts)
+        whole = lambda x: x is not None and bool(self.own_parts(x))  # noqa: E731
+        moved, retyped, removed, added = [], [], [], list(free)
+        for h in holders:
+            p = tied.get(h.id())
+            if p is None:
+                removed.append(h)
+                continue
+            was, now = el.get_type(h), el.get_type(p)
+            if now is None or p.is_a() != h.is_a() or was != now and (whole(was) or whole(now)):
+                removed.append(h)  # another thing in its place
+                added.append(p)
+                continue
+            if was != now:
+                retyped.append((h, now))
+            if not self.stands_as(self.place_in(p, e), _cs_placement(h.ObjectPlacement)):
+                moved.append((h, self.place_in(p, e)))
+        added = [p for p in parts if p in added]
+        if not (moved or retyped or removed or added):
+            inner = [p for p in parts if whole(el.get_type(p)) and self.differs_within(p)]
+            raise DataspatiumError("%s is as its type %r already, so there is nothing to change%s" % (label, name, "" if not inner else "; it is %s that differs from the type %r: name that part instead" % (
+                self.full_label(inner[0]), _ifc_text(el.get_type(inner[0]).Name) or "")))
+        round_ = [p for p in added if el.get_type(p) is not None and t.id() in self.types_within(el.get_type(p))]
+        if round_:
+            raise DataspatiumError("%s is of the type %r itself, or holds one that is, and a type cannot be a part of itself" % (self.full_label(round_[0]), name))
+        if e.is_a("IfcDoor") or e.is_a("IfcWindow"):
+            boxes, size = self.part_boxes(e, parts), (e.OverallWidth, e.OverallHeight)
+            if boxes and None not in size:
+                ends = [(min(b[k][0] for b in boxes), max(b[k][1] for b in boxes)) for k in (0, 2)]
+                if any(max(abs(a), abs(z - w)) * self.scale > 0.001 for (a, z), w in zip(ends, size)):
+                    raise DataspatiumError("the parts of %s no longer fill its %.4g x %.4g m: another size would need other openings where the type %r stands. Keep the outer measures, or make a type of its own of it"
+                                           % (label, size[0] * self.scale, size[1] * self.scale, name))
+        plan = {"e": e, "t": t, "tied": tied, "moved": moved, "retyped": retyped, "removed": removed, "added": added, "others": [], "untied": []}
+        goes, turns, stays = {h.id() for h in removed}, {h.id(): x for h, x in retyped}, {h.id(): x for h, x in moved}
+        for o in el.get_types(t):
+            if o == e or _is_placeholder(o):
+                continue
+            theirs, _ = self.tied_parts(o, holders)
+            if not theirs or getattr(o, "Representation", None) is not None or not self.movable(o):
+                plan["untied"].append(o)
+                continue
+            row = {"e": o, "move": [], "retype": [], "remove": [], "kept": []}
+            for h in holders:
+                if h.id() not in goes and h.id() not in turns and h.id() not in stays:
+                    continue
+                p = theirs.get(h.id())
+                why = "missing" if p is None else self.part_differs(p, h, o)
+                if why is None and h.id() in goes and self.has_of_its_own(p):
+                    why = "own"
+                if why == "missing" and h.id() in goes:
+                    continue  # it has gone from the type too
+                if why is not None:
+                    row["kept"].append((p, h, why))
+                    continue
+                if h.id() in goes:
+                    row["remove"].append((p, h))
+                if h.id() in turns:
+                    row["retype"].append((p, h))
+                if h.id() in stays:
+                    row["move"].append((p, h))
+            plan["others"].append(row)
+        return plan
+
+    def differs_within(self, e):
+        """Whether an occurrence of a type made of parts is otherwise than its type, itself or in one of its parts."""
+        import ifcopenshell.util.element as el
+        t = el.get_type(e)
+        holders = self.own_parts(t) if t is not None else []
+        if not holders:
+            return False
+        tied, free = self.tied_parts(e, holders)
+        return bool(free) or any(tied.get(h.id()) is None or self.part_differs(tied[h.id()], h, e) for h in holders) or any(self.differs_within(p) for p in tied.values())
+
+    def type_update_facts(self, given):
+        """What update_type_from_element would do with an occurrence (its GlobalId, id or ref), for a form to say before anything is written, or the refusal
+        it would give: {type: {id, name}, occurrences: how many others the type has, follow: how many of them change, moved, retyped, removed and
+        added: the names of the type's parts that do, kept: [{occurrence, part: GlobalIds, name, why: place, type, shape, missing or own}] of what an occurrence
+        keeps that the change would else reach, untied: the GlobalIds of occurrences that cannot follow}."""
+        plan = self.type_changes(given)
+        name = lambda x: _ifc_text(x.Name) or x.is_a()[3:]  # noqa: E731
+        return {"type": {"id": plan["t"].GlobalId, "name": _ifc_text(plan["t"].Name) or ""}, "occurrences": len(plan["others"]) + len(plan["untied"]),
+                "follow": len(self.followers(plan)), "moved": [name(h) for h, _ in plan["moved"]], "retyped": [name(h) for h, _ in plan["retyped"]],
+                "removed": [name(h) for h in plan["removed"]], "added": [name(p) for p in plan["added"]],
+                "kept": [{"occurrence": row["e"].GlobalId, "part": p.GlobalId if p is not None else None, "name": name(p if p is not None else h), "why": why} for row in plan["others"] for p, h, why in row["kept"]],
+                "untied": [o.GlobalId for o in plan["untied"]]}
+
+    @staticmethod
+    def followers(plan):
+        """The rows of the other occurrences that a type's change reaches."""
+        return [row for row in plan["others"] if row["move"] or row["retype"] or row["remove"] or plan["added"]]
+
+    def stand(self, p, m):
+        """A part, and what belongs to it, put where the absolute matrix m has it."""
+        self.seat(p)
+        self.set_local(p.ObjectPlacement, _cs_compose(_cs_invert(_cs_placement(p.ObjectPlacement.PlacementRelTo)), m))
+        for x in [p] + self.parts_of(p):
+            self.touch(x)
+
+    def give_part_type(self, p, t):
+        """A part of an occurrence, or the type's part, made of another type without parts: it maps that one's shape."""
+        for rel in [r for r in (getattr(p, "IsTypedBy", None) or ())]:
+            rest = [o for o in rel.RelatedObjects if o.id() != p.id()]
+            if rest:
+                rel.RelatedObjects = rest
+            else:
+                self.m.remove(rel)
+        old = getattr(p, "Representation", None)
+        if old is not None:
+            p.Representation = self.mapped_shape(t)
+            self.drop_shape(old)
+        self.relate_type(p, t)
+
+    def op_update_type_from_element(self, op):
+        """A type made of parts made as one of its occurrences is now (1.136.0): its parts get the places and types of the occurrence's, those the occurrence no
+        longer has go and those it has got are added. The type's other occurrences follow, part by part (IfcRelDefinesByObject), and keep their GlobalIds
+        and all they have. What an occurrence has of its own stays as it is: a part that stood elsewhere than in the type, was of another type or shape, or
+        was taken away before, and a part that goes from the type but has properties, a cost, a task or anything else of its own. Everything is
+        read, and refused, before anything is written (type_changes; type_update_facts tells it to a form)."""
+        import ifcopenshell.util.element as el
+        plan = self.type_changes(op.get("id"))
+        e, t, follow = plan["e"], plan["t"], self.followers(plan)
+        name = _ifc_text(t.Name) or ""
+        self.notes.append("type %r is made as %s is: %s; %d of its %d other occurrences follow" % (
+            name, self.element_label(e), ", ".join("%d parts %s" % (len(plan[k]), k) for k in ("moved", "retyped", "removed", "added") if plan[k]), len(follow), len(plan["others"]) + len(plan["untied"])))
+        kept = [(p if p is not None else h, row["e"], why) for row in plan["others"] for p, h, why in row["kept"]]
+        if kept:
+            said = {"missing": "is not there", "place": "stands elsewhere", "type": "is of another type", "shape": "has a shape of its own", "own": "has something of its own"}
+            self.notes.append("%d parts are kept as they are in their occurrences: %s" % (len(kept), _ifc_list(["%r of %s %s" % (_ifc_text(p.Name) or "", self.element_label(o), said[why]) for p, o, why in kept], 8)))
+        if plan["untied"]:
+            self.notes.append("%d occurrences of type %r have parts that do not say which of the type's they are, and are left as they are: %s" % (len(plan["untied"]), name, _ifc_list([self.element_label(o) for o in plan["untied"]], 5)))
+        # The occurrences first, while the type's parts still say what was.
+        places, types = {h.id(): m for h, m in plan["moved"]}, {h.id(): x for h, x in plan["retyped"]}
+        for row in follow:
+            for p, h in row["retype"]:
+                self.give_part_type(p, types[h.id()])
+                self.touch(p)
+            for p, h in row["move"]:
+                self.stand(p, _cs_compose(_cs_placement(row["e"].ObjectPlacement), places[h.id()]))
+        going = [p.id() for row in follow for p, _ in row["remove"]]
+        for i in range(0, len(going), self.MAX_IDS):
+            self.op_delete_elements({"ids": going[i:i + self.MAX_IDS], "confirm": True})
+        for h, x in plan["retyped"]:
+            self.give_part_type(h, x)
+        for h, m in plan["moved"]:
+            self.set_local(h.ObjectPlacement, m)
+        # The new parts before the old ones go, so that the type is never without any.
+        if plan["added"]:
+            self.type_loose(plan["added"])
+            taken = {str(x.Name or "").strip() for x in self.own_parts(t) if x not in plan["removed"]}
+            back, new = _cs_invert(_cs_placement(e.ObjectPlacement)), []
+            for p in plan["added"]:
+                base = str(p.Name or "").strip() or p.is_a()[3:]
+                p.Name = next(n for n in [base] + ["%s %d" % (base, k) for k in range(2, len(taken) + 3)] if n not in taken)
+                taken.add(p.Name)
+                for r in list(getattr(p, "IsDeclaredBy", None) or ()):  # a copy of a tied part, or one of another kind than the type's
+                    rest = [x for x in r.RelatedObjects if x != p]
+                    if rest:
+                        r.RelatedObjects = rest
+                    else:
+                        self.m.remove(r)
+                h = self.placeholder(p, p.Name, back)
+                self.tie_part(p, h)
+                self.touch(p)
+                new.append(h)
+            rel = next(r for r in t.IsDecomposedBy if r.is_a("IfcRelAggregates"))
+            rel.RelatedObjects = list(rel.RelatedObjects) + new
+            for row in follow:
+                self.set_out(row["e"], t, self.container(row["e"]), new)
+        for h in plan["removed"]:
+            self.remove_object(h)
+        for x in [e] + [row["e"] for row in follow]:
+            self.touch(x)
+        self.touch(t)
 
     def type_class_of(self, e):
         """The class of type IFC gives an element of e's class in the file's schema: its own name with Type when that is one of them

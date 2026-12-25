@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.114.0",
+  "catalogue": "1.115.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -72,13 +72,13 @@
       "value": 200,
       "unit": "characters",
       "applies": "both",
-      "where": "the texts the validator cuts to this length: names, descriptions, long names, set_approval's texts, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name, define_type_from_element's name, create_separation_line's storey and name, create_terrain's name, create_building's name, long_name and description, create_storeys_and_grid's building, create_existing_building's name and building, create_property_line's name and land_id, copy_building's id and name, create_phase's name, identification, description, schedule and sequence_after, assign_phase's phase and remove_phase's id, edit_type's name, create_site's name, long_name and description, create_building's site, create_grid's name, container, storeys and tags, edit_grid's grid and tags, create_dimension's container, name and description, create_line's name, description and object_type, set_properties' materials and profiles, create_spatial's parent, name, long_name, description and object_type, remove_psets' and remove_properties' materials and profiles, delete_elements' container, create_group's name, description, object_type, long_name and spatial, create_port's name and object_type (set_attributes has attribute_length); the core shortens to it, with a note, the texts that name or describe what a step makes or changes, and takes a text that names what is there already as it is (since 1.48.0)"
+      "where": "the texts the validator cuts to this length: names, long names, set_approval's status and level, set_reference_designation's designations, materials, object_type, pset and property names, the classification's fields (set_classification and remove_classification), set_material's material and resource, storey, crs and site_name; define_pset_template's names, ifc_class and predefined_type of change_class, create_assembly's name, predefined_type, object_type and type_name, create_coverings' name, create_slab_opening's name, define_type_from_element's name, create_separation_line's storey and name, create_terrain's name, create_building's name and long_name, create_storeys_and_grid's building, create_existing_building's name and building, create_property_line's name and land_id, copy_building's id and name, create_phase's name, identification, schedule and sequence_after, assign_phase's phase and remove_phase's id, edit_type's name, create_site's name and long_name, create_building's site, create_grid's name, container, storeys and tags, edit_grid's grid and tags, create_dimension's container and name, create_line's name and object_type, set_properties' materials and profiles, create_spatial's parent, name, long_name and object_type, remove_psets' and remove_properties' materials and profiles, delete_elements' container, create_group's name, object_type, long_name and spatial, create_port's name and object_type (set_attributes has attribute_length); the core shortens to it, with a note, the texts that name or describe what a step makes or changes, and takes a text that names what is there already as it is (since 1.48.0)"
     },
     "attribute_length": {
       "value": 255,
       "unit": "characters",
       "applies": "both",
-      "where": "set_attributes: name, description, long_name, object_type and tag, as IFC's IfcLabel; set_entity_attributes: a text of an IfcLabel or an IfcIdentifier, also in a list or a typed value"
+      "where": "set_attributes: name, long_name, object_type and tag, as IFC's IfcLabel; set_entity_attributes: a text of an IfcLabel or an IfcIdentifier, also in a list or a typed value"
     },
     "template_properties": {
       "value": 100,
@@ -126,7 +126,7 @@
       "value": 255,
       "unit": "characters",
       "applies": "both",
-      "where": "set_document: name, identification and description"
+      "where": "set_document: name and identification"
     },
     "location_length": {"value": 2000, "unit": "characters", "applies": "both", "where": "set_document: location"},
     "library_length": {"value": 2000, "unit": "characters", "applies": "core", "where": "append_type, update_type and lift_type: library, the name of a library the host has opened"},
@@ -329,6 +329,12 @@
     "max_annotation_lines": {"value": 20, "unit": "count", "applies": "both", "where": "create_drawing and update_drawing: the lines of one of annotations"},
     "max_dimension_points": {"value": 100, "unit": "count", "applies": "both", "where": "create_dimension: points, at least 2; create_drawing and update_drawing: the points of an axis"},
     "max_property_values": {"value": 250, "unit": "count", "applies": "both", "where": "set_properties: the values of a list value ({\"list\": [...]}), of each of a table's two lists (defining, defined) and of an enumeration's values given as a list"},
+    "description_length": {
+      "value": 2000,
+      "unit": "characters",
+      "applies": "both",
+      "where": "the description of what an operation makes or changes, an IfcText, which IFC sets no limit for (since catalogue 1.115.0; 200 or 255 before): the core shortens to it, with a note; a revision's in a drawing's table is still text_length and a property template's 1000"
+    },
     "entity_text_length": {"value": 10000, "unit": "characters", "applies": "both", "where": "set_entity_attributes: a text of a STRING other than an IfcLabel or an IfcIdentifier (attribute_length), such as an IfcText, also in a list or a typed value, and a BINARY's bits (catalogue 1.44.0)"},
     "max_entity_values": {"value": 10000, "unit": "count", "applies": "both", "where": "set_entity_attributes: the values of one step, each attribute's value that is not null, each list and each item of a list counted, a typed value as its value (catalogue 1.44.0)"},
     "rule_instances": {"value": 20000, "unit": "count", "applies": "core", "where": "set_entity_attributes: the instances that refer to the instance changed whose WHERE rules the step tries, the first by STEP id (catalogue 1.44.0)"},
@@ -766,7 +772,7 @@
               "properties": {
                 "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
                 "elevation": {"type": "number"},
-                "description": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+                "description": {"type": "string", "maxLength": 2000, "pattern": "\\S"},
                 "long_name": {"type": "string", "maxLength": 200, "pattern": "\\S"}
               },
               "required": ["name", "elevation"],
@@ -4058,7 +4064,7 @@
           },
           "description": {
             "type": ["string", "null"],
-            "maxLength": 200
+            "maxLength": 2000
           }
         },
         "required": ["tool", "material", "category", "density", "resource"],
@@ -4799,7 +4805,7 @@
           "name": {"type": ["string", "null"], "maxLength": 255},
           "identification": {"type": ["string", "null"], "maxLength": 255},
           "location": {"type": ["string", "null"], "maxLength": 2000, "pattern": "^([a-zA-Z][a-zA-Z0-9+.-]*:\\S+)?$"},
-          "description": {"type": ["string", "null"], "maxLength": 255},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "revision": {"type": ["string", "null"], "maxLength": 255},
           "created": {"type": ["string", "null"], "pattern": "^([0-9]{4}-[0-9]{2}-[0-9]{2})?$"},
           "revised": {"type": ["string", "null"], "pattern": "^([0-9]{4}-[0-9]{2}-[0-9]{2})?$"},
@@ -5007,7 +5013,7 @@
           },
           "description": {
             "type": ["string", "null"],
-            "maxLength": 200
+            "maxLength": 2000
           },
           "date": {
             "type": ["string", "null"],
@@ -6079,7 +6085,7 @@
       "ref": "none",
       "server": true,
       "summary": "Set the name, description, long name, object type or tag of objects, each its own, as a table brought back by GlobalId gives them.",
-      "description": "Set attributes of elements, types and the spatial structure, each item its own (id, a GlobalId, id or ref), as the rows of a table brought back by GlobalId: name (Name), description (Description), long_name (LongName, which a site, building, storey, space or zone has, such as a room's name), object_type (ObjectType, the name of a user-defined type) and tag (Tag), texts of at most 255 characters. \"\" clears an attribute, and null or a field left out keeps it. An attribute the object does not have is refused (a space has no Tag: give it a property), and so is clearing the ObjectType of a USERDEFINED PredefinedType. A reference designation goes with set_reference_designation, which checks its form; properties go with set_properties.",
+      "description": "Set attributes of elements, types and the spatial structure, each item its own (id, a GlobalId, id or ref), as the rows of a table brought back by GlobalId: name (Name), description (Description), long_name (LongName, which a site, building, storey, space or zone has, such as a room's name), object_type (ObjectType, the name of a user-defined type) and tag (Tag), texts of at most 255 characters, a description of at most 2000. \"\" clears an attribute, and null or a field left out keeps it. An attribute the object does not have is refused (a space has no Tag: give it a property), and so is clearing the ObjectType of a USERDEFINED PredefinedType. A reference designation goes with set_reference_designation, which checks its form; properties go with set_properties.",
       "operation": {
         "type": "object",
         "properties": {
@@ -6091,7 +6097,7 @@
               "properties": {
                 "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
                 "name": {"type": ["string", "null"], "maxLength": 255},
-                "description": {"type": ["string", "null"], "maxLength": 255},
+                "description": {"type": ["string", "null"], "maxLength": 2000},
                 "long_name": {"type": ["string", "null"], "maxLength": 255},
                 "object_type": {"type": ["string", "null"], "maxLength": 255},
                 "tag": {"type": ["string", "null"], "maxLength": 255}
@@ -6463,6 +6469,37 @@
       ]
     },
     {
+      "name": "update_type_from_element",
+      "since": "1.115.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Make a type of parts as one of its occurrences is now, and let the other occurrences follow.",
+      "description": "Make the type of a whole that is drawn as parts (define_type_from_element) as one of its occurrences is now (id: the occurrence's id, GlobalId or ref), after its parts were moved, turned, added to it (add_to_assembly), taken away or given another type. The type's parts get the places and types of the occurrence's, and the type's other occurrences follow, part by part, tied by IfcRelDefinesByObject; they keep their GlobalIds, properties and all else they have. What an occurrence has of its own stays: a part that stood elsewhere than the type had it, was of another type or shape or was taken away already, and a part that goes from the type but has properties, a class, a cost, a task or a connection of its own. Notes say how many occurrences follow and which parts are kept. A part's own shape is its type's: edit_type changes it everywhere. For a whole within a whole, such as a plate with its bolts in a steel node, name the plate, and every plate of its type follows. Everything is read before anything is written. Refused: an element without a type, a type that is not made of parts, an occurrence that is as its type already, a part that a type cannot hold (as define_type_from_element says), a type within itself, and a door or window whose parts no longer fill its width and height, since its openings would not fit. It needs IFC4 or later.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "update_type_from_element"},
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}
+        },
+        "required": ["tool", "id"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]}
+        }
+      },
+      "limits": [],
+      "examples": [
+        {
+          "tool": {"id": "0kT4cYq9W3Rb7Hn2Ls5VxE"},
+          "operation": {"tool": "update_type_from_element", "id": "0kT4cYq9W3Rb7Hn2Ls5VxE"}
+        }
+      ]
+    },
+    {
       "name": "create_separation_line",
       "since": "1.29.0",
       "effect": "create",
@@ -6701,7 +6738,7 @@
           "tool": {"const": "create_building"},
           "name": {"type": "string", "maxLength": 200, "pattern": "^[^/]*\\S[^/]*$"},
           "long_name": {"type": ["string", "null"], "maxLength": 200},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "at": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
           "elevation": {"type": ["number", "null"], "minimum": -200, "maximum": 200},
           "rotation": {"type": ["number", "null"]},
@@ -7894,7 +7931,7 @@
           "tool": {"const": "create_phase"},
           "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
           "identification": {"type": ["string", "null"], "maxLength": 200},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "schedule": {"type": ["string", "null"], "maxLength": 200},
           "predefined_type": {
             "type": "string",
@@ -8152,7 +8189,7 @@
           "tool": {"const": "create_site"},
           "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
           "long_name": {"type": ["string", "null"], "maxLength": 200},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "at": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
           "elevation": {"type": ["number", "null"], "minimum": -200, "maximum": 200},
           "rotation": {"type": ["number", "null"]}
@@ -8526,7 +8563,7 @@
             "maxItems": 100
           },
           "name": {"type": ["string", "null"], "maxLength": 200},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "drawing": {"type": ["string", "integer", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"}
         },
         "required": ["tool", "container", "points"],
@@ -8575,7 +8612,7 @@
           "parent": {"type": ["string", "integer", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
           "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
           "long_name": {"type": ["string", "null"], "maxLength": 200},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "predefined_type": {"type": ["string", "null"], "pattern": "^[A-Z][A-Z0-9_]*$"},
           "object_type": {"type": ["string", "null"], "maxLength": 200},
           "usage_type": {"type": ["string", "null"], "enum": ["LATERAL", "LONGITUDINAL", "REGION", "VERTICAL", "USERDEFINED", "NOTDEFINED", null]},
@@ -8759,7 +8796,7 @@
             "x-enum": "group_classes"
           },
           "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "object_type": {"type": ["string", "null"], "maxLength": 200},
           "long_name": {"type": ["string", "null"], "maxLength": 200},
           "predefined_type": {"type": ["string", "null"], "pattern": "^[A-Z][A-Z0-9_]*$"},
@@ -9088,7 +9125,7 @@
           "tool": {"const": "edit_storey"},
           "storey": {"type": ["string", "integer"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
           "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
-          "description": {"type": "string", "maxLength": 200},
+          "description": {"type": "string", "maxLength": 2000},
           "long_name": {"type": "string", "maxLength": 200},
           "elevation": {"type": "number"},
           "contents": {"type": "string", "enum": ["move", "stay"], "x-enum": "storey_contents"}
@@ -9724,7 +9761,7 @@
           "tool": {"const": "create_work_schedule"},
           "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
           "identification": {"type": ["string", "null"], "maxLength": 200},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "predefined_type": {
             "type": ["string", "null"],
             "enum": ["ACTUAL", "BASELINE", "PLANNED", "NOTDEFINED", null],
@@ -9791,7 +9828,7 @@
           "parent": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
           "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
           "identification": {"type": ["string", "null"], "maxLength": 200},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "predefined_type": {
             "type": ["string", "null"],
             "enum": [
@@ -10115,7 +10152,7 @@
           "tool": {"const": "create_cost_schedule"},
           "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
           "identification": {"type": ["string", "null"], "maxLength": 200},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "predefined_type": {
             "type": ["string", "null"],
             "enum": [
@@ -10186,7 +10223,7 @@
           "parent": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
           "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
           "identification": {"type": ["string", "null"], "maxLength": 200},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "values": {
             "type": ["array", "null"],
             "maxItems": 50,
@@ -10833,7 +10870,7 @@
         "properties": {
           "tool": {"const": "create_geographic_element"},
           "name": {"type": ["string", "null"], "maxLength": 200},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "object_type": {"type": ["string", "null"], "maxLength": 200},
           "predefined_type": {
             "type": ["string", "null"],
@@ -11174,7 +11211,7 @@
           "before": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
           "name": {"type": ["string", "null"], "maxLength": 200, "pattern": "\\S"},
           "identification": {"type": ["string", "null"], "maxLength": 200},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "values": {
             "type": ["array", "null"],
             "maxItems": 50,
@@ -11356,7 +11393,7 @@
           "tool": {"const": "create_work_calendar"},
           "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
           "identification": {"type": ["string", "null"], "maxLength": 200},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "predefined_type": {
             "type": ["string", "null"],
             "enum": ["FIRSTSHIFT", "SECONDSHIFT", "THIRDSHIFT", "NOTDEFINED", null],
@@ -11534,7 +11571,7 @@
           "calendar": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
           "name": {"type": ["string", "null"], "maxLength": 200, "pattern": "\\S"},
           "identification": {"type": ["string", "null"], "maxLength": 200},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "predefined_type": {
             "type": ["string", "null"],
             "enum": ["FIRSTSHIFT", "SECONDSHIFT", "THIRDSHIFT", "NOTDEFINED", null],
@@ -11965,7 +12002,7 @@
           },
           "set": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
           "name": {"type": ["string", "null"], "maxLength": 200, "pattern": "\\S"},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "constituents": {
             "type": ["array", "null"],
             "minItems": 1,
@@ -11977,7 +12014,7 @@
                 "material": {"type": "string", "maxLength": 200, "pattern": "\\S"},
                 "fraction": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 1},
                 "category": {"type": ["string", "null"], "maxLength": 200},
-                "description": {"type": ["string", "null"], "maxLength": 200}
+                "description": {"type": ["string", "null"], "maxLength": 2000}
               },
               "required": ["material"],
               "additionalProperties": false
@@ -12163,7 +12200,7 @@
           },
           "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
           "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "items": {
             "type": ["array", "null"],
             "items": {"type": "integer", "minimum": 1},
@@ -12499,7 +12536,7 @@
             "maxItems": 500
           },
           "name": {"type": ["string", "null"], "maxLength": 255},
-          "description": {"type": ["string", "null"], "maxLength": 255},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "identifier": {"type": ["string", "null"], "maxLength": 255}
         },
         "required": ["tool", "ids"],
@@ -12576,7 +12613,7 @@
           },
           "layer": {"type": "string", "maxLength": 255},
           "name": {"type": ["string", "null"], "maxLength": 255},
-          "description": {"type": ["string", "null"], "maxLength": 255},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "identifier": {"type": ["string", "null"], "maxLength": 255},
           "merge": {"type": ["boolean", "null"]}
         },
@@ -13696,7 +13733,7 @@
             "const": "create_alignment"
           },
           "name": {"type": "string", "maxLength": 255},
-          "description": {"type": ["string", "null"], "maxLength": 255},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "start": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
           "direction": {"type": ["number", "null"]},
           "horizontal": {
@@ -13912,7 +13949,7 @@
           },
           "id": {"type": ["integer", "string"], "minimum": 1, "maxLength": 255},
           "name": {"type": ["string", "null"], "maxLength": 255},
-          "description": {"type": ["string", "null"], "maxLength": 255},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "start": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
           "direction": {"type": ["number", "null"]},
           "horizontal": {
@@ -14311,7 +14348,7 @@
             "const": "create_structural_model"
           },
           "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "predefined_type": {"type": ["string", "null"], "enum": ["LOADING_3D", "IN_PLANE_LOADING_2D", "OUT_PLANE_LOADING_2D", null]},
           "building": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"}
         },
@@ -14359,7 +14396,7 @@
           },
           "model": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
           "name": {"type": ["string", "null"], "maxLength": 200},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "at": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
           "support": {
             "type": ["object", "null"],
@@ -14456,7 +14493,7 @@
           },
           "model": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
           "name": {"type": ["string", "null"], "maxLength": 200},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "start": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
           "end": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
           "axis": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
@@ -14606,7 +14643,7 @@
           },
           "model": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
           "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "type": {"type": ["string", "null"], "enum": ["LOAD_GROUP", "LOAD_CASE", "LOAD_COMBINATION", null]},
           "action_type": {"type": ["string", "null"], "enum": ["PERMANENT_G", "VARIABLE_Q", "EXTRAORDINARY_A", "NOTDEFINED", null]},
           "action_source": {
@@ -14773,7 +14810,7 @@
           "on": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
           "group": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
           "name": {"type": ["string", "null"], "maxLength": 200},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "force": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
           "end_force": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
           "moment": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
@@ -14884,7 +14921,7 @@
           },
           "id": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
           "name": {"type": ["string", "null"], "maxLength": 200},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "at": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
           "support": {
             "type": ["object", "null"],
@@ -15121,7 +15158,7 @@
           "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
           "kind": {"type": "string", "enum": ["labor", "equipment", "material", "product", "crew", "subcontract"]},
           "identification": {"type": ["string", "null"], "maxLength": 200},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "predefined_type": {"type": ["string", "null"], "maxLength": 200},
           "parent": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
           "tasks": {"type": ["array", "null"], "items": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"}, "maxItems": 500},
@@ -15276,7 +15313,7 @@
           "resource": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
           "name": {"type": ["string", "null"], "maxLength": 200},
           "identification": {"type": ["string", "null"], "maxLength": 200},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "work": {"type": ["number", "null"], "minimum": 0, "maximum": 1000000},
           "usage": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 100000},
           "quantity": {
@@ -15437,7 +15474,7 @@
             "const": "create_objective"
           },
           "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "source": {"type": ["string", "null"], "maxLength": 200},
           "grade": {"type": ["string", "null"], "enum": ["HARD", "SOFT", "ADVISORY", "NOTDEFINED", null]},
           "qualifier": {
@@ -15626,7 +15663,7 @@
           },
           "objective": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
           "name": {"type": ["string", "null"], "maxLength": 200},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "source": {"type": ["string", "null"], "maxLength": 200},
           "grade": {"type": ["string", "null"], "enum": ["HARD", "SOFT", "ADVISORY", "NOTDEFINED", null]},
           "qualifier": {
@@ -16103,10 +16140,10 @@
           "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
           "ids": {"type": ["array", "null"], "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "minItems": 1, "maxItems": 500},
           "identification": {"type": ["string", "null"], "maxLength": 200},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "life_cycle_phase": {"type": ["string", "null"], "maxLength": 200},
           "consumption": {"type": ["array", "null"], "items": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["Electricity", "Heat", "Water", "Fuel", "Steam"]}, "unit": {"type": "string", "enum": ["kWh", "GJ", "m3", "kg"]}, "origin": {"type": ["string", "null"], "enum": ["MEASURED", "PREDICTED", "SIMULATED", null]}, "values": {"type": "array", "items": {"type": "object", "properties": {"year": {"type": ["integer", "null"], "minimum": 1000, "maximum": 9999}, "month": {"type": ["string", "null"], "pattern": "^[1-9][0-9]{3}-(0[1-9]|1[0-2])$"}, "value": {"type": ["number", "null"], "minimum": 0}}, "required": ["value"], "additionalProperties": false}, "minItems": 1, "maxItems": 200}}, "required": ["kind", "unit", "values"], "additionalProperties": false}, "minItems": 1, "maxItems": 5},
-          "source": {"type": ["object", "null"], "properties": {"name": {"type": ["string", "null"], "maxLength": 255}, "identification": {"type": ["string", "null"], "maxLength": 255}, "location": {"type": ["string", "null"], "maxLength": 2000, "pattern": "^([a-zA-Z][a-zA-Z0-9+.-]*:\\S+)?$"}, "description": {"type": ["string", "null"], "maxLength": 255}}, "additionalProperties": false}
+          "source": {"type": ["object", "null"], "properties": {"name": {"type": ["string", "null"], "maxLength": 255}, "identification": {"type": ["string", "null"], "maxLength": 255}, "location": {"type": ["string", "null"], "maxLength": 2000, "pattern": "^([a-zA-Z][a-zA-Z0-9+.-]*:\\S+)?$"}, "description": {"type": ["string", "null"], "maxLength": 2000}}, "additionalProperties": false}
         },
         "required": ["tool", "name"],
         "additionalProperties": false
@@ -16189,7 +16226,7 @@
           "schedule": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"},
           "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
           "identification": {"type": ["string", "null"], "maxLength": 200},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "predefined_type": {"type": ["string", "null"], "enum": ["ACTUAL", "BASELINE", "PLANNED", "NOTDEFINED", null], "x-enum": "schedule_types"},
           "progress": {"type": ["boolean", "null"]}
         },
@@ -16376,7 +16413,7 @@
           "interference_type": {"type": ["string", "null"], "maxLength": 200},
           "implied_order": {"type": ["boolean", "null"]},
           "name": {"type": ["string", "null"], "maxLength": 200},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "remove": {"type": "boolean"}
         },
         "required": ["tool", "element", "other"],
@@ -16463,7 +16500,7 @@
           "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
           "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "minItems": 2, "maxItems": 500},
           "element": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "object_type": {"type": ["string", "null"], "maxLength": 200}
         },
         "required": ["tool", "name", "points"],
@@ -16542,7 +16579,7 @@
           "faces": {"type": "array", "items": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "minItems": 3, "maxItems": 500}, "minItems": 1, "maxItems": 5000},
           "length": {"type": ["number", "null"], "exclusiveMinimum": 0},
           "object_type": {"type": ["string", "null"], "maxLength": 200},
-          "description": {"type": ["string", "null"], "maxLength": 200}
+          "description": {"type": ["string", "null"], "maxLength": 2000}
         },
         "required": ["tool", "name", "element", "kind", "faces"],
         "additionalProperties": false
@@ -16583,7 +16620,7 @@
           "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
           "kind": {"type": ["string", "null"], "enum": ["FLEXIBLE", "RIGID", "USERDEFINED", "NOTDEFINED", null]},
           "object_type": {"type": ["string", "null"], "maxLength": 200},
-          "description": {"type": ["string", "null"], "maxLength": 200}
+          "description": {"type": ["string", "null"], "maxLength": 2000}
         },
         "required": ["tool", "ids", "name"],
         "additionalProperties": false
@@ -16723,7 +16760,7 @@
           "underside": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "minItems": 3, "maxItems": 20000},
           "thickness": {"type": "number", "minimum": 0.001, "maximum": 200},
           "length": {"type": ["number", "null"], "exclusiveMinimum": 0},
-          "description": {"type": ["string", "null"], "maxLength": 200}
+          "description": {"type": ["string", "null"], "maxLength": 2000}
         },
         "required": ["tool", "ifc_class", "name", "surface", "thickness"],
         "additionalProperties": false
@@ -16883,7 +16920,7 @@
               "string",
               "null"
             ],
-            "maxLength": 200
+            "maxLength": 2000
           }
         },
         "required": [
@@ -17138,7 +17175,7 @@
           "points": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "minItems": 1, "maxItems": 5000},
           "faces": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "minItems": 3, "maxItems": 500}, "minItems": 1, "maxItems": 5000},
           "element": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "object_type": {"type": ["string", "null"], "maxLength": 200}
         },
         "required": ["tool", "name"],
@@ -17217,7 +17254,7 @@
           "tool": {"const": "create_action_request"},
           "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
           "identification": {"type": ["string", "null"], "maxLength": 200},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "long_description": {"type": ["string", "null"], "maxLength": 10000},
           "predefined_type": {"type": ["string", "null"], "enum": ["EMAIL", "FAX", "PHONE", "POST", "VERBAL", "NOTDEFINED", null], "x-enum": "request_types"},
           "status": {"type": ["string", "null"], "maxLength": 200},
@@ -17260,7 +17297,7 @@
           "tool": {"const": "create_project_order"},
           "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
           "identification": {"type": ["string", "null"], "maxLength": 200},
-          "description": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
           "long_description": {"type": ["string", "null"], "maxLength": 10000},
           "predefined_type": {"type": ["string", "null"], "enum": ["CHANGEORDER", "MAINTENANCEWORKORDER", "MOVEORDER", "PURCHASEORDER", "WORKORDER", "NOTDEFINED", null], "x-enum": "order_types"},
           "status": {"type": ["string", "null"], "maxLength": 200},

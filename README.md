@@ -61,9 +61,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   (installed as `ifc_model_ops.json` beside the module), which `ifc_model_ops.catalogue()` reads. It has no dependencies: install
   IfcOpenShell yourself (the core is tested with 0.9.0.post1 and 0.9.1). Lock a tag, for example with uv:
 
-      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.135.0"
+      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.136.0"
 
-  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.135.0"`. The licence's attribution
+  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.136.0"`. The licence's attribution
   (below) applies to every program that installs it.
 - **A material's class** (1.8.0, catalogue 1.4.0): `set_classification` and `remove_classification` take `materials`, the names
   of the model's materials, beside `ids` or instead of them. IfcRelAssociatesClassification relates no resource, and
@@ -1269,6 +1269,11 @@ for every program that models through them: buttons and the mouse, code and AI, 
   that counts by a quantity of an element's old shape.
 - **Small faults** (1.135.0): the core logs why a solid's volume cannot be reckoned, says that copies lie on what they were copied from only when they still do after the last step,
   and no longer offers the deprecated wall kind ELEMENTEDWALL in IFC4.
+- **A type that follows its occurrence** (1.136.0, catalogue 1.115.0): `update_type_from_element` makes a type of parts as one of its occurrences is now, with parts moved, added,
+  taken away or of another type, and the others follow part by part with their GlobalIds. What an occurrence has of its own stays, and the notes name it.
+  `ChangeSet.type_update_facts` tells how many follow and what is kept before anything is written.
+- **Longer descriptions** (1.136.0, catalogue 1.115.0): a description, which IFC sets no limit for (IfcText), may be 2000 characters (`description_length`) instead of 200 or 255.
+  A longer one is shortened with a note, as before.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
@@ -1325,7 +1330,7 @@ alone. Its tools:
 example with Claude Code `claude mcp add ifc-model-ops -- ifc-model-ops-mcp` where the package is installed, or without
 installing it:
 
-    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.135.0" ifc-model-ops-mcp
+    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.136.0" ifc-model-ops-mcp
 
 Errors, in both, are objects `{code, message, step, field, hint}`. `code` is one of `validation_error`, `unknown_operation`,
 `limit_exceeded` (a limit of the catalogue, named in the hint), `not_found`, `model_error`, `already_applied`, `invalid_path`,
