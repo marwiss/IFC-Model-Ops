@@ -101,6 +101,85 @@ class MiddleTest(unittest.TestCase):
                 self.assertEqual([b.GlobalId for b in window.ProvidesBoundaries], was)
                 self.assertEqual(rooms_of(model, window), [2])
 
+    def test_a_wall_bent_in_the_same_change(self):
+        """A window that moves while its wall is bent a little, in either order, bounds the room it then stands in, also when the rooms keep their outlines."""
+        for schema in SCHEMAS:
+            for how, first, then, room in self.CASES:
+                for faces in (False, True):
+                    for turn in (1, -1):
+                        with self.subTest(schema=schema, how=how, then=then, faces=faces, turn=turn):
+                            model = two_rooms(schema, first)
+                            window, wall = model.by_type("IfcWindow")[0], model.by_type("IfcWall")[0]
+                            placed_elsewhere(model, how)
+                            if faces:
+                                rooms_as_faces(model)
+                            run(model, *[{"tool": "edit_element", "id": wall.GlobalId, "through": [4, -0.08]}, {"tool": "edit_element", "id": window.GlobalId, "offset": then}][::turn])
+                            self.assertEqual(rooms_of(model, window), [room])
+                            self.assertEqual(rule_errors(model), [])
+
+
+class SeveralFillsTest(unittest.TestCase):
+    """An opening with several windows, each placed as some program places it: at its left end, in its middle, at its right end, or there and turned round."""
+
+    PLACES = {"left": (0.0, 1.0), "middle": (0.5, 1.0), "right": (1.0, 1.0), "turned": (1.0, -1.0)}
+
+    def fill(self, model, spans, how):
+        """The windows of the model's opening, each with its body from a to b metres along the opening."""
+        import ifcopenshell.guid
+        first, s = model.by_type("IfcWindow")[0], 1.0 / core._ChangeSet(model).scale
+        opening, out = first.FillsVoids[0].RelatingOpeningElement, [first]
+        for _ in spans[1:]:
+            w = model.create_entity("IfcWindow", GlobalId=ifcopenshell.guid.new(), Name="Window %d" % len(out), PredefinedType="WINDOW")
+            model.create_entity("IfcRelFillsElement", GlobalId=ifcopenshell.guid.new(), RelatingOpeningElement=opening, RelatedBuildingElement=w)
+            rel = first.ContainedInStructure[0]
+            rel.RelatedElements = list(rel.RelatedElements) + [w]
+            out.append(w)
+        share, way = self.PLACES[how]
+        point, turn = lambda *c: model.createIfcCartesianPoint([float(x) for x in c]), lambda *c: model.createIfcDirection([float(x) for x in c])
+        context = opening.Representation.Representations[0].ContextOfItems
+        for w, (a, b) in zip(out, spans):
+            at = a + share * (b - a)
+            w.ObjectPlacement = model.createIfcLocalPlacement(opening.ObjectPlacement, model.createIfcAxis2Placement3D(point(at * s, 0, 0), turn(0, 0, 1), turn(way, 0, 0)))
+            x = way * ((a + b) / 2.0 - at) * s
+            box = model.createIfcExtrudedAreaSolid(model.createIfcRectangleProfileDef("AREA", None, model.createIfcAxis2Placement2D(point(x, 0), None), (b - a) * s, 0.1 * s),
+                                                   None, turn(0, 0, 1), 1.2 * s)
+            w.Representation = model.createIfcProductDefinitionShape(None, None, [model.createIfcShapeRepresentation(context, "Body", "SweptSolid", [box])])
+            w.OverallWidth, w.OverallHeight = (b - a) * s, 1.2 * s
+        return out
+
+    def test_each_bounds_its_own_room(self):
+        """The partition stands at x = 4 behind an opening from 1 to 7 m."""
+        for schema in SCHEMAS:
+            for how in self.PLACES:
+                with self.subTest(schema=schema, how=how):
+                    model = two_rooms(schema, 1)
+                    run(model, {"tool": "edit_element", "id": model.by_type("IfcWindow")[0].GlobalId, "width": 6})
+                    fills = self.fill(model, [(0, 2.9), (3.1, 6)], how)
+                    cs = core._ChangeSet(model)
+                    self.assertEqual([[round(c, 4) + 0.0 for c in cs.fill_middle(w)] for w in fills], [[2.45, 0], [5.55, 0]])
+                    run(model, {"tool": "edit_element", "id": model.by_type("IfcWall")[0].GlobalId, "thickness": 0.24})
+                    self.assertEqual([rooms_of(model, w) for w in fills], [[1], [2]])
+
+    def test_they_go_together_along_an_arc(self):
+        for schema in SCHEMAS:
+            for how in self.PLACES:
+                with self.subTest(schema=schema, how=how):
+                    model = house(schema)
+                    run(model, BENT, dict(WINDOW, width=2))
+                    fills = self.fill(model, [(0, 0.9), (1.1, 2)], how)
+                    apart = lambda: [core._ChangeSet(model).fill_middle(w) for w in fills]  # noqa: E731
+                    was = apart()
+                    wall = model.by_type("IfcWall")[0]
+                    cs = core._ChangeSet(model)
+                    arc = cs.wall_form(wall)["arc"]
+                    centre = [c * cs.scale for c in core._cs_at(core._cs_placement(wall.ObjectPlacement), (arc["c"][0], arc["c"][1], 0.0))[:2]]
+                    a = math.radians(-8)
+                    there = [[centre[0] + math.cos(a) * (p[0] - centre[0]) - math.sin(a) * (p[1] - centre[1]), centre[1] + math.sin(a) * (p[0] - centre[0]) + math.cos(a) * (p[1] - centre[1])] for p in was]
+                    dx, dy = [sum(q[i] - p[i] for p, q in zip(was, there)) / 2.0 for i in (0, 1)]
+                    run(model, {"tool": "transform_elements", "ids": [fills[0].GlobalId], "dx": dx, "dy": dy, "dz": 0})
+                    for p, q in zip(apart(), there):
+                        self.assertLess(math.dist(p, q), 0.005)
+
 
 class AlongAnArcTest(unittest.TestCase):
     def spot(self, model, window):
@@ -199,6 +278,44 @@ class AlongAnArcTest(unittest.TestCase):
                 self.assertAlmostEqual(again, offset, 3)
                 with self.assertRaises(core.ModelOpsError):
                     run(model, dict(step, about=list(middle), angle=90))
+
+    def test_other_forms_of_opening(self):
+        """An opening another program drew, as faces or from a polygon with its place in its middle or its corner, goes along the wall as one of our own does."""
+        for schema in SCHEMAS:
+            for form in ("faces", "polygon"):
+                for shift in (0.0, 0.5):
+                    with self.subTest(schema=schema, form=form, shift=shift):
+                        model, (dx, dy) = self.move(schema, 3, 5.5)
+                        window = model.by_type("IfcWindow")[0]
+                        cs, opening = core._ChangeSet(model), window.FillsVoids[0].RelatingOpeningElement
+                        s, wall = 1.0 / cs.scale, model.by_type("IfcWall")[0]
+                        hole = cs.hole(opening)
+                        (x0, x1), (y0, y1) = hole["x"], hole["y"]
+                        spot, k = opening.ObjectPlacement.RelativePlacement, shift * s
+                        d = [float(c) for c in spot.RefDirection.DirectionRatios]
+                        spot.Location.Coordinates = [float(c) + k * e for c, e in zip(spot.Location.Coordinates, d)]
+                        inner = window.ObjectPlacement.RelativePlacement.Location
+                        inner.Coordinates = [float(inner.Coordinates[0]) - k] + [float(c) for c in inner.Coordinates[1:]]
+                        ring = [(x0 - k, y0), (x1 - k, y0), (x1 - k, y1), (x0 - k, y1)]
+                        h = 1.2 * s
+                        if form == "polygon":
+                            line = model.createIfcPolyline([model.createIfcCartesianPoint([float(c) for c in p]) for p in ring + ring[:1]])
+                            item = model.createIfcExtrudedAreaSolid(model.createIfcArbitraryClosedProfileDef("AREA", None, line), None, model.createIfcDirection((0.0, 0.0, 1.0)), h)
+                        else:
+                            points = model.createIfcCartesianPointList3D([[float(x), float(y), z] for z in (0.0, h) for x, y in ring])
+                            item = model.createIfcPolygonalFaceSet(points, True, [model.createIfcIndexedPolygonalFace(f) for f in (
+                                (4, 3, 2, 1), (5, 6, 7, 8), (1, 2, 6, 5), (2, 3, 7, 6), (3, 4, 8, 7), (4, 1, 5, 8))], None)
+                        rep = opening.Representation.Representations[0]
+                        rep.Items, rep.RepresentationType = [item], "SweptSolid" if form == "polygon" else "Tessellation"
+                        was = core._ChangeSet(model).fill_middle(window)
+                        run(model, {"tool": "transform_elements", "ids": [window.GlobalId], "dx": dx, "dy": dy, "dz": 0})
+                        now, O = core._ChangeSet(model).fill_middle(window), core._cs_placement(opening.ObjectPlacement)
+                        self.assertLess(math.dist(now, (was[0] + dx, was[1] + dy)), 0.005)
+                        arc, W = cs.wall_form(wall)["arc"], core._cs_placement(wall.ObjectPlacement)
+                        c = core._cs_at(W, (arc["c"][0], arc["c"][1], 0.0))
+                        out = [now[i] * s - c[i] for i in (0, 1)]
+                        self.assertLess(abs(sum(p * q for p, q in zip(out, O[0]))) / math.hypot(*out), 1e-3, "it lies along the wall")
+                        self.assertEqual(rule_errors(model), [])
 
     def test_it_goes_with_its_wall(self):
         for schema in SCHEMAS:

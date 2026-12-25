@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.111.0",
+  "catalogue": "1.112.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -669,6 +669,14 @@
         "SCHEDULEOFRATES", "NOTDEFINED"
       ],
       "where": "create_cost_schedule: predefined_type, IFC's IfcCostScheduleTypeEnum without USERDEFINED"
+    },
+    "request_types": {
+      "values": ["EMAIL", "FAX", "PHONE", "POST", "VERBAL", "NOTDEFINED"],
+      "where": "create_action_request: predefined_type, how the request came, IFC's IfcActionRequestTypeEnum without USERDEFINED"
+    },
+    "order_types": {
+      "values": ["CHANGEORDER", "MAINTENANCEWORKORDER", "MOVEORDER", "PURCHASEORDER", "WORKORDER", "NOTDEFINED"],
+      "where": "create_project_order: predefined_type, IFC's IfcProjectOrderTypeEnum without USERDEFINED"
     },
     "cost_units": {
       "values": ["m", "m2", "m3", "kg", "t", "h", "d", "pcs"],
@@ -4399,7 +4407,7 @@
       "ref": "none",
       "server": true,
       "summary": "Move elements by a displacement in their storey's plane.",
-      "description": "Move elements (ids or refs) by dx, dy, dz metres in their storey's plane. A door or window moves with its opening and must stay within its wall; to slide one along its wall, edit_element with offset is better. A moved wall takes its doors and windows along, is joined anew with the walls it then meets, and the spaces along it follow the rooms the walls then enclose; the report names a space they no longer enclose, which keeps its outline until the person decides. The site, the building and the storeys are never moved: their place and heights are the whole project's. Since catalogue 1.67.0 follow true takes along the walls joined to a wall that moves: each is drawn out or cut along its own line to where the moved wall then stands, and a moved wall's own ends stay on the lines of the walls that hold it, so that corners stay closed and rooms whole. A wall moved alone that others hold at both ends moves only across itself. A move that would leave nothing of a joined wall is refused. Since catalogue 1.72.0 follow true also takes along what is connected through ports to a pipe, duct or cable, a fitting or equipment that moves. Since catalogue 1.75.0 the move goes on through the network from port to port: fittings, valves and segments that do not lie along the move go along whole, and the first segment that lies along it takes it up by getting longer or shorter; what is beyond stays. A straight pipe with a slight fall takes up a level move with its other end staying, and a note names every pipe whose fall changed, from what to what in per mille. The step is refused, and nothing changes, when the move reaches equipment, a terminal, something nested in or filling what stays or something another organisation answers for (assign_actor; its own, else its systems'), when a segment would be shorter than its connections allow, and when a loop would have to go two ways; name what is in the way in ids too, or move less. The notes name what went along and what became longer or shorter. Without follow (null) only what is named moves, and a note names the connected elements that no longer meet. Since catalogue 1.84.0 a move that reaches equipment, a terminal or something nested in or filling what stays is not refused when the last straight segment before it can take it up: the segment keeps that end and gets an offset, two round bends (create_fitting's, their radius three times half the segment's width) with a piece between them, each bend turning 90 degrees or, where there is no room for that, 60, 45, 30, 22.5 or 15. The segment is then three; the first keeps its GlobalId, each keeps what lies on it, insulation too, and a note names it. Without room for an offset the step is refused as before.",
+      "description": "Move elements (ids or refs) by dx, dy, dz metres in their storey's plane. A door or window moves with its opening and must stay within its wall; to slide one along its wall, edit_element with offset is better. In a curved wall a door, a window or an opening that moves without its wall is laid along the wall's arc where its middle then stands, turned with the wall; give dx and dy to a point on the wall's line, since the step is refused when the middle would leave the wall's thickness, and the error names the offset of the nearest place that holds it, for move_opening. A moved wall takes its doors and windows along, is joined anew with the walls it then meets, and the spaces along it follow the rooms the walls then enclose; the report names a space they no longer enclose, which keeps its outline until the person decides. The site, the building and the storeys are never moved: their place and heights are the whole project's. Since catalogue 1.67.0 follow true takes along the walls joined to a wall that moves: each is drawn out or cut along its own line to where the moved wall then stands, and a moved wall's own ends stay on the lines of the walls that hold it, so that corners stay closed and rooms whole. A wall moved alone that others hold at both ends moves only across itself. A move that would leave nothing of a joined wall is refused. Since catalogue 1.72.0 follow true also takes along what is connected through ports to a pipe, duct or cable, a fitting or equipment that moves. Since catalogue 1.75.0 the move goes on through the network from port to port: fittings, valves and segments that do not lie along the move go along whole, and the first segment that lies along it takes it up by getting longer or shorter; what is beyond stays. A straight pipe with a slight fall takes up a level move with its other end staying, and a note names every pipe whose fall changed, from what to what in per mille. The step is refused, and nothing changes, when the move reaches equipment, a terminal, something nested in or filling what stays or something another organisation answers for (assign_actor; its own, else its systems'), when a segment would be shorter than its connections allow, and when a loop would have to go two ways; name what is in the way in ids too, or move less. The notes name what went along and what became longer or shorter. Without follow (null) only what is named moves, and a note names the connected elements that no longer meet. Since catalogue 1.84.0 a move that reaches equipment, a terminal or something nested in or filling what stays is not refused when the last straight segment before it can take it up: the segment keeps that end and gets an offset, two round bends (create_fitting's, their radius three times half the segment's width) with a piece between them, each bend turning 90 degrees or, where there is no room for that, 60, 45, 30, 22.5 or 15. The segment is then three; the first keeps its GlobalId, each keeps what lies on it, insulation too, and a note names it. Without room for an offset the step is refused as before.",
       "operation": {
         "type": "object",
         "description": "dx, dy and dz are not all 0.",
@@ -5227,7 +5235,7 @@
       "ref": "none",
       "server": true,
       "summary": "Turn elements about a vertical line in their storey's plane.",
-      "description": "Turn elements (ids or refs) by angle degrees, counter-clockwise seen from above, about the vertical line through about ([x, y] metres in their storey's plane), keeping their GlobalIds; their shapes are their own and only their placements turn. What goes along is as for transform_elements: a door or window turns with its opening and the opening with its doors and windows, and must stay within its wall, so turn the wall with them; a turned wall is joined anew with the walls it then meets, and the spaces along it follow the rooms the walls then enclose; the report names a space they no longer enclose. The site, the building and the storeys are never turned. Since catalogue 1.76.0 follow true keeps what is connected through ports to a pipe, duct or cable that turns connected to it: a connected segment keeps its line where the turned one can meet it with at most a quarter of its length gained or lost, else it goes along through the network as transform_elements takes it; a round bend between them keeps its GlobalId and radius and gets the new angle, and where two ran on in one line a bend is put in between them. Fittings and valves connected to nothing else turn with it. The step is refused, and nothing changes, when a tee, a transition or a valve would no longer lie in the line of what turns, when the bend would turn more than 150 degrees or has no room, when the sections of a rectangular duct would lie turned to each other, and as transform_elements refuses; name what is in the way in ids too. The notes name each new angle, each bend put in and what became longer or shorter; without follow (null) a note names what no longer meets.",
+      "description": "Turn elements (ids or refs) by angle degrees, counter-clockwise seen from above, about the vertical line through about ([x, y] metres in their storey's plane), keeping their GlobalIds; their shapes are their own and only their placements turn. What goes along is as for transform_elements: a door or window turns with its opening and the opening with its doors and windows, and must stay within its wall, so turn the wall with them (in a curved wall one turned about the arc's centre goes along the wall, and one turned half round where it stands looks the other way; one that would stand across the wall, or whose middle would leave the wall's thickness, is refused); a turned wall is joined anew with the walls it then meets, and the spaces along it follow the rooms the walls then enclose; the report names a space they no longer enclose. The site, the building and the storeys are never turned. Since catalogue 1.76.0 follow true keeps what is connected through ports to a pipe, duct or cable that turns connected to it: a connected segment keeps its line where the turned one can meet it with at most a quarter of its length gained or lost, else it goes along through the network as transform_elements takes it; a round bend between them keeps its GlobalId and radius and gets the new angle, and where two ran on in one line a bend is put in between them. Fittings and valves connected to nothing else turn with it. The step is refused, and nothing changes, when a tee, a transition or a valve would no longer lie in the line of what turns, when the bend would turn more than 150 degrees or has no room, when the sections of a rectangular duct would lie turned to each other, and as transform_elements refuses; name what is in the way in ids too. The notes name each new angle, each bend put in and what became longer or shorter; without follow (null) a note names what no longer meets.",
       "operation": {
         "type": "object",
         "description": "angle is not a whole turn.",
@@ -5301,7 +5309,7 @@
       "ref": "per_item",
       "server": true,
       "summary": "Copy elements, moved by a displacement in their storey's plane.",
-      "description": "Copy elements (ids or refs) by dx, dy, dz metres in their storey's plane (null: 0), each copy with new GlobalIds, its own placement, shape and property sets and the same type, material, storey, classes and groups. A wall is copied with its openings, doors and windows, a whole (a roof, a stair, a curtain wall) with its parts, and a door or window with its opening in the same wall, where the copy must stay within the wall. Spaces can be copied too. Connections are made anew: copied walls are joined where they meet other walls, and spaces get their boundaries. Each element given gets a ref to its copy, in the order given, for later steps. With dx, dy and dz all 0 the copies lie on the originals, to be mirrored or turned next. The site, the building, the storeys, grids and types are never copied; of annotations only dimensions are (catalogue 1.50.0). Since catalogue 1.29.0 the copies can also be turned: angle degrees, counter-clockwise seen from above, about the vertical line through about ([x, y] metres in the storey's plane), as rotate_elements turns, before they are moved by dx, dy and dz, so that a wing, a stair or a bay can be copied to a turned place in one step. Without angle (null or 0, or a whole turn) nothing turns and about may be left out; with a turn about is required. Since catalogue 1.33.0 a copy joins none of the drawings (create_drawing) its original is a member of, and no label names it. Since catalogue 1.35.0 a copy is in the phases (assign_phase) its original is in, as it has its status. Since catalogue 1.48.0 an element's ports (create_port) are copied with it, and elements copied together are connected as their originals are (connect_ports); a port connected to an element that is not copied stands open, which a note says. Since catalogue 1.51.0 the copy keeps the shape aspects of its original, naming the copy's own solids, and the colours and the picture its solids have of their own. Since catalogue 1.57.0 elements copied together are to each other as their originals are: walls kept apart stay apart, a mitre or a butt joint is one in the copies too, and a covering's copy covers the copy of what the original covers. Since catalogue 1.58.0 storeys lists storeys to copy to (names, building/storey, GlobalIds or refs of create_storeys_and_grid's; at most max_ids copies in all): each element then gets one copy in each of them, in the same place in its plane as the original has in its own storey's, contained there and with the height it has, and dx, dy, dz and about are in that storey's plane. A wall brings its openings, doors and windows and a whole its parts; a door, a window, an opening or a part alone is refused, as is the element's own storey without dx, dy, dz or angle. The refs come a storey at a time, in the order of storeys, and in each in the order of ids. Since catalogue 1.68.0 the parts of an assembly that stands in several storeys, and the doors and windows in its walls, get the storey as far from the copy's as the original's was from its own; where there is none, the nearest, with a note.",
+      "description": "Copy elements (ids or refs) by dx, dy, dz metres in their storey's plane (null: 0), each copy with new GlobalIds, its own placement, shape and property sets and the same type, material, storey, classes and groups. A wall is copied with its openings, doors and windows, a whole (a roof, a stair, a curtain wall) with its parts, and a door or window with its opening in the same wall, where the copy must stay within the wall. In a curved wall a door, a window or an opening copied without its wall is laid along the wall's arc where its middle then stands, turned with the wall; give dx and dy to a point on the wall's line, since the step is refused when the middle would leave the wall's thickness, and the error names the offset of the nearest place that holds it, for move_opening. Spaces can be copied too. Connections are made anew: copied walls are joined where they meet other walls, and spaces get their boundaries. Each element given gets a ref to its copy, in the order given, for later steps. With dx, dy and dz all 0 the copies lie on the originals, to be mirrored or turned next. The site, the building, the storeys, grids and types are never copied; of annotations only dimensions are (catalogue 1.50.0). Since catalogue 1.29.0 the copies can also be turned: angle degrees, counter-clockwise seen from above, about the vertical line through about ([x, y] metres in the storey's plane), as rotate_elements turns, before they are moved by dx, dy and dz, so that a wing, a stair or a bay can be copied to a turned place in one step. Without angle (null or 0, or a whole turn) nothing turns and about may be left out; with a turn about is required. Since catalogue 1.33.0 a copy joins none of the drawings (create_drawing) its original is a member of, and no label names it. Since catalogue 1.35.0 a copy is in the phases (assign_phase) its original is in, as it has its status. Since catalogue 1.48.0 an element's ports (create_port) are copied with it, and elements copied together are connected as their originals are (connect_ports); a port connected to an element that is not copied stands open, which a note says. Since catalogue 1.51.0 the copy keeps the shape aspects of its original, naming the copy's own solids, and the colours and the picture its solids have of their own. Since catalogue 1.57.0 elements copied together are to each other as their originals are: walls kept apart stay apart, a mitre or a butt joint is one in the copies too, and a covering's copy covers the copy of what the original covers. Since catalogue 1.58.0 storeys lists storeys to copy to (names, building/storey, GlobalIds or refs of create_storeys_and_grid's; at most max_ids copies in all): each element then gets one copy in each of them, in the same place in its plane as the original has in its own storey's, contained there and with the height it has, and dx, dy, dz and about are in that storey's plane. A wall brings its openings, doors and windows and a whole its parts; a door, a window, an opening or a part alone is refused, as is the element's own storey without dx, dy, dz or angle. The refs come a storey at a time, in the order of storeys, and in each in the order of ids. Since catalogue 1.68.0 the parts of an assembly that stands in several storeys, and the doors and windows in its walls, get the storey as far from the copy's as the original's was from its own; where there is none, the nearest, with a note.",
       "operation": {
         "type": "object",
         "properties": {
@@ -9774,7 +9782,7 @@
       "ref": "one",
       "server": true,
       "summary": "Create a task or a milestone of a work schedule, also as a part of another task.",
-      "description": "A task of the work (an IfcTask) named name, with identification (such as 2.1), description and predefined_type (its IfcTaskTypeEnum, such as CONSTRUCTION, INSTALLATION or DEMOLITION), or null. schedule names the work schedule it belongs to; null is the model's only one. parent names the task it is a part of instead, whose schedule it is then in (IfcRelNests); it comes last in it. milestone true makes it a point in time: its day is start or finish, and it has no duration. start and finish are its scheduled days as YYYY-MM-DD, both included, and duration its whole days (elapsed time); two of the three give the third, and null leaves out what is not known. after lists the tasks it follows (each FINISH_START; another type or a lag is given with link_tasks). Tasks and schedules are named by GlobalId, id, ref or name. The ref is the task: assign_phase gives it its elements, set_task_time its times, and remove_phase removes it. create_phase is the shorter way to a phase of a renovation. IFC2X3 requires identification and has no predefined_type. Since catalogue 1.67.0 worktime true counts the duration in the days the task's work calendar works (its whole's or its schedule's, given with assign_work_calendar) instead of elapsed time; not in IFC2X3. Since catalogue 1.91.0 a logbook, an ACTUAL work schedule whose Identification is LOGBOOK, is never the schedule meant by null, and a note says that it was passed over; name it to write in it.",
+      "description": "A task of the work (an IfcTask) named name, with identification (such as 2.1), description and predefined_type (its IfcTaskTypeEnum, such as CONSTRUCTION, INSTALLATION or DEMOLITION), or null. schedule names the work schedule it belongs to; null is the model's only one. parent names the task it is a part of instead, whose schedule it is then in (IfcRelNests); it comes last in it. milestone true makes it a point in time: its day is start or finish, and it has no duration. start and finish are its scheduled days as YYYY-MM-DD, both included, and duration its whole days (elapsed time); two of the three give the third, and null leaves out what is not known. after lists the tasks it follows (each FINISH_START; another type or a lag is given with link_tasks). Tasks and schedules are named by GlobalId, id, ref or name. The ref is the task: assign_phase gives it its elements, set_task_time its times, and remove_phase removes it. create_phase is the shorter way to a phase of a renovation. IFC2X3 requires identification and has no predefined_type. Since catalogue 1.67.0 worktime true counts the duration in the days the task's work calendar works (its whole's or its schedule's, given with assign_work_calendar) instead of elapsed time; not in IFC2X3. Since catalogue 1.91.0 a logbook, an ACTUAL work schedule whose Identification is LOGBOOK, is never the schedule meant by null, and a note says that it was passed over; name it to write in it. Since catalogue 1.112.0 procedures lists the points of the task in order, such as what must be done before a work order is closed, each a name written as an IfcProcedure nested in the task; remove_phase takes them with it. IFC2X3 is refused them.",
       "operation": {
         "type": "object",
         "properties": {
@@ -9803,6 +9811,11 @@
             "type": ["array", "null"],
             "maxItems": 500,
             "items": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"}
+          },
+          "procedures": {
+            "type": ["array", "null"],
+            "maxItems": 500,
+            "items": {"type": "string", "maxLength": 200, "pattern": "\\S"}
           }
         },
         "required": ["tool", "name"],
@@ -9834,6 +9847,10 @@
           "after": {
             "type": ["array", "null"],
             "items": {"type": ["integer", "string"]}
+          },
+          "procedures": {
+            "type": ["array", "null"],
+            "items": {"type": "string"}
           }
         }
       },
@@ -16398,7 +16415,7 @@
       "ref": "per_item",
       "server": true,
       "summary": "Cut what is swept along a line into stretches.",
-      "description": "Cut what is swept along an alignment (id: the id, GlobalId or ref of an element that create_element drew with shape.alignment, such as a course, a kerb, a railing or a rail, or of a pavement or another whole made only of such) at one or several distances along the line, at, in metres from the line's start as shape.alignment's from and to are given, not stations. The element keeps its GlobalId and runs from its start to the first cut; each of the others is a new element, the refs in the line's order, swept with the same profile and offsets on the same alignment up to the next cut or the old end, so that the parts meet exactly in curves and on slopes and all follow the line when it is changed. The new ones have the same name, type, material, property sets, classes, groups, phase and place in the structure, and every part's quantities are counted anew. Each opening lies wholly between two cuts and goes with that part, with its doors and windows, place and GlobalId; one across a cut is refused. A marking goes with the part its middle lies on. A pavement is cut with all its courses, and the refs are then the new pavements. Each cut leaves at least 0.01 m on both sides. A cut in or next to a corner of the line where the profile is mitred, and an element of another shape, are refused. IFC 4.3 alone has alignments. Answers one ref for each distance.",
+      "description": "Cut what is swept along an alignment (id: the id, GlobalId or ref of an element that create_element drew with shape.alignment, such as a course, a kerb, a railing or a rail, or of a pavement or another whole made only of such) at one or several distances along the line, at, in metres from the line's start as shape.alignment's from and to are given, not stations. The element keeps its GlobalId and runs from its start to the first cut; each of the others is a new element, the refs in the line's order, swept with the same profile and offsets on the same alignment up to the next cut or the old end, so that the parts meet exactly in curves and on slopes and all follow the line when it is changed. The new ones have the same name, type, material, property sets, classes, groups, phase and place in the structure, and every part's quantities are counted anew. Each opening lies wholly between two cuts and goes with that part, with its doors and windows, place and GlobalId; one across a cut is refused. Since catalogue 1.112.0 a marking that reaches across a cut is divided there: the first part keeps the GlobalId, and each of the others is a new marking on its own part, with the same name, kind, material, colour and property sets, its Area counted anew, and its Length too where the whole is a line along the road; else the Length is taken away, and a note says so. A dash across a cut becomes shorter on each side, and a note counts them. A symbol (SYMBOLMARKING, TAG, MARK) and a shape other than flat faces go whole with the part their middle lies on, and a note says why. A pavement is cut with all its courses, and the refs are then the new pavements. Each cut leaves at least 0.01 m on both sides. A cut in or next to a corner of the line where the profile is mitred, and an element of another shape, are refused. IFC 4.3 alone has alignments. Answers one ref for each distance.",
       "operation": {
         "type": "object",
         "properties": {
@@ -16985,6 +17002,96 @@
         {
           "tool": {"id": "new-11", "status": "NEW", "type": null, "load_bearing": null, "name": "Infill"},
           "operation": {"tool": "fill_wall_opening", "id": "new-11", "status": "NEW", "name": "Infill"}
+        }
+      ]
+    },
+    {
+      "name": "create_action_request",
+      "since": "1.112.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Write what someone has asked for, such as a fault reported in a room.",
+      "description": "Something asked for (an IfcActionRequest), such as the report of a fault, named name, with identification (its number), description (a line), long_description (all that was said), status (a text, such as Reported or Closed), predefined_type how the request came: EMAIL, FAX, PHONE, POST or VERBAL, or null, and ids what it is about: elements, rooms, storeys, buildings, sites or groups. It is declared to the project, and the ref is the request: create_project_order's requests names it, and set_entity_attributes changes its Status. Who asked is personal data and has no field here: never write a person's name, address or telephone number in the texts. delete_elements removes it. IFC2X3 requires identification and has only the name, the identification and the description.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "create_action_request"},
+          "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "identification": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "long_description": {"type": ["string", "null"], "maxLength": 10000},
+          "predefined_type": {"type": ["string", "null"], "enum": ["EMAIL", "FAX", "PHONE", "POST", "VERBAL", "NOTDEFINED", null], "x-enum": "request_types"},
+          "status": {"type": ["string", "null"], "maxLength": 200},
+          "ids": {"type": ["array", "null"], "maxItems": 500, "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}}
+        },
+        "required": ["tool", "name"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "identification": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "long_description": {"type": ["string", "null"]},
+          "predefined_type": {"type": ["string", "null"], "enum": ["EMAIL", "FAX", "PHONE", "POST", "VERBAL", "NOTDEFINED", null], "x-enum": "request_types"},
+          "status": {"type": ["string", "null"]},
+          "ids": {"type": ["array", "null"], "items": {"type": ["integer", "string"]}}
+        }
+      },
+      "limits": ["text_length", "entity_text_length", "max_ids"],
+      "examples": [
+        {
+          "tool": {"name": "Dripping tap", "identification": "F1", "description": null, "long_description": "The tap drips when it is shut.", "predefined_type": null, "status": "Reported", "ids": ["new-11"]},
+          "operation": {"tool": "create_action_request", "name": "Dripping tap", "identification": "F1", "long_description": "The tap drips when it is shut.", "status": "Reported", "ids": ["new-11"]}
+        }
+      ]
+    },
+    {
+      "name": "create_project_order",
+      "since": "1.112.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Write an order for work, such as the work order a reported fault leads to.",
+      "description": "An order for work (an IfcProjectOrder) named name, with identification (its number), description, long_description (what is to be done), status (a text, such as Ordered or Completed), predefined_type MAINTENANCEWORKORDER, WORKORDER, CHANGEORDER, MOVEORDER, PURCHASEORDER or NOTDEFINED, or null, and ids what it is about: elements, rooms, storeys, buildings, sites or groups. requests names the requests it answers (create_action_request), and tasks the tasks that carry it out (create_task), which stay in their work schedule: their days, their points (procedures) and what they are done to are the tasks' own. It is declared to the project, and the ref is the order. assign_actor with the order in ids gives the organisation that carries it out, set_properties its priority in Pset_ProjectOrderMaintenanceWorkOrder, and set_entity_attributes changes its Status. Never write a person's name in the texts. delete_elements removes it and leaves its tasks and requests. IFC2X3 requires identification and has no long_description.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "create_project_order"},
+          "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "identification": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "long_description": {"type": ["string", "null"], "maxLength": 10000},
+          "predefined_type": {"type": ["string", "null"], "enum": ["CHANGEORDER", "MAINTENANCEWORKORDER", "MOVEORDER", "PURCHASEORDER", "WORKORDER", "NOTDEFINED", null], "x-enum": "order_types"},
+          "status": {"type": ["string", "null"], "maxLength": 200},
+          "ids": {"type": ["array", "null"], "maxItems": 500, "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}},
+          "requests": {"type": ["array", "null"], "maxItems": 500, "items": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"}},
+          "tasks": {"type": ["array", "null"], "maxItems": 500, "items": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"}}
+        },
+        "required": ["tool", "name"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "identification": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "long_description": {"type": ["string", "null"]},
+          "predefined_type": {"type": ["string", "null"], "enum": ["CHANGEORDER", "MAINTENANCEWORKORDER", "MOVEORDER", "PURCHASEORDER", "WORKORDER", "NOTDEFINED", null], "x-enum": "order_types"},
+          "status": {"type": ["string", "null"]},
+          "ids": {"type": ["array", "null"], "items": {"type": ["integer", "string"]}},
+          "requests": {"type": ["array", "null"], "items": {"type": ["integer", "string"]}},
+          "tasks": {"type": ["array", "null"], "items": {"type": ["integer", "string"]}}
+        }
+      },
+      "limits": ["text_length", "entity_text_length", "max_ids"],
+      "examples": [
+        {
+          "tool": {"name": "Mend the tap", "identification": "A1", "description": null, "long_description": null, "predefined_type": "MAINTENANCEWORKORDER", "status": "Ordered", "ids": ["new-11"], "requests": ["new-115"], "tasks": ["new-71"]},
+          "operation": {"tool": "create_project_order", "name": "Mend the tap", "identification": "A1", "predefined_type": "MAINTENANCEWORKORDER", "status": "Ordered", "ids": ["new-11"], "requests": ["new-115"], "tasks": ["new-71"]}
         }
       ]
     }

@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.130.0"
+__version__ = "1.131.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1243,7 +1243,7 @@ OPERATION_FIELDS = {
     "join_walls": "ids join ends corners(walls join through)",
     "clip_elements": "ids by keep remove",
     "create_work_schedule": "name:200 identification:200 description:200 predefined_type start finish plan",
-    "create_task": "schedule parent name:200 identification:200 description:200 predefined_type milestone start finish duration worktime after",
+    "create_task": "schedule parent name:200 identification:200 description:200 predefined_type milestone start finish duration worktime after procedures",
     "set_task_time": "task start finish duration worktime completion actual_start actual_finish recurrence(type interval months days weekdays position occurrences)",
     "link_tasks": "from to type lag worktime remove",
     "move_task": "task parent schedule before",
@@ -1331,6 +1331,8 @@ OPERATION_FIELDS = {
     "edit_surface_layer": "id surface(points triangles) thickness underside length",
     "create_annotation": "name:200 kind points faces element description:200 object_type:200",
     "fill_wall_opening": "id status type load_bearing name:200",
+    "create_action_request": "name:200 identification:200 description:200 long_description predefined_type status:200 ids",
+    "create_project_order": "name:200 identification:200 description:200 long_description predefined_type status:200 ids requests tasks",
 }
 # ---- the operations' fields: end ----
 
@@ -5623,6 +5625,10 @@ class _Schedules:
         for t in tasks:
             b = new[t.id()]
             inside = [new[x.id()] for x in self.nested_under(t, "IfcTask")]
+            points = [twin(x) for x in self.nested_under(t, "IfcProcedure")]  # the points of a task go with its copy
+            for x in points:
+                self.register(x, ref=False)
+            inside += points
             if inside:
                 self.relate("IfcRelNests", b, "RelatingObject", "RelatedObjects", inside)
             time_ = self.old_time(t)[1] if old else t.TaskTime
@@ -5660,8 +5666,10 @@ class _Schedules:
         milestone or not, with its scheduled days (planned). It is a root task of the schedule (IfcRelAssignsToControl; without one
         named the model's only schedule) or nested last in the task `parent` (IfcRelNests), and follows the tasks of `after`, each by an
         IfcRelSequence FINISH_START. IFC2X3 requires an identification (its TaskId), has no PredefinedType and holds the days in an
-        IfcScheduleTimeControl. worktime (1.77.0) counts the duration in the days its work calendar works."""
+        IfcScheduleTimeControl. worktime (1.77.0) counts the duration in the days its work calendar works. procedures are the
+        points of the task, an IfcProcedure of each name nested in it."""
         name = self.own_name(op, "task")
+        points = self.procedures_given(op)
         identification, description = self.own_texts(op, "identification", "description")
         kind = self.one_of(op, "predefined_type", self.TASK_TYPES, "IFC's IfcTaskTypeEnum")
         if op.get("milestone") not in (None, True, False):
@@ -5718,6 +5726,7 @@ class _Schedules:
         self.note_inside(task)
         self.span_schedule(schedule)
         self.touch_old(schedule)
+        self.nest_procedures(task, points)
         self.register(task)
 
     def op_set_task_time(self, op):
@@ -8171,7 +8180,7 @@ class _CurtainGrid:
                 out.append((source, i is None, a + wa / 2.0 - lo["at"] - lo["width"] / 2.0, b - wb / 2.0 - hi["at"] + hi["width"] / 2.0))
             return out
         bays, rows = fields(v, g["v"]), fields(h, g["h"])
-        plan, going = [], []  # (the part, whether a copy of it, its new sides (x0, x1, z0, z1), its numbers before and after)
+        plan, going = [], []  # (the part, whether a copy of it, its new sides (x0, x1, z0, z1), its numbers before and after); "piece": what a line divides
         side = lambda p, dx0, dx1, dz0, dz1: (p["box"][0] + dx0, p["box"][1] + dx1, p["box"][4] + dz0, p["box"][5] + dz1)
         for n, (i, at, _, like) in enumerate(v):
             move = at - g["v"][like]["at"]
@@ -8183,7 +8192,7 @@ class _CurtainGrid:
             for b, (source, fresh, dx0, dx1) in enumerate(bays):
                 p = g["transoms"].get((source, like))
                 if p is not None:
-                    new = fresh or i is None
+                    new = "piece" if fresh and i is not None else fresh or i is None
                     kept |= set() if new else {(source, like)}
                     plan.append((p, new, side(p, dx0, dx1, move, move), (source, like), (b, n), None))
         going += [p for k, p in g["transoms"].items() if k not in kept]
@@ -8193,7 +8202,7 @@ class _CurtainGrid:
                 p = g["panels"].get((source, low))
                 if p is None:
                     continue
-                new, sides = new_bay or new_row, side(p, dx0, dx1, dz0, dz1)
+                new, sides = "piece" if new_bay or new_row else False, side(p, dx0, dx1, dz0, dz1)
                 if new and not p["part"].is_a("IfcPlate"):
                     raise DataspatiumError("a new line would divide %s, which is an %s: give its field a plate first (panels, ifc_class IfcPlate)" % (self.element_label(p["part"]), p["part"].is_a()))
                 if p["item"] is None and any(abs(a - c) > 1e-6 for a, c in zip(sides, side(p, 0, 0, 0, 0))):
@@ -8204,7 +8213,7 @@ class _CurtainGrid:
         storey, panels, made = self.container(cw), {}, []
         for p, new, sides, before, after, cell in plan:  # the copies first, while what they are copies of is as it was
             if new:
-                made.append((self.copy_product(p["part"], {}), p["part"], sides, before, after, cell))
+                made.append((self.piece_of(p["part"]) if new == "piece" else self.copy_product(p["part"], {}), p["part"], sides, before, after, cell))
         for p, new, sides, before, after, cell in plan:
             if not new:
                 made.append((p["part"], None, sides, before, after, cell))
@@ -11295,6 +11304,7 @@ class _AlignmentLine:
         self.spec = spec
         self.plan, self.profile, self.cant, self.rail = spec["horizontal"], spec["vertical"], spec["cant"], spec["rail"]
         self.length = sum(g["length"] for g in self.plan)
+        self._stops = {}  # nearest's stops
 
     def corners(self):
         """Where the line turns at a point in plan: [(the segment's number from 1, the distance along the line, the turn in radians)]."""
@@ -11345,7 +11355,10 @@ class _AlignmentLine:
         """The distance along the line, from start to end, where it lies nearest the point p (x, y) in plan (1.112.0)."""
         step = (end - start) / stops
         off = lambda d: math.dist(self.frame(d, "plan")[3][:2], p[:2])  # noqa: E731
-        i = min(range(stops + 1), key=lambda i: off(start + i * step))
+        if (start, end, stops) not in self._stops:  # a marking asks for each of its corners
+            self._stops = {(start, end, stops): [self.frame(start + i * step, "plan")[3][:2] for i in range(stops + 1)]}
+        at, near = self._stops[(start, end, stops)], p[:2]
+        i = min(range(stops + 1), key=lambda i: math.dist(at[i], near))
         a, b = max(start, start + (i - 1) * step), min(end, start + (i + 1) * step)
         for _ in range(60):  # nearer by thirds, which needs no tangent and so passes a corner of the line
             u, v = a + (b - a) / 3.0, b - (b - a) / 3.0
@@ -13167,8 +13180,8 @@ class _Alignments:
         the same line. The element keeps its GlobalId and its first stretch; the others, a ref each in the line's order, are copies of
         it (copy_product: name, type, material, property sets, classes, groups, phase and place in the structure) swept on the same
         curve, so that the parts meet exactly. Openings and ports go with the part they lie in, keeping their GlobalIds; an opening
-        across a cut, a cut at a mitred corner and a part of another form are refused before anything is changed. A marking goes with the
-        part its middle lies on. A whole without a shape of its own, as create_pavement makes, is cut with its parts: the refs are the
+        across a cut, a cut at a mitred corner and a part of another form are refused before anything is changed. A marking is divided at the
+        cuts it reaches across (marking_plans, 1.131.0), a symbol goes whole. A whole without a shape of its own, as create_pavement makes, is cut with its parts: the refs are the
         new wholes."""
         self.needs_alignments("split_along")
         e = self.entity(op.get("id"))
@@ -13191,6 +13204,7 @@ class _Alignments:
         number = lambda stretch: sum(1 for d in cuts if d < (stretch[0] + stretch[1]) / 2.0)  # noqa: E731
         if len({number(x) for plan in plans for x in plan["stretches"]}) <= len(cuts):
             raise DataspatiumError("no part of %s lies between two of the cuts" % self.element_label(e))
+        own_marks = self.marking_plans(e, dict(runs[0], **{"from": start, "to": end}), cuts) if whole else []
         made = [[] for _ in stops[1:]]
         for p, run, plan in zip(parts, runs, plans):
             for piece, stretch in zip(self.cut_along(p, run, plan), plan["stretches"]):
@@ -13201,15 +13215,19 @@ class _Alignments:
             self.register(x, self.container(x))
         for x in [x for own in made for x in own if x not in parts] if whole else ():
             self.register(x, self.container(x), ref=False)
+        self.share_markings(e, [e] + new, own_marks)
 
     def whole_along(self, e, parts):
         """A copy of a whole without a shape, with parts taken over from it, where they lie."""
         import ifcopenshell.guid
         new = self.copy_class(e)
+        self.still_reported(e, new)
         outer = next((r for r in (getattr(e, "Decomposes", None) or ()) if r.is_a("IfcRelAggregates")), None)
         if outer is not None and self.whole_of(new) is None:
             outer.RelatedObjects = list(outer.RelatedObjects) + [new]
         ids = {p.id() for p in parts}
+        for r in list(getattr(new, "HasSurfaceFeatures", None) or ()):
+            self.remove_relation(r)  # copy_class let the copy have the whole's markings, each of which adheres to one element (share_markings)
         for rel in [r for r in e.IsDecomposedBy if r.is_a("IfcRelAggregates")]:
             rel.RelatedObjects = [x for x in rel.RelatedObjects if x.id() not in ids]
         for p in parts:
@@ -13231,8 +13249,8 @@ class _Alignments:
         return swept
 
     def along_plan(self, e, run, cuts):
-        """What split_along does with one element: {"stretches": [(from, to)], "openings", "markings", "ports": [(what, its stretch's
-        number)]}; what cannot be cut is refused here, before anything is changed."""
+        """What split_along does with one element: {"stretches": [(from, to)], "openings", "ports": [(what, its stretch's
+        number)], "markings": marking_plans}; what cannot be cut is refused here, before anything is changed."""
         line, label = run["line"], self.element_label(e)
         inside = [d for d in cuts if run["from"] + self.MIN_ALONG <= d <= run["to"] - self.MIN_ALONG]
         near = next((d for d in cuts if d not in inside and run["from"] + 1e-4 < d < run["to"] - 1e-4), None)
@@ -13263,14 +13281,7 @@ class _Alignments:
                 raise DataspatiumError("opening #%d %r in %s reaches across the cut at %.10g m: it lies from %.2f to %.2f m along the line; cut beside it" % (
                     o.id(), _ifc_text(o.Name) or "", label, across, got[0], got[1]))
             plan["openings"].append((o, number(sum(got) / 2.0)))
-        crossing = 0
-        for f in self.surface_features_of(e):
-            got = reach(f)
-            crossing += got is not None and any(got[0] + 0.001 < c < got[1] - 0.001 for c in inside)
-            plan["markings"].append((f, number(sum(got) / 2.0) if got else 0))
-        if crossing:
-            self.note_once("%d marking%s on %s reach%s across a cut and go%s whole with the part %s middle lies on" % (
-                (crossing, "", label, "es", "es", "its") if crossing == 1 else (crossing, "s", label, "", "", "their")))
+        plan["markings"] = self.marking_plans(e, run, inside)
         for p in self.own_ports(e):
             m = _cs_placement(getattr(p, "ObjectPlacement", None))
             here = _cs_at(_cs_compose(_cs_invert(frame), m), (0.0, 0.0, 0.0)) if m is not None and frame is not None else None
@@ -13287,6 +13298,172 @@ class _Alignments:
                    for c in self.m.traverse(i) if c.is_a("IfcCartesianPoint") and len(c.Coordinates) == 3]
         at = [run["line"].nearest([c * self.scale for c in p], run["from"], run["to"]) for p in pts]
         return (min(at), max(at)) if at else None
+
+    # -- markings divided with what they lie on (1.131.0, P-2614 of Dataspatium)
+    SYMBOLS = ("SYMBOLMARKING", "TAG", "MARK")  # an arrow or a letter cut in two says something else
+
+    def marking_plans(self, e, run, inside):
+        """What split_along does with the markings on an element or a whole swept along run, at the cuts inside: [(marking, the number of the
+        stretch it goes whole with, or {number: feature_faces of its part there}, its Length in each part or None)]. Notes tell what is
+        divided and why another that reaches across a cut is not."""
+        frame, label, out, halved, faces, whole = _cs_placement(e.ObjectPlacement), self.element_label(e), [], 0, 0, {}
+        for f in self.surface_features_of(e) if inside else ():
+            got = self.reach_along(f, frame, run)
+            k = sum(1 for c in inside if c < sum(got) / 2.0) if got else 0
+            if got is None or not any(got[0] + 0.001 < c < got[1] - 0.001 for c in inside):
+                out.append((f, k, None))
+                continue
+            try:
+                parts, cut, lengths = self.divide_marking(f, run, inside)
+            except DataspatiumError as why:
+                whole.setdefault(str(why), []).append(f)
+                out.append((f, k, None))
+                continue
+            out.append((f, parts, lengths) if len(parts) > 1 else (f, next(iter(parts)), None))
+            halved, faces = halved + (len(parts) > 1), faces + cut
+        if halved:
+            self.note_once("%d marking%s on %s %s divided at the cuts, so that each part keeps what lies on it" % (halved, "" if halved == 1 else "s", label, "is" if halved == 1 else "are"))
+        if faces:
+            self.note_once("%d face%s of markings on %s lay across a cut and %s cut there, so a dash there is shorter on each side" % (faces, "" if faces == 1 else "s", label, "is" if faces == 1 else "are"))
+        for why, those in whole.items():
+            n = len(those)
+            self.note_once("%d marking%s on %s reach%s across a cut and go%s whole with the part %s middle lies on, since %s" % (
+                ((n, "", label, "es", "es", "its") if n == 1 else (n, "s", label, "", "", "their")) + (why,)))
+        return out
+
+    def marking_rings(self, f):
+        """The faces of a marking as rings of corners in metres in the project's coordinates; refused, with why, where they cannot be divided
+        without losing something: a symbol, faces that are not read, other representations, and colours that differ between its faces."""
+        if str(getattr(f, "PredefinedType", None) or "") in self.SYMBOLS:
+            raise DataspatiumError("a symbol is not cut in two")
+        reps = list(f.Representation.Representations or ()) if getattr(f, "Representation", None) is not None else []
+        unread = DataspatiumError("the shape is not flat faces alone, which can be cut")
+        world = _cs_placement(f.ObjectPlacement)
+        if len(reps) != 1 or reps[0].RepresentationIdentifier != "Body" or world is None:
+            raise unread
+        looks, out = set(), []
+        for item in reps[0].Items or ():
+            looks.add(tuple(sorted(s.id() for x in (item.StyledByItem or ()) for s in (x.Styles or ()))))
+            if item.is_a("IfcTessellatedFaceSet"):
+                pts = [[float(c) for c in p] for p in item.Coordinates.CoordList]
+                rows = item.CoordIndex if item.is_a("IfcTriangulatedFaceSet") else [x.CoordIndex for x in item.Faces if not x.is_a("IfcIndexedPolygonalFaceWithVoids")] if item.is_a("IfcPolygonalFaceSet") else ()
+                if not rows or item.HasColours or item.HasTextures or len(rows) != len(item.CoordIndex if item.is_a("IfcTriangulatedFaceSet") else item.Faces):
+                    raise unread
+                number = getattr(item, "PnIndex", None)
+                out += [[pts[(number[i - 1] if number else i) - 1] for i in row] for row in rows]
+                continue
+            sets = item.SbsmBoundary if item.is_a("IfcShellBasedSurfaceModel") else item.FbsmFaces if item.is_a("IfcFaceBasedSurfaceModel") else ()
+            for x in (x for s in sets for x in s.CfsFaces):
+                if x.is_a("IfcFaceSurface") or len(x.Bounds) != 1 or not x.Bounds[0].Bound.is_a("IfcPolyLoop"):
+                    raise unread
+                out.append([[float(c) for c in p.Coordinates] for p in x.Bounds[0].Bound.Polygon])
+            if not sets:
+                raise unread
+        if len(looks) > 1:
+            raise DataspatiumError("the faces have colours of their own")
+        return [[tuple(c * self.scale for c in _cs_at(world, p)) for p in ring] for ring in out]
+
+    def divide_marking(self, f, run, inside):
+        """A marking cut across the line at the cuts: ({the stretch's number: feature_faces of its part there}, how many faces were cut,
+        {number: its Length there in metres} or None when it has no Length or how much of it is in each part cannot be told). A face
+        across a cut is cut in its own plane, square to the line there. Refused, with why, when it cannot be cut exactly."""
+        line, seen = run["line"], {}
+
+        def at(p):
+            key = tuple(round(c, 5) for c in p)
+            if key not in seen:
+                seen[key] = line.nearest(p, run["from"], run["to"])
+            return seen[key]
+        qto = "Qto_SurfaceFeatureBaseQuantities"
+        if any(len(r.RelatedObjects or ()) > 1 or not self.base_method(r.RelatingPropertyDefinition) for r in self.qto_rels(f, qto)):
+            raise DataspatiumError("the quantities are shared or measured by another method")
+        rings, parts, cut = self.marking_rings(f), {}, 0
+        for ring in rings:
+            ds = [at(p) for p in ring]
+            crossed = [c for c in inside if min(ds) + 0.001 < c < max(ds) - 0.001]
+            for piece in self.cut_ring(ring, crossed, line) if crossed else [ring]:
+                got = [at(p) for p in piece]
+                if any(min(got) + 0.002 < c < max(got) - 0.002 for c in inside):
+                    raise DataspatiumError("the faces cannot be cut square to the line there")
+                parts.setdefault(sum(1 for c in inside if c < (min(got) + max(got)) / 2.0), []).append(piece)
+            cut += bool(crossed)
+        out = {k: self.feature_faces(parts[k]) for k in sorted(parts)}
+        said = [float(q.LengthValue) * self.scale for r in self.qto_rels(f, qto) for q in r.RelatingPropertyDefinition.Quantities or () if q.is_a("IfcQuantityLength") and q.Name == "Length"]
+        if not said:
+            return out, cut, None
+        # what is painted along the line in each part, a group of faces that hang together at a time
+        along = {k: sum(max(ds) - min(ds) for ds in ([at(p) for i in group for p in parts[k][i]] for group in self.joined_faces(got[2]))) for k, got in out.items()}
+        total, area = sum(along.values()), sum(got[3] for got in out.values())
+        lengths = {k: said[0] * got[3] / area for k, got in out.items()}
+        if abs(total - said[0]) > 0.05 * said[0] or any(abs(lengths[k] / said[0] - along[k] / total) > 0.01 for k in out):
+            lengths = {}  # not the length of a line of one width along the road, so no part of it is known
+        return out, cut, lengths
+
+    def cut_ring(self, ring, cuts, line):
+        """A flat face, a ring of corners in metres, cut by the plane square to the line in plan at each of the cuts, as rings."""
+        from shapely.geometry import LineString, Polygon
+        from shapely.ops import split
+        o, _ = ring[0], self.flat_face(ring, 0)
+        near = [[c - k for c, k in zip(p, o)] for p in ring]
+        n = _cs_unit([sum(c) for c in zip(*[_cs_cross(a, b) for a, b in zip(near, near[1:] + near[:1])])])
+        x = _cs_unit([b - a for a, b in zip(near[0], near[1])])
+        y = _cs_cross(n, x)
+        flat = lambda p: (_cs_dot([c - k for c, k in zip(p, o)], x), _cs_dot([c - k for c, k in zip(p, o)], y))  # noqa: E731
+        pieces = [Polygon([flat(p) for p in ring])]
+        for c in cuts:
+            t, _, _, p = line.frame(c, "plan")
+            v = _cs_cross(n, t)
+            if _cs_dot(v, v) < 1e-6:
+                raise DataspatiumError("the faces cannot be cut square to the line there")
+            v = _cs_unit(v)
+            m = _cs_cross(t, v)
+            b = _cs_dot([i - j for i, j in zip(o, p)], n) / _cs_dot(m, n)
+            q = [i + b * j for i, j in zip(p, m)]
+            # as far to each side as the face lies off the line, so that a line that comes back past itself is cut only here
+            reach = 1.0 + max(math.dist(a, line.frame(line.nearest(a, 0.0, line.length), "plan")[3]) for a in ring)
+            knife = LineString([flat([i + s * reach * j for i, j in zip(q, v)]) for s in (-1.0, 1.0)])
+            pieces = [g for one in pieces for g in split(one, knife).geoms if g.geom_type == "Polygon"]
+        out = []
+        for g in pieces:
+            pts = []
+            for a, b in g.exterior.coords[:-1]:
+                p = tuple(k + a * i + b * j for k, i, j in zip(o, x, y))
+                if not pts or math.dist(p, pts[-1]) >= 0.001:
+                    pts.append(p)
+            while len(pts) > 1 and math.dist(pts[0], pts[-1]) < 0.001:
+                pts.pop()
+            if len(pts) >= 3 and g.area >= 1e-6:
+                out.append(pts)
+        return out
+
+    def share_markings(self, e, pieces, plans):
+        """The markings on e laid on its pieces as marking_plans has them: each on the piece it goes with, and one that is divided drawn anew
+        with its first part, keeping its GlobalId, and a copy of it for each of the others, with its name, kind, material, styles and properties."""
+        for f, parts, lengths in plans:
+            mine = {parts: f} if not isinstance(parts, dict) else {}
+            for k in parts if isinstance(parts, dict) else ():
+                mine[k] = self.piece_of(f) if mine else f
+            for k, x in mine.items():
+                if x != f or k:
+                    for r in list(getattr(x, "AdheresToElement", None) or ()):
+                        rest = [y for y in r.RelatedSurfaceFeatures if y != x]
+                        if rest:
+                            r.RelatedSurfaceFeatures = rest
+                        else:
+                            self.remove_relation(r)
+                    self.adhere(pieces[k], x)
+                    self.rehost(x, e, pieces[k])
+            for k, x in mine.items() if isinstance(parts, dict) else ():
+                origin, points, faces, area = parts[k]
+                self.new_body(x, lambda: self.feature_item(points, faces), "SurfaceModel", self.project_placement(pieces[k].ObjectPlacement, *origin))
+                qto = "Qto_SurfaceFeatureBaseQuantities"
+                if lengths is not None and not lengths:
+                    self.edit_qto(self.qto_rels(x, qto)[0].RelatingPropertyDefinition, {"Length": None})
+                self.write_qto(x, qto, dict({"Area": ("area", area)}, **({"Length": ("length", lengths[k])} if lengths else {})))
+                if x != f:
+                    self.register(x, self.container(pieces[k]), ref=False)
+            if isinstance(parts, dict) and lengths is not None and not lengths:
+                self.note_once("how much of the Length of %s lies in each part cannot be told, so it is taken away; give it with edit_surface_feature" % self.element_label(f))
 
     def op_edit_sections(self, op):
         """Other sections for what is swept along an alignment, in place (1.119.0), as when the line was changed and the road widens and leans
@@ -13366,7 +13543,7 @@ class _Alignments:
         for a, b in plan["stretches"][1:]:
             e.Representation = None  # the parts are drawn on the line's own curve, which a copied shape would copy
             try:
-                new = self.copy_product(e, {})
+                new = self.piece_of(e)
             finally:
                 e.Representation = shape
             for rel in list(getattr(new, "HasOpenings", None) or ()):  # the element's own go with their part instead
@@ -13389,16 +13566,7 @@ class _Alignments:
         for o, k in plan["openings"]:
             if k:
                 self.rehost(o, e, pieces[k])
-        for f, k in plan["markings"]:
-            if k:
-                for r in list(getattr(f, "AdheresToElement", None) or ()):
-                    rest = [x for x in r.RelatedSurfaceFeatures if x != f]
-                    if rest:
-                        r.RelatedSurfaceFeatures = rest
-                    else:
-                        self.remove_relation(r)
-                self.adhere(pieces[k], f)
-                self.rehost(f, e, pieces[k])
+        self.share_markings(e, pieces, plan["markings"])
         for p, k in plan["ports"]:
             if k:
                 self.give_port(p, e, pieces[k])
@@ -17196,7 +17364,7 @@ class _Pipes:
         e, pts = run["e"], run["pts"]
         frames = self.run_frames(pts, run["x"])
         ports = self.own_ports(e)
-        copy = self.copy_product(e, {})
+        copy = self.piece_of(e)
         for p in self.own_ports(copy):
             self.remove_object(p)
         middle = [(a[k] + b[k]) / 2.0 for k in range(3)]
@@ -17864,7 +18032,7 @@ class _Networks:
                 self.remove_object(x)
         parts = [(c, n) for c, n in zip(self.parts_of(e), self.parts_of(copy)) if c.is_a("IfcCovering")]
         for r, c in [(r, c) for r in list(getattr(e, "HasCoverings", None) or ()) for c in r.RelatedCoverings]:
-            new = self.copy_product(c, {})
+            new = self.piece_of(c)
             for x in [x for x in self.m.get_inverse(new) if x.is_a("IfcRelCoversBldgElements")]:  # copy_class puts the copy beside the original
                 x.RelatedCoverings = [y for y in x.RelatedCoverings if y.id() != new.id()]
             self.m.create_entity(r.is_a(), GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingBuildingElement=copy, RelatedCoverings=[new])
@@ -20186,7 +20354,7 @@ class _RoomParts:
                 if kind not in self.ROOM_COVERINGS + ("CLADDING",) or area is None:
                     raise DataspatiumError("it is not drawn as create_coverings draws it")
                 homes = [(s, p) for s, p in parts if kind == "CLADDING" or self.covering_pieces(area.intersection(p))]
-                copies = [self.copy_product(c, {}) for _ in homes[1:]]
+                copies = [self.piece_of(c) for _ in homes[1:]]
                 for e, (s, _) in zip([c] + copies, homes):
                     if s != parts[0][0]:
                         self.uncover(e)
@@ -20248,6 +20416,7 @@ class _RoomParts:
                 ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties={"IsExternal": outside})
             for rel in zones:
                 rel.RelatedObjects = list(rel.RelatedObjects) + [new]
+            self.still_reported(space, new)
             self.register(new, storey, ref=i < len(names))
             parts.append((new, poly))
         for e in contents:
@@ -22414,6 +22583,155 @@ class _Alike:
             self.touch(a)
 
 
+class _Requests:
+    """What someone has asked for and what was ordered for it (Dataspatium's P-2549): an IfcActionRequest, such as the
+    report of a fault, an IfcProjectOrder, such as the work order it led to, and the points of a task as the IfcProcedures nested in it.
+    A request controls what it is about and the orders that answer it, an order the tasks that carry it out (IfcRelAssignsToControl).
+    Who asked is personal data: neither step has a field for it, and nothing here writes it."""
+
+    REQUEST_TYPES = ("EMAIL", "FAX", "PHONE", "POST", "VERBAL", "NOTDEFINED")  # IfcActionRequestTypeEnum without USERDEFINED: how the request came
+    ORDER_TYPES = ("CHANGEORDER", "MAINTENANCEWORKORDER", "MOVEORDER", "PURCHASEORDER", "WORKORDER", "NOTDEFINED")  # IfcProjectOrderTypeEnum without USERDEFINED
+
+    def control_about(self, op, what):
+        """The things a request or an order is about: elements, rooms, storeys, buildings, sites and groups."""
+        if op.get("ids") is None:
+            return []
+        out = list(dict.fromkeys(self.elements(op)))
+        for e in out:
+            if not (e.is_a("IfcProduct") or e.is_a("IfcGroup")):
+                raise DataspatiumError("#%d is an %s: %s is about elements, rooms, storeys, buildings, sites and groups" % (e.id(), e.is_a(), what))
+        return out
+
+    def named_list(self, op, key, cls, what):
+        """The objects of a class that a field lists, each once."""
+        given = op.get(key)
+        given = [] if given is None else list(given) if isinstance(given, (list, tuple)) else [given]
+        if len(given) > self.MAX_IDS:
+            raise DataspatiumError("at most %d in %s" % (self.MAX_IDS, key))
+        return list(dict.fromkeys(self.one_named(x, "%s[%d]" % (key, i), cls, what) for i, x in enumerate(given)))
+
+    def long_text(self, op, key):
+        """An IfcText of a step, None for null or blank."""
+        text = str(op.get(key) or "").strip() or None
+        if text is not None and len(text) > ENTITY_TEXT:
+            raise DataspatiumError("%s is at most %d characters" % (key, ENTITY_TEXT))
+        return text
+
+    def control_ident(self, cls, attribute, identification, what):
+        """IFC2X3 requires an identification of its own of every request and order."""
+        if not identification or any(getattr(x, attribute) == identification for x in self.m.by_type(cls)):
+            raise DataspatiumError("IFC2X3 requires an identification of every %s, which no other has (its %s); give identification" % (what, attribute))
+
+    def controls(self, control, things):
+        if things:
+            self.relate("IfcRelAssignsToControl", control, "RelatingControl", "RelatedObjects", things)
+            for x in things:
+                self.touch(x)
+
+    def op_create_action_request(self, op):
+        """Something asked for, such as a fault reported, with a ref: an IfcActionRequest of the name with its Identification,
+        Description, LongDescription, Status and PredefinedType, how it came, declared to the project and controlling what it is about.
+        IFC2X3 has only the name, the identification, which it requires (RequestID), and the description."""
+        name = self.own_name(op, "request")
+        identification, description, status = self.own_texts(op, "identification", "description", "status")
+        about = self.long_text(op, "long_description")
+        kind = self.one_of(op, "predefined_type", self.REQUEST_TYPES, "IFC's IfcActionRequestTypeEnum")
+        things = self.control_about(op, "a request")
+        old = self.m.schema == "IFC2X3"
+        if old:
+            lacks = [k for k, v in (("predefined_type", kind), ("status", status), ("long_description", about)) if v]
+            if lacks:
+                raise DataspatiumError("IFC2X3's IfcActionRequest has no %s; leave it out, or upgrade the model to IFC4 or IFC 4.3" % " and no ".join(lacks))
+            self.control_ident("IfcActionRequest", "RequestID", identification, "request")
+        r = self.root("IfcActionRequest", name)
+        r.Description = description
+        if old:
+            r.RequestID = identification
+        else:
+            r.Identification, r.PredefinedType, r.Status, r.LongDescription = identification, kind, status, about
+        self.declare(r)
+        self.controls(r, things)
+        self.register(r)
+
+    def op_create_project_order(self, op):
+        """An order for work with a ref: an IfcProjectOrder of the name with its Identification, Description, LongDescription,
+        Status and PredefinedType, declared to the project. It is controlled by the requests it answers and controls what it is about and
+        the tasks that carry it out, which stay in their work schedule. IFC2X3 requires the identification (ID) and the type, NOTDEFINED
+        when null, and has no LongDescription."""
+        name = self.own_name(op, "order")
+        identification, description, status = self.own_texts(op, "identification", "description", "status")
+        about = self.long_text(op, "long_description")
+        kind = self.one_of(op, "predefined_type", self.ORDER_TYPES, "IFC's IfcProjectOrderTypeEnum")
+        things = self.control_about(op, "an order")
+        requests = self.named_list(op, "requests", "IfcActionRequest", "request")
+        tasks = self.named_list(op, "tasks", "IfcTask", "task")
+        old = self.m.schema == "IFC2X3"
+        if old:
+            if about:
+                raise DataspatiumError("IFC2X3's IfcProjectOrder has no long_description; leave it out, or upgrade the model to IFC4 or IFC 4.3")
+            self.control_ident("IfcProjectOrder", "ID", identification, "order")
+        o = self.root("IfcProjectOrder", name)
+        o.Description, o.Status = description, status
+        if old:
+            o.ID, o.PredefinedType = identification, kind or "NOTDEFINED"
+        else:
+            o.Identification, o.PredefinedType, o.LongDescription = identification, kind, about
+        self.declare(o)
+        self.controls(o, things + tasks)
+        for r in requests:
+            self.controls(r, [o])
+            self.touch(r)
+        self.register(o)
+
+    def unreport(self, copy):
+        """A copy is not what a request or an order of its original is about: copy_class puts it beside the original in their relationships."""
+        for r in list(getattr(copy, "HasAssignments", None) or ()):
+            if r.is_a("IfcRelAssignsToControl") and (r.RelatingControl.is_a("IfcActionRequest") or r.RelatingControl.is_a("IfcProjectOrder")):
+                left = [o for o in r.RelatedObjects if o != copy]
+                if left:
+                    r.RelatedObjects = left
+                else:
+                    self.m.remove(r)
+
+    def still_reported(self, e, piece):
+        """What e is divided into is what the requests and the orders of e are about, each piece of it (1.131.0)."""
+        for r in list(getattr(e, "HasAssignments", None) or ()):
+            if r.is_a("IfcRelAssignsToControl") and (r.RelatingControl.is_a("IfcActionRequest") or r.RelatingControl.is_a("IfcProjectOrder")) and piece not in r.RelatedObjects:
+                r.RelatedObjects = list(r.RelatedObjects) + [piece]
+
+    def piece_of(self, e, copies=None):
+        """copy_product for the other part of an element that is divided, with what it holds: unlike a copy it, and what is divided with it, is
+        still what the requests and the orders of e are about."""
+        copies = {} if copies is None else copies
+        new = self.copy_product(e, copies)
+        for i, twin in copies.items():
+            self.still_reported(self.m.by_id(i), twin)
+        return new
+
+    def procedures_given(self, op):
+        """create_task's procedures checked: the names of a task's points, in order."""
+        given = op.get("procedures")
+        if given is None:
+            return []
+        if not isinstance(given, (list, tuple)) or len(given) > self.MAX_IDS:
+            raise DataspatiumError("procedures is a list of at most %d names, the points of the task in order" % self.MAX_IDS)
+        names = [str(x if x is not None else "").strip() for x in given]
+        for i, name in enumerate(names):
+            if not name or len(name) > self.IFC_TEXT:
+                raise DataspatiumError("procedures[%d] is a point's name, 1 to %d characters" % (i, self.IFC_TEXT))
+        if names and self.m.schema == "IFC2X3":
+            raise DataspatiumError("procedures are written as IFC4 and later nest them in a task; leave them out, or upgrade the model")
+        return names
+
+    def nest_procedures(self, task, names):
+        """The points of a task: an IfcProcedure of each name nested in it, in order."""
+        if names:
+            made = [self.root("IfcProcedure", name) for name in names]
+            self.relate("IfcRelNests", task, "RelatingObject", "RelatedObjects", made)
+            for p in made:
+                self.register(p, ref=False)
+
+
 class _References:
     """The further storeys and other spatial elements an element belongs to beside the one it is contained in
     (IfcRelReferencedInSpatialStructure), 1.74.0, catalogue 1.64.0."""
@@ -23068,7 +23386,7 @@ class _SlabSplits:
             else:
                 stays.append((p, by_rel))
         copies, nested = {}, self.hold_nested([slab])
-        new = self.copy_product(slab, copies)
+        new = self.piece_of(slab, copies)
         for rel in list(getattr(new, "HasOpenings", None) or ()):  # the copy's openings: the slab's own move over instead
             o = rel.RelatedOpeningElement
             for fr in list(getattr(o, "HasFillings", None) or ()):
@@ -23102,7 +23420,7 @@ class _SlabSplits:
                     self.reparent(p, new.ObjectPlacement)
             self.touch(p)
         for p, by_rel in both:
-            twin = self.copy_product(p, {}) if by_rel else copies[p.id()]
+            twin = self.piece_of(p) if by_rel else copies[p.id()]
             if by_rel:  # the copy came with its original's place in the slab's relationship
                 for r in [r for r in self.m.get_inverse(twin) if r.is_a("IfcRelCoversBldgElements")]:
                     self.leave_list(r, "RelatedCoverings", twin)
@@ -23167,7 +23485,7 @@ class _Created(list):
         return self._of.get(i, ())
 
 
-class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _WallPieces, _NestedHeld, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Networks, _Insulation, _Takeovers, _Framing, _Rebars, _RoomFinishes, _RoomParts, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays, _Wholes, _Alike, _References, _ServiceLives, _SlabSplits):
+class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _WallPieces, _NestedHeld, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Networks, _Insulation, _Takeovers, _Framing, _Rebars, _RoomFinishes, _RoomParts, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays, _Wholes, _Alike, _Requests, _References, _ServiceLives, _SlabSplits):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -24411,9 +24729,17 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             Status gets DEMOLISH or NEW with it.
         create_elements repeats create_annotation too, such as a surveyor's points with a name each.
         a sectioned solid that varies along its line has the area of its surfaces, and a pavement that of its upper side.
+
+    Since 1.131.0 (catalogue 1.112.0):
+        create_action_request {name, identification, description, long_description, predefined_type, status, ids}: something asked for,
+            such as a fault reported in a room, as an IfcActionRequest that controls what it is about.
+        create_project_order {name, identification, description, long_description, predefined_type, status, ids, requests, tasks}: an
+            order for work, such as a maintenance work order, as an IfcProjectOrder that answers requests and controls its tasks.
+        create_task {procedures}: the points of the task, each an IfcProcedure nested in it, which remove_phase and copy_work_schedule take.
+        split_along divides a marking that reaches across a cut, instead of leaving it whole with one of the parts.
     """
 
-    CREATES = ("create_wall", "fill_wall_opening", "create_line", "create_annotation", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "create_surface_layer", "array_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification")
+    CREATES = ("create_wall", "fill_wall_opening", "create_line", "create_annotation", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "create_surface_layer", "array_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification", "create_action_request", "create_project_order")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -27070,7 +27396,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         Inside the walls the space's outline is less the walls' footprints; a wall bounds the space along each straight piece of its
         centreline where that outline runs along the piece's face (half the thickness to either side), from the floor's top (the slab
         below, else the space's bottom) to the ceiling's underside (the slab above, else the space's top), within the wall's own height.
-        A door, window or opening in such a face bounds it where its opening's body lies, in the same plane. A slab lying flat whose
+        A door, window or opening in such a face bounds it where its opening's body lies, in the same plane; one of several in the same
+        opening where its own body lies. A slab lying flat whose
         thickness reaches the space's bottom (top), within BOUND_TOUCH, bounds it with its top (underside) inside the walls."""
         from shapely.geometry import LineString, Point
         from shapely.ops import unary_union
@@ -27142,8 +27469,10 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                             pts = self.world_points(opening) or self.world_points(e)
                             if not pts:
                                 continue
-                            ts = [(p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1] for p in pts]
                             off = sum((p[0] - a[0]) * n[0] + (p[1] - a[1]) * n[1] for p in pts) / len(pts)
+                            if sum(1 for _, o, _ in holes if o == opening) > 1:  # one of several in the opening: where its own body lies
+                                pts = self.world_points(e) or pts
+                            ts = [(p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1] for p in pts]
                             if abs(off) > w["w"] / 2.0 + touch:
                                 continue  # in another straight piece of the wall
                             q0, q1 = max(min(ts), s0), min(max(ts), s1)
@@ -29543,6 +29872,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             self.m.remove(r)
         self.unshare_drawings(copy)
         self.unposition(copy)  # a copy lies elsewhere than where the alignment places its original (1.102.0)
+        self.unreport(copy)
         self.share_phases(e, copy)
         return copy
 
@@ -29914,7 +30244,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     def fit_spaces(self):
         """After the joins: the spaces along the walls the change set moved or resized in the plan (self.moved), per storey
         (fit_storey), and the spaces along the walls in which doors and windows moved (refill)."""
-        storeys = {}
+        storeys, self.stayed = {}, {}
         for i, (axis, thickness) in sorted(self.moved.items()):
             try:
                 w = self.m.by_id(i)
@@ -30107,33 +30437,53 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             if host == e:
                 gone = not self.runs_along(lines[e.id()][1], outline.boundary.buffer(tol), meets)
             else:
-                mid = self.fill_middle(e)
-                gone = mid is None or outline.boundary.distance(_topo_point(mid)) > tol
+                gone = not self.stands_on(outline, self.fill_middle(e), tol, lines[host.id()][0])
             if gone:
                 lost.append(self.element_label(e))
                 self.unbound(b)
+        if outline is not None:  # what moved along such a wall in the same change set may stand by the space now (refill)
+            self.stayed.update({(space.id(), i): (lines[i][0], tol) for i in walls})
         self.notes.append("space %s keeps its outline and quantities as they were, since %s%s; the person decides whether to move the walls so that they enclose it again, or to delete it and make it anew with create_spaces"
                           % (self.element_label(space), why, "; its boundaries to %s went, as they no longer run along it" % ", ".join(lost) if lost else ""))
         if lost:
             self.touch(space)
 
+    @staticmethod
+    def stands_on(outline, mid, tol, was=None):
+        """Whether the middle of a door or a window (fill_middle) stands on the edge of a space's outline, within tol metres. was: the line (shapely)
+        its wall had when the outline was drawn; where the wall was bent or moved less than tol, the middle counts from that line."""
+        if mid is None:
+            return False
+        p = _topo_point(mid)
+        if outline.boundary.distance(p) <= tol:
+            return True
+        return was is not None and was.distance(p) <= tol and outline.boundary.distance(was.interpolate(was.project(p))) <= tol
+
     def fill_middle(self, f):
-        """Where the middle of a door, a window or a piece of wall in an opening stands in the world's plan, in metres; None if unknown."""
+        """Where the middle of a door, a window or a piece of wall in an opening stands in the world's plan, in metres; None if unknown. One
+        alone in its opening stands in the middle of it; of several each where its own body has its middle along the opening."""
         if _is_piece(f):
             hole = self.hole(f.FillsVoids[0].RelatingOpeningElement)
             return self.plan_point(f, (hole["x"][1] - hole["x"][0]) / 2.0) if hole is not None else None
         opening = next((r.RelatingOpeningElement for r in (getattr(f, "FillsVoids", None) or ())), None)
         alone = opening is not None and sum(1 for r in (opening.HasFillings or ()) if not _is_piece(r.RelatedBuildingElement)) == 1
-        mid = self.opening_middle(opening) if alone else None
+        mid = self.opening_middle(opening, None if alone else f) if opening is not None else None
         return mid if mid is not None else self.plan_point(f, float(getattr(f, "OverallWidth", None) or 0.0) / 2.0)
 
-    def opening_middle(self, opening):
+    def opening_middle(self, opening, fill=None):
         """Where the middle of an opening's own body stands in the world's plan, in metres, on the middle of its wall where the wall's form is read:
-        a door's or a window's placement may lie at either side or in the middle of it, as each program has it (1.130.0). None if unknown."""
+        a door's or a window's placement may lie at either side or in the middle of it, as each program has it (1.130.0). None if unknown.
+        With fill it is the middle of that door or window in it, one of several."""
         wall = self.host_of(opening)
         at, W = self.middle_in(opening, wall) if wall is not None else None, _cs_placement(getattr(wall, "ObjectPlacement", None))
         if at is None or W is None:
             return None
+        if fill is not None:  # its body's middle along the opening's own line
+            O = _cs_placement(getattr(opening, "ObjectPlacement", None))
+            xs = [p[0] for p in self.corners_in(fill, O)] if O is not None else []
+            if not xs:
+                return None
+            at = _cs_at(_cs_compose(_cs_invert(W), O), ((min(xs) + max(xs)) / 2.0, 0.0, 0.0))[:2]
         form = self.wall_form(wall) if wall.is_a("IfcWall") else None
         if form is not None and form["arc"] is not None:
             c, r = form["arc"]["c"], form["arc"]["r"]
@@ -30200,19 +30550,23 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
 
     def refill(self, f, done):
         """A door or window that moved along a wall the change set did not move (done: the walls fit_storey followed) bounds the wall's
-        spaces whose edge its middle stands on, as create_opening gives it, and no others."""
+        spaces whose edge its middle stands on, as create_opening gives it, and no others. In a wall that was changed too (done), those of the
+        spaces that kept their outline (loosen)."""
         wall = self.host_of(f)
-        if wall is None or wall.id() in done or not (f.is_a("IfcDoor") or f.is_a("IfcWindow")):
+        if wall is None or not (f.is_a("IfcDoor") or f.is_a("IfcWindow")):
             return
         mid = self.fill_middle(f)
         tol = self.wall_thickness(wall) * self.scale / 2.0 + 0.05
         have = {b.RelatingSpace.id(): b for b in (getattr(f, "ProvidesBoundaries", None) or ()) if not self.is_second(b)}
         for b in list(getattr(wall, "ProvidesBoundaries", None) or ()):
             space = b.RelatingSpace
+            was, near = self.stayed.get((space.id(), wall.id()), (None, tol)) if space is not None else (None, tol)
+            if wall.id() in done and was is None:
+                continue
             outline = self.space_outline(space) if space is not None and space.is_a("IfcSpace") and not self.is_second(b) else None
             if outline is None:
                 continue
-            on = mid is not None and outline.boundary.distance(_topo_point(mid)) <= tol
+            on = self.stands_on(outline, mid, near, was)
             if on and space.id() not in have:
                 have[space.id()] = self.bound(space, f, b.InternalOrExternalBoundary == "EXTERNAL")
                 self.touch(space)
@@ -31230,7 +31584,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             raise DataspatiumError("%s reaches across %.4g m along wall #%d, where it would be split: split it elsewhere, or %s"
                                    % (label, at, wall.id(), "move the opening first with edit_element (offset)" if own else "ask the person what to do with the opening"))
         roof, own = (self.reached_roof(wall), self.own_top(wall)) if self.wall_clips(wall) else (None, None)
-        new = self.copy_product(wall, {})
+        new = self.piece_of(wall)
         for rel in list(getattr(new, "HasOpenings", None) or ()):  # the copy's openings: the wall's own move over instead
             o = rel.RelatedOpeningElement
             for fr in list(getattr(o, "HasFillings", None) or ()):
@@ -40062,11 +40416,11 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         while todo:
             t = todo.pop()
             going.append(t)
-            todo += [o for o in self.nested_under(t, "IfcTask") if o not in going]
+            todo += [o for o in self.nested_under(t, "IfcProcess") if o not in going]  # its points too
         for t in going:
             for e in [o for r in (getattr(t, "OperatesOn", None) or ()) for o in r.RelatedObjects]:
                 self.touch(e)
-            time_ = self.old_time(t)[1] if self.m.schema == "IFC2X3" else t.TaskTime
+            time_ = None if not t.is_a("IfcTask") else self.old_time(t)[1] if self.m.schema == "IFC2X3" else t.TaskTime
             history = t.OwnerHistory
             self.detach(t)
             self.deleted.append(self.record(t))
