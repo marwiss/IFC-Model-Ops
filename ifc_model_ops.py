@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.125.0"
+__version__ = "1.126.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -93,6 +93,66 @@ def _guid_hold():
     if ifcopenshell.guid.new is not _guid_new:
         _guid_new.random = ifcopenshell.guid.new
         ifcopenshell.guid.new = _guid_new
+
+
+_ORDERS = threading.local()  # .on: whether a step works in this thread
+_SET_PLACES = {}  # (schema, class) -> the indexes of the attributes that hold a set of instances in no order
+
+
+def _set_places(schema, cls):
+    """The indexes of the SET attributes of a relationship, a layer or a unit assignment; none of another class, nor of IfcRelNests, whose
+    parts have an order (a SET in IFC2X3)."""
+    places = _SET_PLACES.get((schema, cls))
+    if places is None:
+        d = _ifc_schema(schema).declaration_by_name(cls).as_entity()
+        up, x = set(), d
+        while x is not None:
+            up.add(x.name())
+            x = x.supertype()
+        places = ()
+        if up & {"IfcRelationship", "IfcResourceLevelRelationship", "IfcPresentationLayerAssignment", "IfcUnitAssignment"} and "IfcRelNests" not in up:
+            kinds = [a.type_of_attribute().as_aggregation_type() for a in d.all_attributes()]
+            places = tuple(k for k, t in enumerate(kinds) if t is not None and t.type_of_aggregation_string() == "set")
+        _SET_PLACES[(schema, cls)] = places
+    return places
+
+
+def _set_hold():
+    """Have IfcOpenShell, once for all, write the sets of its own API in a fixed order while a step works (_ORDERS.on): what the set held in its
+    order, and what is new last by STEP id. The API goes through Python sets, whose order follows the memory, so that rows changed that say the
+    same. What the core writes by itself has the order that it means, such as a schedule's tasks."""
+    import ifcopenshell
+    kind = next(c for c in ifcopenshell.entity_instance.__mro__ if "__setitem__" in vars(c))
+    write = vars(kind)["__setitem__"]
+    if getattr(write, "ordered", False):
+        return
+
+    def from_api(frame):
+        while frame is not None and frame.f_code.co_name == "__setattr__":
+            frame = frame.f_back
+        return frame is not None and str(frame.f_globals.get("__name__", "")).startswith("ifcopenshell.api.")
+
+    def in_order(value, held):
+        rank = {x.id(): n for n, x in enumerate(held or ())}
+        return sorted(value, key=lambda x: (rank.get(x.id(), len(rank)), x.id()))
+
+    def setitem(self, idx, value):
+        if getattr(_ORDERS, "on", False) and isinstance(value, (list, tuple)) and len(value) > 1 and self.file and from_api(sys._getframe(1)) and idx in _set_places(str(self.file.schema_identifier), self.is_a()):
+            value = in_order(value, self[idx])
+        return write(self, idx, value)
+    setitem.ordered = True
+    kind.__setitem__ = setitem
+    kind = next(c for c in ifcopenshell.file.__mro__ if "create_entity" in vars(c))
+    make = vars(kind)["create_entity"]
+
+    def create_entity(self, type, *args, **kwargs):
+        e = make(self, type, *args, **kwargs)
+        if getattr(_ORDERS, "on", False) and type.upper().startswith(("IFCREL", "IFCPRESENTATIONLAYER", "IFCUNITASSIGNMENT", "IFCEXTERNALREFERENCEREL")) and from_api(sys._getframe(1)):
+            for k in _set_places(str(self.schema_identifier), e.is_a()):
+                if len(e[k] or ()) > 1:
+                    write(e, k, in_order(e[k], ()))
+        return e
+    kind.create_entity = create_entity
 
 
 def _ifc_guid_derived(guid):
@@ -4655,7 +4715,7 @@ class _SolidForms:
         extra = [q for q in g["flights"] + [x for x in g["landings"].values() if x is not None] + list(g["stringers"].values()) if q.id() not in taken]
         gone = [p for p in f["flights"] + [x for x in f["landings"].values() if x is not None] + list(f["stringers"].values()) if p.id() not in kept]
         if extra:
-            ifcopenshell.api.aggregate.assign_object(self.m, products=extra, relating_object=stair)
+            self.aggregate(extra, stair)
             for q in extra:
                 q.ObjectPlacement.PlacementRelTo = stair.ObjectPlacement
                 for like in (list(f["stringers"].values()) if q.is_a("IfcMember") else []) + f["flights"] + [stair]:
@@ -9837,7 +9897,7 @@ class _StairParts:
             for k, solid in self.stringer_solids(n, h, g, width, build).items():
                 parts.append(self.stringer(e, "%s %s stringer" % (_ifc_text(e.Name), k), solid))
         if whole is not None:
-            ifcopenshell.api.aggregate.assign_object(self.m, products=parts, relating_object=whole)
+            self.aggregate(parts, whole)
         else:
             self.contain(e, storey)
         for part in parts:
@@ -14552,6 +14612,8 @@ class _Objectives:
 
     def constrained(self, ids):
         found = []
+        if len(ids) > self.MAX_IDS:
+            raise DataspatiumError("at most %d ids in one step" % self.MAX_IDS)
         for i, x in enumerate(ids):
             e = self.entity(x)
             if not (e.is_a("IfcObjectDefinition") or (self.m.schema != "IFC2X3" and e.is_a("IfcPropertyDefinition"))):
@@ -18746,7 +18808,7 @@ class _Framing:
                 e.Representation.Representations[0].RepresentationType = "Clipping"
             self.register(e, f["storey"], ref=False)
             members.append(e)
-        ifcopenshell.api.aggregate.assign_object(self.m, products=members, relating_object=whole)
+        self.aggregate(members, whole)
         if material:
             rel = self.associate(members[0], self.named_material(material, None if self.m.schema == "IFC2X3" else category))
             rel.RelatedObjects = members
@@ -25049,7 +25111,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             slab.Representation = self.shape(solid)
             self.predefined(slab, "ROOF")
             slabs.append(slab)
-        ifcopenshell.api.aggregate.assign_object(self.m, products=slabs, relating_object=roof)
+        self.aggregate(slabs, roof)
         for slab in slabs:
             self.register(slab, storey, ref=False)
         for slab in slabs:  # the layers rise from the face's underside, the plane of the slab's profile
@@ -25307,7 +25369,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             self.predefined(cheek, "SOLIDWALL")
             parts.append(cheek)
         ifcopenshell.api.aggregate.assign_object(self.m, products=[dormer], relating_object=host)
-        ifcopenshell.api.aggregate.assign_object(self.m, products=parts, relating_object=dormer)
+        self.aggregate(parts, dormer)
         for e in parts:
             self.register(e, storey, ref=False)
         # The hole in the roof's face between the cheeks, from the front wall back to where the dormer meets the roof.
@@ -26610,7 +26672,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 continue
             made += len(chosen)
             spaces = [self.make_space(s, frame, room, name, long_name, h) for room, name, long_name in chosen]
-            ifcopenshell.api.aggregate.assign_object(self.m, products=spaces, relating_object=s)
+            self.aggregate(spaces, s)
             for space, (room, _, _) in zip(spaces, chosen):
                 self.space_quantities(space, room, h)
                 if self.m.schema == "IFC4X3" or (self.m.schema == "IFC4" and space.PredefinedType == "USERDEFINED"):  # no INTERNAL to say it
@@ -39585,6 +39647,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         for k, v in got.items():
             if v is not None and v < 0:
                 raise DataspatiumError("%s must be 0 m or more" % k)
+            if v == 0 and k in ("threshold_depth", "casing_depth"):
+                raise DataspatiumError("%s must be more than 0 m" % k)
         out = dict.fromkeys(self.DOOR_EXTRAS)
         sliding = "SLIDING" in operation
         if got["transom_thickness"] != 0.0 and (got["transom_offset"] is not None or got["transom_thickness"] is not None):
@@ -39857,7 +39921,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         merged = {"width": facts["width"], "height": facts["height"], keys[0]: facts.get(keys[0]),
                   "lining_depth": facts["lining_depth"], "lining_thickness": facts["lining_thickness"], "frame_depth": facts["frame_depth"]}
         if kind == "door":
-            merged.update({k: facts[k] for k in self.DOOR_EXTRAS})
+            merged.update({k: facts[k] or None if k in ("threshold_depth", "casing_depth") else facts[k] for k in self.DOOR_EXTRAS})  # a depth of 0 in the file says nothing
             if facts["threshold_depth"] is not None and facts["lining_depth"] is not None and abs(facts["threshold_depth"] - facts["lining_depth"]) < 1e-6:
                 merged["threshold_depth"] = None  # as deep as the lining, also when that changes
             if self.m.schema == "IFC2X3" and facts["lining_depth"] is not None and facts["threshold_thickness"] is None:
@@ -42347,7 +42411,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             for flight, k in flights:
                 for solid in self.stringer_solids(k, h, g, width, build).values():
                     parts.append(self.stringer(flight, "%s %d" % (name, len(parts) + 1), solid))
-        ifcopenshell.api.aggregate.assign_object(self.m, products=parts, relating_object=stair)
+        self.aggregate(parts, stair)
         for part in parts:
             self.register(part, storey, ref=False)
         for flight, k in flights:
@@ -42511,7 +42575,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             slab.Representation = self.box(self.u(landing), self.u(width), self.u(t), self.u(length), -self.u(width) / 2.0, self.u(rise - t))
             self.predefined(slab, "LANDING")
             parts.append(slab)
-        ifcopenshell.api.aggregate.assign_object(self.m, products=parts, relating_object=ramp)
+        self.aggregate(parts, ramp)
         for part in parts:
             self.register(part, storey, ref=False)
         pset = ifcopenshell.api.pset.add_pset(self.m, product=flight, name="Pset_RampFlightCommon")
@@ -46467,7 +46531,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         try:
             self.apply_all(ops)
             mark = self.step_mark()
-            with self.deriving(0):
+            with self.deriving(0), self.ordering():
                 self.finish()
                 self.owner_copies(mark["top"])
         finally:
@@ -46679,7 +46743,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 raise DataspatiumError("step %d: unknown operation %r" % (i + 1, name))
             mark = self.step_mark()
             try:
-                with self.deriving(self.steps_done + 1):
+                with self.deriving(self.steps_done + 1), self.ordering():
                     self._now = self.steps_done + 1
                     given = self.checked_fields(self.as_named(op), name)
                     before = self.ports_sized(self.step_segments(name, given))
@@ -46735,6 +46799,23 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 "more": sum(n for _, n in made[cap:] + resources[cap:]), "instances": sum(n for _, n in made + resources),
                 "created": created, "changed": sorted(i for i in self._step_touched if i not in new),
                 "deleted": [r["id"] for r in self.deleted[mark["deleted"]:]]}
+
+    def aggregate(self, parts, whole):
+        """The parts of a whole, in their order, one at a time: assign_object places several in the order of a Python set, and so gives their new
+        placements other STEP ids each time (1.126.0)."""
+        import ifcopenshell.api.aggregate
+        for e in parts:
+            ifcopenshell.api.aggregate.assign_object(self.m, products=[e], relating_object=whole)
+
+    @contextlib.contextmanager
+    def ordering(self):
+        """While the block runs, the sets that IfcOpenShell's API writes in this thread have a fixed order (_set_hold, 1.126.0)."""
+        _set_hold()
+        before, _ORDERS.on = getattr(_ORDERS, "on", False), True
+        try:
+            yield
+        finally:
+            _ORDERS.on = before
 
     def deriving(self, step):
         """While the block runs, the GlobalIds made in this thread are derived for the step (derived_global_id), when the change
@@ -47017,7 +47098,7 @@ _KERNEL_READS_PAST = []  # whether this kernel reads the project's units past a 
 def _kernel_reads_past():
     """Whether the geometry kernel leaves a project library (IfcProjectLibrary) without units out when it reads the file's units:
     0.9.1 does, 0.9.0 does not. Measured on a triangle a thousand millimetres long, not taken from the version, which the browser's
-    build gives as 0.0.0."""
+    build gives as 0.0.0. Its GlobalIds are its own: a step's would be counted on, the first time in a process alone (1.126.0)."""
     if not _KERNEL_READS_PAST:
         import ifcopenshell
         import ifcopenshell.geom
@@ -47025,12 +47106,12 @@ def _kernel_reads_past():
         point = m.create_entity("IfcCartesianPoint", (0.0, 0.0, 0.0))
         ctx = m.create_entity("IfcGeometricRepresentationContext", None, "Model", 3, 1e-5, m.create_entity("IfcAxis2Placement3D", point))
         units = m.create_entity("IfcUnitAssignment", [m.create_entity("IfcSIUnit", None, "LENGTHUNIT", "MILLI", "METRE")])
-        m.create_entity("IfcProject", ifcopenshell.guid.new(), RepresentationContexts=[ctx], UnitsInContext=units)
-        m.create_entity("IfcProjectLibrary", ifcopenshell.guid.new(), Name="L")
+        m.create_entity("IfcProject", derived_global_id("kernel", 0, 1), RepresentationContexts=[ctx], UnitsInContext=units)
+        m.create_entity("IfcProjectLibrary", derived_global_id("kernel", 0, 2), Name="L")
         face = m.create_entity("IfcTriangulatedFaceSet", m.create_entity("IfcCartesianPointList3D", ((0.0, 0.0, 0.0), (1000.0, 0.0, 0.0), (0.0, 1000.0, 0.0))),
                                CoordIndex=((1, 2, 3),))
         body = m.create_entity("IfcShapeRepresentation", ctx, "Body", "Tessellation", [face])
-        e = m.create_entity("IfcBuildingElementProxy", ifcopenshell.guid.new(), Representation=m.create_entity("IfcProductDefinitionShape", None, None, [body]))
+        e = m.create_entity("IfcBuildingElementProxy", derived_global_id("kernel", 0, 3), Representation=m.create_entity("IfcProductDefinitionShape", None, None, [body]))
         settings = ifcopenshell.geom.settings()
         made = ifcopenshell.geom.create_shape(settings, e)  # held, with the file and the settings, while its geometry is read
         _KERNEL_READS_PAST.append(max(made.geometry.verts) < 10)
@@ -48282,11 +48363,11 @@ def _ifc_where_rules(schema_identifier):
     return out
 
 
-def _ifc_rules_broken(model, rules, instances, values_of=(), files=False):
+def _ifc_rules_broken(model, rules, instances, values_of=(), files=False, unread=None):
     """The rules broken: {(rule, STEP id or None)}: the entity rules of each instance (by its class and its supertypes'), the type
     rules of the attribute values of each instance in values_of, and with files the global rules. A rule that cannot be evaluated
     on the instance counts as broken, as in IfcOpenShell's own runner; only what a change adds is refused, so a file's own faults
-    do not count."""
+    do not count. The STEP ids of the instances of values_of with a value that cannot be read are added to the set unread."""
     import ifcopenshell
     import ifcopenshell.ifcopenshell_wrapper as w
     broken = set()
@@ -48342,9 +48423,17 @@ def _ifc_rules_broken(model, rules, instances, values_of=(), files=False):
                 check(value.wrappedValue, schema.declaration_by_name(value.is_a()), inst)
         for inst in values_of:
             decl = schema.declaration_by_name(inst.is_a())
-            for a, val, derived in zip(decl.all_attributes(), list(inst), decl.derived()):
-                if not derived:
-                    check(val, a.type_of_attribute(), inst)
+            for k, (a, derived) in enumerate(zip(decl.all_attributes(), decl.derived())):
+                if derived:
+                    continue
+                try:
+                    val = inst[k]
+                except Exception:  # its row lacks the argument
+                    if unread is None:
+                        raise
+                    unread.add(inst.id())
+                    continue
+                check(val, a.type_of_attribute(), inst)
         if files:
             for R in rules["file"]:
                 if not run(R, model):
@@ -52748,8 +52837,8 @@ def _step_refs(text):
 
 
 class _StepRows:
-    """An IFC file read as the rows of its data section, without IfcOpenShell: their ids, what each refers to, a print of each to compare
-    with another file's, and which are rooted (GlobalId). A file that breaks an instance over rows, or puts comments between them, is
+    """An IFC file read as the rows of its data section, without IfcOpenShell: their ids, what each refers to and which are
+    rooted (GlobalId). A file that breaks an instance over rows, or puts comments between them, is
     first written with an instance a row, in memory. `odd` says why a file cannot be read so, or is None."""
 
     def __init__(self, source):
@@ -52809,7 +52898,7 @@ class _StepRows:
         self.header = data[:begin.end()]
         named = re.search(rb"FILE_SCHEMA\s*\(\s*\(\s*'([A-Za-z0-9_]+)'", self.header)
         self.schema = named.group(1).decode().upper() if named else ""
-        starts, ends, prints, ids, refs, counts, self.heads, history, guards = [], [], [], [], [], [], [], [], []
+        starts, ends, ids, refs, counts, self.heads, history, guards = [], [], [], [], [], [], [], []
         at = begin.end()
         while at < end:
             stop = min(at + _STEP_CHUNK, end)
@@ -52817,7 +52906,7 @@ class _StepRows:
                 cut = data.find(b"\n", stop)
                 stop = end if cut < 0 or cut >= end else cut + 1
             piece = bytes(data[at:stop])
-            if b"\r" in piece or b"/*" in piece or re.search(rb"\)\s*;[ \t]*#", piece):
+            if b"\r" in piece or b"/*" in piece:
                 return False
             arr = np.frombuffer(piece + b"\0" * 24, dtype=np.uint8)
             n = len(piece)
@@ -52832,15 +52921,19 @@ class _StepRows:
                 quotes = np.flatnonzero(arr[:n] == 39)
                 if ((np.searchsorted(quotes, e) - np.searchsorted(quotes, s)) % 2).any():
                     return False
+                stops = np.flatnonzero(arr[:n] == 59)
+                if len(stops) != len(s) and (np.searchsorted(quotes, stops) % 2 == 0).sum() != len(s):
+                    return False  # two instances in a row
                 pos = np.flatnonzero(arr[:n] == 35)
                 pos = pos[np.searchsorted(quotes, pos) % 2 == 0]
-                value, alive, p = np.zeros(len(pos), np.int64), np.ones(len(pos), bool), pos + 1
+                value, alive, p, digits = np.zeros(len(pos), np.int64), np.ones(len(pos), bool), pos + 1, np.zeros(len(pos), np.int64)
                 for _ in range(18):
                     c = arr[p].astype(np.int64) - 48
                     alive &= (c >= 0) & (c <= 9)
                     if not alive.any():
                         break
                     value = np.where(alive, value * 10 + c, value)
+                    digits += alive
                     p = p + 1
                 row = np.searchsorted(s, pos, "right") - 1
                 own = pos == s[row]
@@ -52851,19 +52944,55 @@ class _StepRows:
                 ids.append(value[own])
                 refs.append(value[~own])
                 counts.append(np.bincount(row[~own], minlength=len(s)))
-                prints.append(np.fromiter((hash(x) for x in piece.split(b"\n") if x), np.int64, len(s)))
-                self.heads += [(int(f.group(1)), f.group(2).upper(), f.group(3)) for f in _STEP_HEAD.finditer(piece)]
-                history += [int(f.group(1)) for f in _STEP_OWNER.finditer(piece)]
+                for first, owner in zip(*self.first_of(arr, s, pos[own] + 1 + digits[own])):
+                    f = (_STEP_OWNER if owner else _STEP_HEAD).match(piece, first)
+                    if f and owner:
+                        history.append(int(f.group(1)))
+                    elif f:
+                        self.heads.append((int(f.group(1)), f.group(2).upper(), f.group(3)))
                 guards += [int(f.group(1)) for f in _STEP_GUARD.finditer(piece)] if b"StepIdGuard" in piece else []
             at = stop
         flat = lambda parts, kind=np.int64: np.concatenate(parts).astype(kind) if parts else np.zeros(0, kind)  # noqa: E731
-        self.start, self.end, self.prints, self.ids, self.named, self.counts = flat(starts), flat(ends), flat(prints), flat(ids), flat(refs), flat(counts, np.intp)  # np.repeat takes no wider number, and in a browser that is 32 bits
+        self.start, self.end, self.ids, self.named, self.counts = flat(starts), flat(ends), flat(ids), flat(refs), flat(counts, np.intp)  # np.repeat takes no wider number, and in a browser that is 32 bits
         self.history = history
         if guards:
             keep = ~np.isin(self.ids, np.array(guards, np.int64))
             self.named = self.named[np.repeat(keep, self.counts)]
-            self.start, self.end, self.prints, self.ids, self.counts = self.start[keep], self.end[keep], self.prints[keep], self.ids[keep], self.counts[keep]
+            self.start, self.end, self.ids, self.counts = self.start[keep], self.end[keep], self.ids[keep], self.counts[keep]
         return True
+
+    @staticmethod
+    def first_of(arr, s, p):
+        """The rows that may be rooted or are an owner history, for the patterns to read: (where each begins, whether it is a history). s says where
+        the rows begin and p where their ids end. A rooted row's first value is a text or missing, and those of properties, points and
+        quantities, which are the most of such rows, are passed over by the letters of their classes, as _STEP_HEAD does."""
+        import numpy as np
+        for _ in range(64):  # past the blanks and the sign between the id and the class
+            c = arr[p]
+            more = (c == 61) | (c == 32) | (c == 9)
+            if not more.any():
+                break
+            p = p + more
+        room = len(arr) - 1
+        letter = lambda rows, k: arr[np.minimum(rows + k, room)] & 0xDF  # noqa: E731
+        spells = lambda rows, word: np.logical_and.reduce([letter(rows, 3 + k) == ord(x) for k, x in enumerate(word) if x != "."])  # noqa: E731
+        owner = letter(p, 3) == 79
+        owner[owner] = spells(p[owner], "OWNERHISTORY")
+        opens = np.flatnonzero(arr == 40)
+        if not len(opens):
+            return [], []
+        first = opens[np.minimum(np.searchsorted(opens, p), len(opens) - 1)] + 1
+        for _ in range(64):
+            more = (arr[first] == 32) | (arr[first] == 9)
+            if not more.any():
+                break
+            first = first + more
+        c = arr[first]
+        take = (c == 39) | (c == 36) | (c == 32) | (c == 9)
+        at = np.flatnonzero(take)
+        take[at] = ~(spells(p[at], "PROPERTYSINGLEVALUE") | spells(p[at], "CARTESIAN") | spells(p[at], "QUANTITY"))
+        rows = np.flatnonzero(take | owner)
+        return s[rows].tolist(), owner[rows].tolist()
 
     def link(self):
         """What each row refers to as rows, and which rows are rooted."""
@@ -52896,16 +53025,13 @@ class _StepRows:
                 self.roles[d.name().upper().encode()] = (up, [k for k, a in enumerate(names) if a.startswith("Relating")], [k for k, a in enumerate(names) if a.startswith("Related")])
         rooted = [(i, c, g) for i, c, g in self.heads if c in kinds]
         self.heads = None
-        rows = self.rows_of(np.array([i for i, _c, _g in rooted], np.int64)).tolist()
-        for r, (_i, c, g) in zip(rows, rooted):
-            if r < 0:
-                continue
-            if g is None or g in self.guid or b"\\" in g:
-                self.odd = "guid"  # no GlobalId, or one that two have
-                return
-            self.kind[r] = kinds[c]
-            self.guid[g] = r
-            self.of[r] = g
+        rows = self.rows_of(np.array([i for i, _c, _g in rooted], np.int64))
+        self.kind[rows[rows >= 0]] = np.array([kinds[c] for _i, c, _g in rooted], np.uint8)[rows >= 0]
+        self.of = {r: g for r, (_i, _c, g) in zip(rows.tolist(), rooted) if r >= 0}
+        self.guid = {g: r for r, g in self.of.items()}
+        if len(self.guid) != len(self.of) or None in self.guid or b"\\" in b"".join(self.guid):
+            self.odd = "guid"  # no GlobalId, or one that two have
+            return
         past = self.rows_of(np.array(self.history, np.int64))
         self.kind[past[past >= 0]] = _STEP_HISTORY
 
@@ -52959,6 +53085,10 @@ class _StepRows:
 
     def objects(self, rows):
         return {r for r in rows if self.kind[r] == _STEP_OBJECT}
+
+    def wrong(self, rows):
+        """Whether a relationship among these has another number of arguments than attributes, or a rooted instance no GlobalId first."""
+        return any(self.kind[r] == 0 and self.cls(r) in self.roles for r in rows) or bool(_step_short(self, [r for r in rows if self.kind[r] == _STEP_RELATION]))
 
     def reach(self, seeds, limit):
         """What the changed rows (seeds, no relationships) can say something of: (the objects, the rows on the way to them)."""
@@ -53057,12 +53187,19 @@ class _StepRows:
             n += len(got)
             if n > limit:
                 raise _StepMany()
+        units = 8  # IfcProject.UnitsInContext, which IfcOpenShell needs to follow a placement along an alignment
+        projects = {r for r in np.flatnonzero(state[:-1] == 2).tolist() if self.cls(r) == b"IFCPROJECT"}
+        turn = np.array(sorted({x for r in projects for a in _step_args(self.row(r))[units:units + 1] for x in self.rows_of_list(_step_refs(a))}), np.int64)
+        while len(turn):
+            state[turn] = 1
+            got = self.names(turn)
+            turn = got[(state[got] == 0) & (self.kind[got] != _STEP_OBJECT)]
         out = [self.header if self.header.endswith(b"\n") else self.header + b"\n"]
         for r in np.flatnonzero(state[:-1]).tolist():
             row = self.row(r)
             if state[r] == 2:
                 head = row[:row.index(b"(") + 1]
-                row = head + b",".join(b"$" if k > 1 and _step_refs(a) else a for k, a in enumerate(_step_args(row))) + b");"
+                row = head + b",".join(b"$" if k > 1 and _step_refs(a) and not (r in projects and k == units) else a for k, a in enumerate(_step_args(row))) + b");"
                 if _step_refs(_step_args(row)[1]):
                     row = row.replace(_step_args(row)[1], b"$", 1)
             out.append(row + b"\n")
@@ -53098,13 +53235,31 @@ class _StepRows:
 
 def _step_differences(a, b):
     """Two _StepRows compared row by row: (the rows of a that b has not so, the rows of b, why not each instance stands in the same order
-    in both or None), and the STEP ids added, removed and changed when what is only written another way is left out."""
+    in both or None), and the STEP ids added, removed and changed when what is only written another way is left out. The rows are compared to the byte."""
     import numpy as np
-    here, there = ~np.isin(a.prints, b.prints), ~np.isin(b.prints, a.prints)
+    here, there = np.ones(len(a.ids), bool), np.ones(len(b.ids), bool)
+    rows = b.rows_of(a.ids)
+    at = np.flatnonzero(rows >= 0)
+    at = at[(a.end - a.start)[at] == (b.end - b.start)[rows[at]]]  # the rows of one id and one length in both
+    to = rows[at].astype(np.int64)
+    if len(at):
+        # Rows that follow each other in both files are compared as one stretch of bytes; what differs in it is then looked up.
+        breaks = np.flatnonzero((np.diff(at) != 1) | (np.diff(to) != 1) | (np.diff(a.start[at] - b.start[to]) != 0)) + 1
+        same = np.ones(len(at), bool)
+        for i, j in zip(np.concatenate(([0], breaks)).tolist(), np.concatenate((breaks, [len(at)])).tolist()):
+            x, y, stop = int(a.start[at[i]]), int(b.start[to[i]]), int(a.end[at[j - 1]])
+            while x < stop:
+                n = min(_STEP_CHUNK, stop - x)
+                one, two = a.data[x:x + n], b.data[y:y + n]
+                if one != two:
+                    off = np.flatnonzero(np.frombuffer(one, np.uint8) != np.frombuffer(two, np.uint8)) + x
+                    same[i + np.unique(np.searchsorted(a.start[at[i:j]], off, "right") - 1)] = False
+                x, y = x + n, y + n
+        here[at[same]] = there[to[same]] = False
     moved = not np.array_equal(a.ids[~here], b.ids[~there])
     old = dict(zip(a.ids[here].tolist(), np.flatnonzero(here).tolist()))
     new = dict(zip(b.ids[there].tolist(), np.flatnonzero(there).tolist()))
-    # An id whose row the other file has elsewhere: the same row in both, as a print holds the id too.
+    # An id whose row the other file has elsewhere: the same row in both.
     added = sorted(i for i in new if i not in old)
     removed = sorted(i for i in old if i not in new)
     changed = sorted(i for i in new if i in old and _step_plain(a.row(old[i])) != _step_plain(b.row(new[i])))
@@ -53155,7 +53310,7 @@ def _version_value(value, depth=_VERSION_DEPTH):
         return _version_value(value.wrappedValue, depth)
     if hasattr(value, "is_a"):
         info = value.get_info(recursive=False, include_identifier=False)
-        if info.get("GlobalId"):
+        if isinstance(info.get("GlobalId"), str):
             return {"guid": info["GlobalId"]}
         if depth <= 0:
             return {"type": value.is_a()}
@@ -53183,8 +53338,9 @@ def _version_psets(e):
         return found
 
 
-def _version_described(e):
-    """(who an element is, everything compared of it by path)."""
+def _version_described(e, part=False):
+    """(who an element is, everything compared of it by path). What cannot be read of a wrong row is left out, except in a part of a file (part),
+    where it raises: a reading of the whole file may still know it."""
     import hashlib
     import json
     import ifcopenshell.util.element as ue
@@ -53193,8 +53349,8 @@ def _version_described(e):
     plain = {k: _version_value(v) for k, v in info.items() if k not in _VERSION_SKIPPED}
     try:
         container = ue.get_container(e) if e.is_a("IfcProduct") else None
-        who = {"guid": e.GlobalId, "type": e.is_a(), "name": getattr(e, "Name", None),
-               "storey": container.Name if container is not None and container.is_a("IfcBuildingStorey") else None}
+        who = {"guid": _version_guid(e), "type": e.is_a(), "name": _version_text(getattr(e, "Name", None)),
+               "storey": _version_text(container.Name) if container is not None and container.is_a("IfcBuildingStorey") else None}
         paths = dict(plain)
         if e.is_a("IfcObject"):
             for pset, properties in _version_psets(e).items():
@@ -53202,17 +53358,39 @@ def _version_described(e):
                     if name != "id":
                         paths["%s.%s" % (pset, name)] = _version_value(value)
             t = ue.get_type(e)
-            paths["Type"] = t.GlobalId if t is not None else None
+            paths["Type"] = _version_guid(t) if t is not None else None
         if e.is_a("IfcProduct"):
             place = getattr(e, "ObjectPlacement", None)
             if place is not None and place.is_a("IfcLocalPlacement"):
-                paths["ObjectPlacement"] = [[round(float(x), 6) for x in row] for row in up.get_local_placement(place).tolist()]
+                paths["ObjectPlacement"] = [[round(float(x), 6) if x == x else None for x in row] for row in up.get_local_placement(place).tolist()]  # none where two axes are one
             shape = getattr(e, "Representation", None)
             paths["Representation"] = None if shape is None else hashlib.sha256(json.dumps(_version_value(shape, _VERSION_DEPTH + 4), sort_keys=True).encode("utf-8")).hexdigest()[:16]
-            paths["Container"] = container.GlobalId if container is not None else None
+            paths["Container"] = _version_guid(container) if container is not None else None
         return who, paths
-    except (AttributeError, TypeError):  # a dangling reference leaves the helpers nothing to read
-        return {"guid": e.GlobalId, "type": e.is_a(), "name": info.get("Name"), "storey": None}, plain
+    except Exception as x:  # a dangling reference or a row that lacks arguments leaves the helpers nothing to read
+        if part and not isinstance(x, (AttributeError, TypeError)):
+            raise
+        return {"guid": _version_guid(e), "type": e.is_a(), "name": _version_text(info.get("Name")), "storey": None}, plain
+
+
+def _version_guid(e):
+    """A rooted instance's GlobalId, None when its row has none that can be read."""
+    try:
+        return e.GlobalId if isinstance(e.GlobalId, str) else None
+    except Exception:
+        return None
+
+
+def _version_text(value):
+    return value if isinstance(value, str) else None
+
+
+def _version_object(model, guid):
+    """The object with a GlobalId, also one that IfcOpenShell does not look up since it is no true GlobalId."""
+    try:
+        return model.by_guid(guid)
+    except RuntimeError:
+        return next(e for e in model.by_type("IfcObjectDefinition") if _version_guid(e) == guid)
 
 
 def _version_related(rel):
@@ -53220,8 +53398,8 @@ def _version_related(rel):
     found = set()
     for name, value in rel.get_info(recursive=False, include_identifier=False).items():
         if name.startswith("Related"):
-            found |= {x.GlobalId for x in (value if isinstance(value, (tuple, list)) else (value,)) if hasattr(x, "is_a") and x.is_a("IfcObjectDefinition")}
-    return found
+            found |= {_version_guid(x) for x in (value if isinstance(value, (tuple, list)) else (value,)) if hasattr(x, "is_a") and x.is_a("IfcObjectDefinition")}
+    return found - {None}
 
 
 def _version_nearest(model, e):
@@ -53235,7 +53413,7 @@ def _version_nearest(model, e):
                 continue
             seen.add(x.id())
             if x.is_a("IfcObjectDefinition"):
-                found.add(x.GlobalId)
+                found |= {_version_guid(x)} - {None}
             elif x.is_a("IfcRelationship"):
                 found |= _version_related(x)
             elif not x.is_a("IfcOwnerHistory"):
@@ -53285,19 +53463,19 @@ def _version_steps(before, after, ids, entries):
     return by_guid, answer
 
 
-def _version_answer(before, after, steps, guids, entries):
+def _version_answer(before, after, steps, guids, entries, part=False):
     """What compare_versions says of two models, or of their parts: `steps` the STEP ids added, removed and changed, None for a comparison
     by GlobalId alone, and `guids` (the elements of a, of b, those to compare)."""
     old, new, both = guids
     given, loose = _version_steps(before, after, steps, entries) if steps is not None else ({}, {"unplaced": [], "shared": []})
-    who = lambda model, some: [_version_described(model.by_guid(g))[0] for g in sorted(some)]  # noqa: E731
+    who = lambda model, some: [_version_described(_version_object(model, g), part)[0] for g in sorted(some)]  # noqa: E731
     added, removed, changed = who(after, new), who(before, old), []
     for g in sorted(both):
-        x, y = before.by_guid(g), after.by_guid(g)
+        x, y = _version_object(before, g), _version_object(after, g)
         if x.is_a() != y.is_a():
-            changed.append({**_version_described(y)[0], "attributes": [{"path": "type", "old": x.is_a(), "new": y.is_a()}]})
+            changed.append({**_version_described(y, part)[0], "attributes": [{"path": "type", "old": x.is_a(), "new": y.is_a()}]})
             continue
-        (_, left), (what, right) = _version_described(x), _version_described(y)
+        (_, left), (what, right) = _version_described(x, part), _version_described(y, part)
         differs = [{"path": p, "old": left.get(p), "new": right.get(p)} for p in sorted(set(left) | set(right)) if left.get(p) != right.get(p)]
         if differs or g in given:
             changed.append({**what, "attributes": differs, **given.get(g, {})})
@@ -53336,12 +53514,13 @@ def compare_versions(a, b, *, whole=None, by_guid=False, entries=VERSION_ENTRIES
     (``by`` is ``step``), each instance added, removed or changed is brought to the nearest objects that reach it: ``step_ids`` names
     those of b and ``step_ids_removed`` those of a, and an element that differs in such an instance alone is changed with no attributes. An
     instance no object reaches is in ``unplaced``, one that more than VERSION_OWNERS reach in ``shared``. Otherwise one file is a new export
-    (``by`` is ``guid``), and there are no STEP ids; by_guid asks for that. ``dangling`` names the references to instances a file has not.
+    (``by`` is ``guid``), and there are no STEP ids; by_guid asks for that. ``dangling`` names the references to instances a file has not, and
+    ``nameless`` (1.126.0; there only when there are any) the objects without a GlobalId that can be read, which are not compared.
 
     The rows of the files are compared first, and only the elements that the changed rows can say something of are read (``read`` is
     ``part``). The whole files are read (``read`` is ``whole``, and ``why`` says for what) when a GlobalId has another STEP id (``guid``), when the
     change reaches a large part of the model (``many``), when the instances stand in another order (``order``), and for a file whose rows
-    cannot be told apart (``form``, ``twice``, ``schema``, ``dangling``). The answer is the same either way. whole True always reads the whole files
+    cannot be told apart (``form``, ``twice``, ``schema``, ``dangling``) or read by themselves (``unread``, 1.126.0: one with too few arguments). The answer is the same either way. whole True always reads the whole files
     (``asked``), and False a part of them however large it is."""
     rows = []
     try:
@@ -53362,6 +53541,8 @@ def compare_versions(a, b, *, whole=None, by_guid=False, entries=VERSION_ENTRIES
                     rows_a, rows_b, order, steps = _step_differences(one, two)
                     why = why or order
         objects = [{g for g, r in f.guid.items() if f.kind[r] == _STEP_OBJECT} for f in rows] if readable else None
+        if why is None and any(f.wrong(some) for f, some in ((one, rows_a), (two, rows_b))):
+            why = "unread"  # which side of the relationship an argument belongs to is not known
         if why is None:
             limit = [10 ** 12 if whole is False else max(1000, len(f.ids) // 2) for f in rows]
             try:
@@ -53372,15 +53553,29 @@ def compare_versions(a, b, *, whole=None, by_guid=False, entries=VERSION_ENTRIES
                 parts = (found, small)
             except _StepMany:
                 why = "many"
-        before, after = (_version_open(x) for x in ((a, b) if parts is None else parts[1]))
-        if objects is None:
-            objects = [{e.GlobalId for e in m.by_type("IfcObjectDefinition")} for m in (before, after)]
-        both = objects[0] & objects[1]
-        looked = both if parts is None else both & parts[0]
+            except Exception:
+                why = "unread"
         text = lambda some: {g.decode("ascii") if isinstance(g, bytes) else g for g in some}  # noqa: E731
-        answer = _version_answer(before, after, steps, (text(objects[0] - both), text(objects[1] - both), text(looked)), entries)
+        answer, nameless = None, []
+        if parts is not None:
+            both = objects[0] & objects[1]
+            try:
+                before, after = (_version_open(x) for x in parts[1])
+                answer = _version_answer(before, after, steps, (text(objects[0] - both), text(objects[1] - both), text(both & parts[0])), entries, part=True)
+            except Exception:  # a row that IfcOpenShell cannot read in the part, such as one with too few arguments
+                parts, why = None, "unread"
+        if answer is None:
+            before, after = (_version_open(x) for x in (a, b))
+            if objects is None:
+                named = [[(_version_guid(e), e) for e in m.by_type("IfcObjectDefinition")] for m in (before, after)]
+                objects = [{g for g, _e in some if g} for some in named]
+                nameless = [{"side": side, "step_id": e.id(), "type": e.is_a()} for side, some in zip("ab", named) for g, e in some if not g]
+            both = objects[0] & objects[1]
+            answer = _version_answer(before, after, steps, (text(objects[0] - both), text(objects[1] - both), text(both)), entries)
         answer["same"] = len(both) - answer.pop("changes")
         answer.update(_version_capped(dangling[0], VERSION_DANGLING, "dangling"))
+        if nameless:
+            answer.update(_version_capped(nameless, entries, "nameless"))
         if dangling[1] > VERSION_DANGLING:
             answer["dangling_count"] = dangling[1]
         answer["read"], answer["why"] = ("part", None) if parts is not None else ("whole", why)
@@ -53397,12 +53592,20 @@ def broken_rules(model, ids, base=None, limit=CHECK_REACH):
     """The EXPRESS WHERE rules on a part of a model that IfcOpenShell has open (1.125.0), for a host that knows which instances a change wrote:
     ids their STEP ids; tried with them is what refers to them, as far as the objects they belong to, and the objects a relationship
     among them relates. With base, the model before the change, a rule that was broken there at the same instance is left out. Returns ``{broken: [(rule,
-    STEP id)], checked, global_rules}``, the last the names of the rules of the file as a whole, which are not tried; None where the rules
-    are not at hand or the change reaches more than `limit` instances."""
+    STEP id)], checked, global_rules, unread}``: global_rules the names of the rules of the file as a whole, which are not tried, and unread (1.126.0)
+    the STEP ids of instances whose row IfcOpenShell cannot read whole, such as one with too few arguments, so that their values were not all tried. None
+    where the rules are not at hand or the change reaches more than `limit` instances."""
     rules = _ifc_where_rules(model.schema_identifier)
     if not rules:
         return None
-    found, turn = {}, []
+    found, turn, unread = {}, [], set()
+
+    def values(e):
+        for k in range(len(e)):
+            try:
+                yield e[k]
+            except Exception:
+                unread.add(e.id())
     for i in ids:
         try:
             e = model.by_id(int(i))
@@ -53418,13 +53621,13 @@ def broken_rules(model, ids, base=None, limit=CHECK_REACH):
                 return None
             if e.is_a("IfcObjectDefinition") or e.is_a("IfcOwnerHistory"):
                 continue
-            near = [x for v in e for x in (v if isinstance(v, tuple) else (v,)) if hasattr(x, "is_a") and x.is_a("IfcObjectDefinition")] if e.is_a("IfcRelationship") else list(model.get_inverse(e))
+            near = [x for v in values(e) for x in (v if isinstance(v, tuple) else (v,)) if hasattr(x, "is_a") and x.is_a("IfcObjectDefinition")] if e.is_a("IfcRelationship") else list(model.get_inverse(e))
             for x in near:
                 if x.id() not in found:
                     found[x.id()] = x
                     following.append(x)
         turn = following
-    broken = _ifc_rules_broken(model, rules, list(found.values()), values_of=own)
+    broken = _ifc_rules_broken(model, rules, list(found.values()), values_of=own, unread=unread)
     if broken and base is not None:
         def held(some):
             for i in sorted(some):
@@ -53433,8 +53636,46 @@ def broken_rules(model, ids, base=None, limit=CHECK_REACH):
                 except RuntimeError:
                     continue
         at = {i for _rule, i in broken}
-        broken -= _ifc_rules_broken(base, rules, list(held(at)), values_of=list(held(at & {e.id() for e in own})))
-    return {"broken": sorted(broken), "checked": len(found), "global_rules": sorted(R.__name__ for R in rules["file"])}
+        broken -= _ifc_rules_broken(base, rules, list(held(at)), values_of=list(held(at & {e.id() for e in own})), unread=set())
+    return {"broken": sorted(broken), "checked": len(found), "global_rules": sorted(R.__name__ for R in rules["file"]), "unread": sorted(unread)}
+
+
+def _step_short(f, rows):
+    """The findings on rows with another number of arguments than their class has attributes."""
+    out, counts = [], {}
+    schema = _ifc_schema(f.schema)
+    for r in rows:
+        cls = f.cls(r).decode()
+        if cls not in counts:
+            try:
+                d = schema.declaration_by_name(cls)
+                counts[cls] = (d.name(), len(d.as_entity().all_attributes()))
+            except Exception:
+                counts[cls] = (cls, None)
+        name, most = counts[cls]
+        n = len([x for x in _step_args(f.row(r)) if x]) if most is not None else None
+        if n != most:
+            out.append({"check": "schema", "level": "error", "ifc_class": name, "id": int(f.ids[r]), "attribute": None, "message": "the row has %d arguments, and %s has %d attributes" % (n, name, most)})
+    return out
+
+
+def _check_findings(cs, ids):
+    """The schema's own check of instances (ChangeSet.findings), and the STEP ids of those that IfcOpenShell cannot check, found by halving: one
+    of them would otherwise hide what is wrong with all the others."""
+    found, errors = cs.findings(limit=10 ** 9, ids=ids)
+    if not (len(found) == 1 and found[0]["id"] is None and found[0]["message"].startswith("validation failed: ")):
+        return found, errors, set()
+    if len(ids) < 2:
+        return [{**found[0], "id": i, "ifc_class": cs.m.by_id(i).is_a()} for i in ids] or found, 1, set(ids)
+    half = len(ids) // 2
+    left, right = _check_findings(cs, ids[:half]), _check_findings(cs, ids[half:])
+    out, seen = [], set()
+    for x in left[0] + right[0]:  # what is wrong with the header is in both
+        key = tuple(sorted((k, str(v)) for k, v in x.items()))
+        if key not in seen:
+            seen.add(key)
+            out.append(x)
+    return out, sum(1 for x in out if x["level"] == "error"), left[2] | right[2]
 
 
 def check_changes(a, b, *, model=None, limit=50):
@@ -53447,14 +53688,16 @@ def check_changes(a, b, *, model=None, limit=50):
     against the whole model. Returns ``{ok, errors, findings, checked, instances, untried, why}``: ``findings`` at most `limit`, ``[{check, level, ifc_class,
     id, attribute, message}]`` (check: schema, rule or unique), ``checked`` how many instances were tried of ``instances``, and ``untried`` what it
     cannot say: ``{"global_rules": [names]}``, the rules of the file as a whole, and ``"inverse"``, True since a rule that reads what relates an instance
-    farther off can be broken by a part nobody touched. ``ok`` is None when nothing was tried and the whole check is the only answer: ``why`` is then ``form``,
-    ``twice``, ``schema``, ``guid`` or ``dangling`` as in compare_versions, or ``many`` when the change reaches more than CHECK_REACH instances."""
+    farther off can be broken by a part nobody touched, and ``"unread"`` (1.126.0), the STEP ids of instances that could not be checked whole since IfcOpenShell cannot
+    read their rows. A changed row with too few or too many arguments is a finding. ``ok`` is None when nothing was tried and the whole check is the only answer: ``why`` is
+    then ``form``, ``twice``, ``schema``, ``guid`` or ``dangling`` as in compare_versions, ``many`` when the change reaches more than CHECK_REACH instances, or ``unread``
+    when what the changed rows reach cannot be told; and None when no error was found but something is unread."""
     rows = []
     try:
         for source in (a, b):
             rows.append(_StepRows(source))
         one, two = rows
-        out = {"ok": None, "errors": 0, "findings": [], "checked": 0, "instances": len(two.ids) if two.odd != "form" else 0, "untried": {"global_rules": [], "inverse": True}, "why": None}
+        out = {"ok": None, "errors": 0, "findings": [], "checked": 0, "instances": len(two.ids) if two.odd != "form" else 0, "untried": {"global_rules": [], "inverse": True, "unread": []}, "why": None}
         why = one.odd or two.odd or ("schema" if one.schema != two.schema else None) or ("dangling" if (two.refs < 0).any() else None)
         if why:
             return {**out, "why": why}
@@ -53471,7 +53714,10 @@ def check_changes(a, b, *, model=None, limit=50):
                 raise _StepMany()
         except _StepMany:
             return {**out, "why": "many"}
+        except Exception:
+            return {**out, "why": "unread"}
         changed = [int(two.ids[r]) for r in rows_b]
+        short = _step_short(two, rows_b)
     finally:
         for f in rows:
             f.close()
@@ -53483,12 +53729,13 @@ def check_changes(a, b, *, model=None, limit=50):
         except RuntimeError:  # one that is gone
             continue
     held = {e.id(): e for e in tried}
-    findings, errors = _ChangeSet(model).findings(limit=10 ** 9, ids=sorted(held))
-    findings = [{"check": "schema", **x} for x in findings]
+    findings, errors, unread = _check_findings(_ChangeSet(model), sorted(held))
+    findings = short + [{"check": "schema", **x} for x in findings]
+    errors += len(short)
     rules = _ifc_where_rules(model.schema_identifier)
     told = lambda check, i, message: {"check": check, "level": "error", "ifc_class": model.by_id(i).is_a(), "id": i, "attribute": None, "message": message}  # noqa: E731
     if rules:
-        broken = _ifc_rules_broken(model, rules, tried, values_of=[held[i] for i in changed if i in held])
+        broken = _ifc_rules_broken(model, rules, tried, values_of=[held[i] for i in changed if i in held], unread=unread)
         findings += [told("rule", i, rule) for rule, i in sorted(broken)]
     family = _ifc_family(model)
     unique = tuple(entity for entity, _l, _n in UNIQUE_RULES.get(family, []))
@@ -53496,8 +53743,8 @@ def check_changes(a, b, *, model=None, limit=50):
         if i in held and any(held[i].is_a(u) for u in unique):
             findings += [told("unique", i, "%s: shares its values with %s" % (rule, ", ".join("#%d" % t for t in twins))) for rule, twins in _ifc_unique_twins(model, held[i], family).items()]
     errors += sum(1 for x in findings if x["check"] != "schema")
-    out["untried"]["global_rules"] = sorted(R.__name__ for R in rules["file"]) if rules else []
-    return {**out, "ok": errors == 0, "errors": errors, "findings": findings[:limit], "checked": len(tried)}
+    out["untried"].update(global_rules=sorted(R.__name__ for R in rules["file"]) if rules else [], unread=sorted(unread))
+    return {**out, "ok": False if errors else None if unread else True, "errors": errors, "findings": findings[:limit], "checked": len(tried)}
 
 
 ChangeSet = _ChangeSet

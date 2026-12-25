@@ -199,6 +199,102 @@ class CompareTest(Versions):
             for p in paths:
                 os.remove(p)  # nothing holds the files
 
+    def test_rows_read(self):
+        """The rows read as numbers say what the file says (1.126.0): the rooted instances by GlobalId with their classes, what each row refers to, the owner histories,
+        and between two files which rows are not in both, whichever way the rows are spaced."""
+        for schema in SCHEMAS:
+            model = base_model(schema)
+            for op in examples()[:60]:
+                try:
+                    core.ChangeSet(model).apply([op])
+                except core.ModelOpsError:
+                    continue
+            model.create_entity("IfcPropertySingleValue", "IFCWALL('", None, model.create_entity("IfcLabel", "#1=IFCWALL('x;('')"))
+            a = bytes_of(model)
+            spaced = re.sub(rb"(?m)^(#\d+)=(\w+)\(", rb"\1 =\t\2 ( ", a)
+            for data in (a, spaced, re.sub(rb"(?m)^#\d+ =\t\w+", lambda x: x.group().lower(), spaced)):
+                f = core._StepRows(data)
+                self.assertIsNone(f.odd)
+                if data is a or data is spaced:
+                    self.assertEqual({g.decode(): int(f.ids[r]) for g, r in f.guid.items()}, {e.GlobalId: e.id() for e in model.by_type("IfcRoot")})
+                    self.assertEqual({r: bool(f.kind[r] == core._STEP_OBJECT) for r in f.of}, {r: model.by_id(int(f.ids[r])).is_a("IfcObjectDefinition") for r in f.of})
+                self.assertEqual(sorted(int(f.ids[r]) for r in range(len(f.ids)) if f.kind[r] == core._STEP_HISTORY), sorted(e.id() for e in model.by_type("IfcOwnerHistory")))
+                named = {int(i): {int(f.ids[x]) for x in f.names([r])} for r, i in enumerate(f.ids)}
+                self.assertEqual(named, {e.id(): {x.id() for x in model.traverse(e, max_levels=1)[1:] if x.id()} for e in model})
+            rows = a.decode().split("\n")
+            draw = random.Random(7)
+            at = [i for i, r in enumerate(rows) if r.startswith("#")]
+            for n in (0, 1, 5, len(at) // 3):
+                changed = list(rows)
+                for i in draw.sample(at, n):
+                    changed[i] = draw.choice((None, rows[i].replace("(", "( ", 1), re.sub(r"\$", "*", rows[i], count=1), re.sub(r"\d\.\d", "7.7", rows[i], count=1)))
+                b = "\n".join(r for r in changed if r is not None).encode()
+                one, two = core._StepRows(a), core._StepRows(b)
+                here, there, order, _ = core._step_differences(one, two)
+                left, right = [[r for r in x.decode().split("\n") if r.startswith("#")] for x in (a, b)]
+                others = [set(left), set(right)]
+                self.assertEqual([here, there, order], [[i for i, r in enumerate(left) if r not in others[1]], [i for i, r in enumerate(right) if r not in others[0]], None])
+
+    def test_rows_that_lack_arguments(self):
+        """A row with too few arguments, which no part of a file may be read with, is compared all the same and as the whole files say; the quick
+        check names it, and what it could not try."""
+        short = lambda n: lambda r: r[:r.index("(") + 1] + ",".join(x.decode() for x in core._step_args(r.encode())[-n:]) + ");"  # noqa: E731
+        for schema in SCHEMAS:
+            arch, _struct = federation(schema)
+            wall = next(w for w in arch.by_type("IfcWall") if w.Name == "A1")
+            place = wall.ObjectPlacement.RelativePlacement
+            place.Axis, place.RefDirection = arch.create_entity("IfcDirection", (0.0, 0.0, 1.0)), arch.create_entity("IfcDirection", (1.0, 0.0, 0.0))
+            a = bytes_of(arch)
+            with self.subTest(schema):
+                b = self.rows(a, "^#%d=" % place.id(), short(2))
+                got = self.alike(a, b, schema, part=False)
+                self.assertIn(wall.GlobalId, [x["guid"] for x in got["changed"]])
+                self.assertIn(core.compare_versions(a, b)["why"], (None, "unread"))
+                quick = core.check_changes(a, b)
+                self.assertEqual((quick["ok"], quick["why"]), (False, None))
+                self.assertIn((place.id(), "the row has 2 arguments, and IfcAxis2Placement3D has 3 attributes"), [(x["id"], x["message"]) for x in quick["findings"]])
+            draw = random.Random(3)
+            rows = [r for r in a.decode().split("\n") if r.startswith("#") and len(core._step_args(r.encode())) > 1]
+            reads = set()
+            for row in draw.sample(rows, 60):
+                i, n = int(row[1:row.index("=")]), len(core._step_args(row.encode()))
+                for cut in (short(n - 1), lambda r: r[:r.index("(") + 1] + ",".join(x.decode() for x in core._step_args(r.encode())[:-1]) + ");"):
+                    b = a.replace(row.encode(), cut(row).encode())
+                    with self.subTest(schema, row=cut(row)):
+                        self.alike(a, b, row, part=False)
+                        reads.add(core.compare_versions(a, b, whole=False)["read"])
+                        quick = core.check_changes(a, b, limit=10 ** 6)
+                        self.assertIsNot(quick["ok"], True)
+                        if quick["why"] is None:
+                            self.assertIn((i, "schema"), [(x["id"], x["check"]) for x in quick["findings"]])
+                        else:
+                            self.assertIn(quick["why"], ("guid", "form", "dangling", "unread", "schema"))
+                        model = core._version_open(b)
+                        rules = core.broken_rules(model, [i])
+                        self.assertEqual(rules["unread"], sorted(set(rules["unread"])))
+            self.assertIn("part", reads)
+
+    def test_placed_along_an_alignment(self):
+        """What stands on something placed along an alignment is read from a part of the file, with the project's units (1.126.0)."""
+        model = base_model("IFC4X3_ADD2")
+        cs = core.ChangeSet(model)
+        for op in examples():
+            if op["tool"] in ("create_storeys_and_grid", "create_alignment", "create_road", "create_linear_elements", "create_wall"):
+                try:
+                    cs.apply([op])
+                except core.ModelOpsError:
+                    continue
+        along = [p for p in model.by_type("IfcLinearPlacement")]
+        if not along:
+            curve = next(c for t in ("IfcGradientCurve", "IfcCompositeCurve") for c in model.by_type(t))
+            at = model.create_entity("IfcPointByDistanceExpression", DistanceAlong=model.create_entity("IfcLengthMeasure", 3.0), BasisCurve=curve)
+            along = [model.create_entity("IfcLinearPlacement", RelativePlacement=model.create_entity("IfcAxis2PlacementLinear", Location=at))]
+        wall = model.by_type("IfcWall")[0]
+        wall.ObjectPlacement = model.create_entity("IfcLocalPlacement", along[0], wall.ObjectPlacement.RelativePlacement)
+        a = bytes_of(model)
+        got = self.alike(a, self.rows(a, "^#%d=" % wall.id(), lambda r: r.replace("'%s'" % wall.Name, "'Changed'")))
+        self.assertEqual([x["name"] for x in got["changed"]], ["Changed"])
+
     def test_large_change(self):
         """A change that reaches much of the model is read whole unless a part is asked for."""
         model = base_model("IFC4")
@@ -209,6 +305,59 @@ class CompareTest(Versions):
         b = self.rows(a, "IFCBUILDINGSTOREY.*'P'", lambda r: r.replace("'P'", "'Q'"))
         self.assertIn(core.compare_versions(a, b)["read"], ("part", "whole"))
         self.assertEqual(self.alike(a, b)["same"] + 1, len(model.by_type("IfcObjectDefinition")))
+
+
+class OrderTest(Versions):
+    def test_the_same_rows(self):
+        """The catalogue's examples on two copies of a model, in memory at different places, give the same rows: no set is written in the order of a hash."""
+        stamp = re.compile(r"\b1[5-9]\d{8}\b|\b20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d")  # when it was done
+        for schema in SCHEMAS:
+            text = base_model(schema).to_string()
+            one, two = (ifcopenshell.file.from_string(text) for _ in range(2))
+            both = [core.ChangeSet(m, changeset_id="order") for m in (one, two)]
+            differs = []
+            for op in examples():
+                said = []
+                for cs in both:
+                    try:
+                        cs.apply([op])
+                        said.append(None)
+                    except core.ModelOpsError as x:
+                        said.append(str(x))
+                self.assertEqual(said[0] is None, said[1] is None, op["tool"])
+                a, b = ([stamp.sub("0", r) for r in m.to_string().split("\n") if r.startswith("#")] for m in (one, two))
+                if a != b:
+                    differs.append((op["tool"], [(x[:200], y[:200]) for x, y in zip(a, b) if x != y][:2]))
+                    break  # what follows differs by this
+            with self.subTest(schema):
+                self.assertEqual(differs, [])
+
+    def test_a_container_keeps_its_order(self):
+        model = base_model("IFC4")
+        core.ChangeSet(model).apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "P", "elevation": 0}, {"name": "Q", "elevation": 3}], "grid": None}] + [
+            {"tool": "create_wall", "storey": "P", "start": [0, y], "end": [5, y], "thickness": 0.2, "height": 3} for y in range(30)])
+        rel = next(r for r in model.by_type("IfcRelContainedInSpatialStructure") if r.RelatingStructure.Name == "P")
+        turned = list(rel.RelatedElements)[::-1]
+        rel.RelatedElements = turned
+        was = [e.id() for e in rel.RelatedElements]
+        cs = core.ChangeSet(model)
+        cs.apply([{"tool": "create_wall", "storey": "P", "start": [0, 40 + y], "end": [5, 40 + y], "thickness": 0.2, "height": 3} for y in range(3)] + [{"tool": "delete_elements", "ids": [was[4]], "confirm": True}])
+        now = [e.id() for e in rel.RelatedElements]
+        self.assertEqual(now[:29], was[:4] + was[5:])
+        self.assertEqual(now[29:], sorted(now[29:]))
+        self.assertEqual(len(now), 32)
+
+
+    def test_an_order_that_is_meant(self):
+        """The root tasks of a schedule stand in the order that move_task gives them, not by STEP id, also when a step after it writes them anew."""
+        for schema in ("IFC4", "IFC4X3_ADD2"):
+            model = base_model(schema)
+            cs = core.ChangeSet(model)
+            cs.apply([{"tool": "create_work_schedule", "name": "S"}] + [{"tool": "create_task", "schedule": "S", "name": n} for n in "ABC"] + [{"tool": "move_task", "task": "C", "before": "A"}])
+            names = lambda: [t.Name for r in model.by_type("IfcRelAssignsToControl") for t in r.RelatedObjects if t.is_a("IfcTask")]  # noqa: E731, B023
+            self.assertEqual(names(), ["C", "A", "B"])
+            cs.apply([{"tool": "create_task", "schedule": "S", "name": "D"}])
+            self.assertEqual(names(), ["C", "A", "B", "D"])
 
 
 class CheckTest(Versions):
