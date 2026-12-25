@@ -164,9 +164,9 @@ class CoreTest(unittest.TestCase):
                 e = e.Decomposes[0].RelatingObject
             return cs.building_of(cs.container(e))
         walls = [w for w in model.by_type("IfcWall") if home(w) == first]
-        self.assertEqual(len([w for w in walls if w.ContainedInStructure]), 5, "the storeys' walls, three of them made in one step")
+        self.assertEqual(len([w for w in walls if w.ContainedInStructure]), 6, "the storeys' walls, three of them made in one step, and the piece of wall put in an opening")
         self.assertEqual(len([w for w in walls if cs.dormer_of(w) is not None]), 6, "and the two dormers' front and cheek walls, their parts")
-        self.assertEqual(len(model.by_type("IfcWall")), 3 * 8 + 3, "the copies of all but the last three in the two copies of the building")
+        self.assertEqual(len(model.by_type("IfcWall")), 3 * 8 + 4, "the copies of all but the last four in the two copies of the building")
         named = {r for o in examples() if o["tool"] == "delete_elements" for r in o["ids"]}
         gone = [c["id"] for c in cs.created if c.get("ref") in named]
         self.assertTrue(gone, "the delete example names an element the examples made")

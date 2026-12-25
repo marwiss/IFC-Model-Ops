@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.110.0",
+  "catalogue": "1.111.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -375,7 +375,7 @@
     "repeated_operations": {
       "values": [
         "create_wall", "create_opening", "create_slab", "create_slab_opening", "create_element",
-        "create_separation_line", "create_geographic_element", "create_property_line",
+        "create_separation_line", "create_geographic_element", "create_annotation", "create_property_line",
         "create_existing_building", "create_dimension", "create_port", "connect_ports"
       ],
       "where": "create_elements: operation, the operations that make one thing with one ref, and connect_ports, which gives none"
@@ -10684,7 +10684,7 @@
       "ref": "per_item",
       "server": true,
       "summary": "Make many walls, openings, columns, slabs or the like in one step.",
-      "description": "Make up to max_ids elements of one create operation in one step, such as the walls of a storey read from a drawing, a grid's columns or the openings of a facade: a change set holds max_steps steps, and this is one. operation is the create operation repeated. common holds the fields all of them have, and items one object an element with its own; a field an item gives, also as null, goes before common's. Together they are a step of that operation, held to that operation's own schema and limits, where a required field that may be null and that neither gives is null. Since catalogue 1.77.0 also create_port, and connect_ports, whose items give no ref. The items are made in order and each gives one ref, in the items' order, so an item may name the ref of an earlier one. An item that cannot be made refuses the whole step, and with it the change set: nothing is left half made, and the message names the item by its place in items, counted from 0.",
+      "description": "Make up to max_ids elements of one create operation in one step, such as the walls of a storey read from a drawing, a grid's columns or the openings of a facade: a change set holds max_steps steps, and this is one. operation is the create operation repeated. common holds the fields all of them have, and items one object an element with its own; a field an item gives, also as null, goes before common's. Together they are a step of that operation, held to that operation's own schema and limits, where a required field that may be null and that neither gives is null. Since catalogue 1.77.0 also create_port, and connect_ports, whose items give no ref. Since 1.111.0 also create_annotation, such as a surveyor's points with a name each. The items are made in order and each gives one ref, in the items' order, so an item may name the ref of an earlier one. An item that cannot be made refuses the whole step, and with it the change set: nothing is left half made, and the message names the item by its place in items, counted from 0.",
       "operation": {
         "type": "object",
         "description": "common and items[n] together are a step of operation without tool: check them against that operation's schema.",
@@ -10694,7 +10694,7 @@
             "type": "string",
             "enum": [
               "create_wall", "create_opening", "create_slab", "create_slab_opening", "create_element",
-              "create_separation_line", "create_geographic_element", "create_property_line",
+              "create_separation_line", "create_geographic_element", "create_annotation", "create_property_line",
               "create_existing_building", "create_dimension", "create_port", "connect_ports"
             ],
             "x-enum": "repeated_operations"
@@ -10717,7 +10717,7 @@
             "type": "string",
             "enum": [
               "create_wall", "create_opening", "create_slab", "create_slab_opening", "create_element",
-              "create_separation_line", "create_geographic_element", "create_property_line",
+              "create_separation_line", "create_geographic_element", "create_annotation", "create_property_line",
               "create_existing_building", "create_dimension", "create_port", "connect_ports"
             ],
             "x-enum": "repeated_operations"
@@ -16946,6 +16946,45 @@
         {
           "tool": {"name": "Checked heights", "kind": "survey", "points": [[0, 3.5, 0.12], [6, 0.4, 0.05]], "faces": null, "element": null, "description": "Measured before the work", "object_type": null},
           "operation": {"tool": "create_annotation", "name": "Checked heights", "kind": "survey", "points": [[0, 3.5, 0.12], [6, 0.4, 0.05]], "faces": null, "element": null, "description": "Measured before the work", "object_type": null}
+        }
+      ]
+    },
+    {
+      "name": "fill_wall_opening",
+      "since": "1.111.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Close an opening in a wall with a piece of wall, or show the piece that is sawn out for a new opening (IfcWall that fills the opening).",
+      "description": "Close an opening in a wall with a piece of wall, or show the piece of wall that is sawn out for a new opening, when a building is altered. id is the opening, or the door or window in it, by GlobalId, id or ref, also one that create_opening or copy_elements made in the same change set. status is NEW for a piece that closes the opening and DEMOLISH for one that is sawn out; it is written as the piece's Status in Pset_WallCommon. The opening gets a Status too when it has none, DEMOLISH with a NEW piece and NEW with a DEMOLISH piece, which a note says; one that has a Status keeps it, and a note says when it disagrees, for set_status to change. Mark the door or window that goes with set_status DEMOLISH and leave it in its opening. The piece is an IfcWall with a ref that fills the opening (IfcRelFillsElement) and has the opening's shape, round too, through the thickness of the wall and no further. It has the wall's type or material layers, its PredefinedType, IsExternal and classes, and stands in the wall's storey. type (a wall type's ref, GlobalId or id, as define_type makes one) gives another build-up, centred in the wall when it is of another thickness. A piece sawn out has the wall's LoadBearing; a new one has none unless load_bearing says it, since nobody has said that it carries. name null gives Infill or Cut-out. The piece joins no wall and changes neither the wall's quantities nor the rooms' outlines; it has base quantities of its own. It follows when the wall or the opening is moved, turned, mirrored or changed in size; a copy of the wall has it too, a copy of the opening or its door or window alone does not. edit_element on the piece changes the opening. It goes when the opening or its last door or window is deleted; delete_elements on the piece alone leaves the opening open. A new piece bounds the rooms in place of a door or window whose status is DEMOLISH. create_opening makes a smaller opening in the piece itself: give the piece as wall_id. An opening may hold one piece of each status. A recess, an opening in something else than a wall, an opening of a shape the core cannot read and IFC2X3, whose walls have no Status, are refused.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "fill_wall_opening"},
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "status": {"type": "string", "enum": ["NEW", "DEMOLISH"]},
+          "type": {"type": ["integer", "string", "null"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "load_bearing": {"type": ["boolean", "null"]},
+          "name": {"type": ["string", "null"], "maxLength": 200}
+       },
+        "required": ["tool", "id", "status"],
+        "additionalProperties": false
+     },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "status": {"type": "string", "enum": ["NEW", "DEMOLISH"]},
+          "type": {"type": ["integer", "string", "null"]},
+          "load_bearing": {"type": ["boolean", "null"]},
+          "name": {"type": ["string", "null"]}
+        }
+     },
+      "limits": ["text_length"],
+      "examples": [
+        {
+          "tool": {"id": "new-11", "status": "NEW", "type": null, "load_bearing": null, "name": "Infill"},
+          "operation": {"tool": "fill_wall_opening", "id": "new-11", "status": "NEW", "name": "Infill"}
         }
       ]
     }

@@ -44,6 +44,14 @@ class CreateElementsTest(unittest.TestCase):
                                {"storey": "Plan 1", "shape": {"profile": "circle", "radius": 0.02, "depth": 1}})])
         self.assertEqual(cs.refs["new-2"].Decomposes[0].RelatingObject, cs.refs["new-1"])
 
+    def test_surveyed_points_with_a_name_each(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs = made([many("create_annotation", [{"name": "P1", "points": [[1, 2, 0.1]]}, {"name": "P2", "points": [[3, 2, 0.2]]}], {"kind": "survey"})], schema)
+                cs.finish()
+                self.assertEqual([cs.refs["new-%d" % n].Name for n in (1, 2)], ["P1", "P2"])
+                self.assertEqual(rule_errors(model), [])
+
     def test_refusals(self):
         w = {"storey": "Plan 1", "start": [0, 0], "end": [4, 0], "thickness": 0.2, "height": 3}
         for step, text in ((many("create_wall", [w, {**w, "end": [0, 0]}]), "step 2 (create_elements): items[1]: start and end must be"),
