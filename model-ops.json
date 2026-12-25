@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.111.0",
+  "catalogue": "1.112.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -669,6 +669,14 @@
         "SCHEDULEOFRATES", "NOTDEFINED"
       ],
       "where": "create_cost_schedule: predefined_type, IFC's IfcCostScheduleTypeEnum without USERDEFINED"
+    },
+    "request_types": {
+      "values": ["EMAIL", "FAX", "PHONE", "POST", "VERBAL", "NOTDEFINED"],
+      "where": "create_action_request: predefined_type, how the request came, IFC's IfcActionRequestTypeEnum without USERDEFINED"
+    },
+    "order_types": {
+      "values": ["CHANGEORDER", "MAINTENANCEWORKORDER", "MOVEORDER", "PURCHASEORDER", "WORKORDER", "NOTDEFINED"],
+      "where": "create_project_order: predefined_type, IFC's IfcProjectOrderTypeEnum without USERDEFINED"
     },
     "cost_units": {
       "values": ["m", "m2", "m3", "kg", "t", "h", "d", "pcs"],
@@ -9774,7 +9782,7 @@
       "ref": "one",
       "server": true,
       "summary": "Create a task or a milestone of a work schedule, also as a part of another task.",
-      "description": "A task of the work (an IfcTask) named name, with identification (such as 2.1), description and predefined_type (its IfcTaskTypeEnum, such as CONSTRUCTION, INSTALLATION or DEMOLITION), or null. schedule names the work schedule it belongs to; null is the model's only one. parent names the task it is a part of instead, whose schedule it is then in (IfcRelNests); it comes last in it. milestone true makes it a point in time: its day is start or finish, and it has no duration. start and finish are its scheduled days as YYYY-MM-DD, both included, and duration its whole days (elapsed time); two of the three give the third, and null leaves out what is not known. after lists the tasks it follows (each FINISH_START; another type or a lag is given with link_tasks). Tasks and schedules are named by GlobalId, id, ref or name. The ref is the task: assign_phase gives it its elements, set_task_time its times, and remove_phase removes it. create_phase is the shorter way to a phase of a renovation. IFC2X3 requires identification and has no predefined_type. Since catalogue 1.67.0 worktime true counts the duration in the days the task's work calendar works (its whole's or its schedule's, given with assign_work_calendar) instead of elapsed time; not in IFC2X3. Since catalogue 1.91.0 a logbook, an ACTUAL work schedule whose Identification is LOGBOOK, is never the schedule meant by null, and a note says that it was passed over; name it to write in it.",
+      "description": "A task of the work (an IfcTask) named name, with identification (such as 2.1), description and predefined_type (its IfcTaskTypeEnum, such as CONSTRUCTION, INSTALLATION or DEMOLITION), or null. schedule names the work schedule it belongs to; null is the model's only one. parent names the task it is a part of instead, whose schedule it is then in (IfcRelNests); it comes last in it. milestone true makes it a point in time: its day is start or finish, and it has no duration. start and finish are its scheduled days as YYYY-MM-DD, both included, and duration its whole days (elapsed time); two of the three give the third, and null leaves out what is not known. after lists the tasks it follows (each FINISH_START; another type or a lag is given with link_tasks). Tasks and schedules are named by GlobalId, id, ref or name. The ref is the task: assign_phase gives it its elements, set_task_time its times, and remove_phase removes it. create_phase is the shorter way to a phase of a renovation. IFC2X3 requires identification and has no predefined_type. Since catalogue 1.67.0 worktime true counts the duration in the days the task's work calendar works (its whole's or its schedule's, given with assign_work_calendar) instead of elapsed time; not in IFC2X3. Since catalogue 1.91.0 a logbook, an ACTUAL work schedule whose Identification is LOGBOOK, is never the schedule meant by null, and a note says that it was passed over; name it to write in it. Since catalogue 1.112.0 procedures lists the points of the task in order, such as what must be done before a work order is closed, each a name written as an IfcProcedure nested in the task; remove_phase takes them with it. IFC2X3 is refused them.",
       "operation": {
         "type": "object",
         "properties": {
@@ -9803,6 +9811,11 @@
             "type": ["array", "null"],
             "maxItems": 500,
             "items": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"}
+          },
+          "procedures": {
+            "type": ["array", "null"],
+            "maxItems": 500,
+            "items": {"type": "string", "maxLength": 200, "pattern": "\\S"}
           }
         },
         "required": ["tool", "name"],
@@ -9834,6 +9847,10 @@
           "after": {
             "type": ["array", "null"],
             "items": {"type": ["integer", "string"]}
+          },
+          "procedures": {
+            "type": ["array", "null"],
+            "items": {"type": "string"}
           }
         }
       },
@@ -16985,6 +17002,96 @@
         {
           "tool": {"id": "new-11", "status": "NEW", "type": null, "load_bearing": null, "name": "Infill"},
           "operation": {"tool": "fill_wall_opening", "id": "new-11", "status": "NEW", "name": "Infill"}
+        }
+      ]
+    },
+    {
+      "name": "create_action_request",
+      "since": "1.112.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Write what someone has asked for, such as a fault reported in a room.",
+      "description": "Something asked for (an IfcActionRequest), such as the report of a fault, named name, with identification (its number), description (a line), long_description (all that was said), status (a text, such as Reported or Closed), predefined_type how the request came: EMAIL, FAX, PHONE, POST or VERBAL, or null, and ids what it is about: elements, rooms, storeys, buildings, sites or groups. It is declared to the project, and the ref is the request: create_project_order's requests names it, and set_entity_attributes changes its Status. Who asked is personal data and has no field here: never write a person's name, address or telephone number in the texts. delete_elements removes it. IFC2X3 requires identification and has only the name, the identification and the description.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "create_action_request"},
+          "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "identification": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "long_description": {"type": ["string", "null"], "maxLength": 10000},
+          "predefined_type": {"type": ["string", "null"], "enum": ["EMAIL", "FAX", "PHONE", "POST", "VERBAL", "NOTDEFINED", null], "x-enum": "request_types"},
+          "status": {"type": ["string", "null"], "maxLength": 200},
+          "ids": {"type": ["array", "null"], "maxItems": 500, "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}}
+        },
+        "required": ["tool", "name"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "identification": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "long_description": {"type": ["string", "null"]},
+          "predefined_type": {"type": ["string", "null"], "enum": ["EMAIL", "FAX", "PHONE", "POST", "VERBAL", "NOTDEFINED", null], "x-enum": "request_types"},
+          "status": {"type": ["string", "null"]},
+          "ids": {"type": ["array", "null"], "items": {"type": ["integer", "string"]}}
+        }
+      },
+      "limits": ["text_length", "entity_text_length", "max_ids"],
+      "examples": [
+        {
+          "tool": {"name": "Dripping tap", "identification": "F1", "description": null, "long_description": "The tap drips when it is shut.", "predefined_type": null, "status": "Reported", "ids": ["new-11"]},
+          "operation": {"tool": "create_action_request", "name": "Dripping tap", "identification": "F1", "long_description": "The tap drips when it is shut.", "status": "Reported", "ids": ["new-11"]}
+        }
+      ]
+    },
+    {
+      "name": "create_project_order",
+      "since": "1.112.0",
+      "effect": "create",
+      "ref": "one",
+      "server": true,
+      "summary": "Write an order for work, such as the work order a reported fault leads to.",
+      "description": "An order for work (an IfcProjectOrder) named name, with identification (its number), description, long_description (what is to be done), status (a text, such as Ordered or Completed), predefined_type MAINTENANCEWORKORDER, WORKORDER, CHANGEORDER, MOVEORDER, PURCHASEORDER or NOTDEFINED, or null, and ids what it is about: elements, rooms, storeys, buildings, sites or groups. requests names the requests it answers (create_action_request), and tasks the tasks that carry it out (create_task), which stay in their work schedule: their days, their points (procedures) and what they are done to are the tasks' own. It is declared to the project, and the ref is the order. assign_actor with the order in ids gives the organisation that carries it out, set_properties its priority in Pset_ProjectOrderMaintenanceWorkOrder, and set_entity_attributes changes its Status. Never write a person's name in the texts. delete_elements removes it and leaves its tasks and requests. IFC2X3 requires identification and has no long_description.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "create_project_order"},
+          "name": {"type": "string", "maxLength": 200, "pattern": "\\S"},
+          "identification": {"type": ["string", "null"], "maxLength": 200},
+          "description": {"type": ["string", "null"], "maxLength": 200},
+          "long_description": {"type": ["string", "null"], "maxLength": 10000},
+          "predefined_type": {"type": ["string", "null"], "enum": ["CHANGEORDER", "MAINTENANCEWORKORDER", "MOVEORDER", "PURCHASEORDER", "WORKORDER", "NOTDEFINED", null], "x-enum": "order_types"},
+          "status": {"type": ["string", "null"], "maxLength": 200},
+          "ids": {"type": ["array", "null"], "maxItems": 500, "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}},
+          "requests": {"type": ["array", "null"], "maxItems": 500, "items": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"}},
+          "tasks": {"type": ["array", "null"], "maxItems": 500, "items": {"type": ["integer", "string"], "minimum": 1, "maxLength": 200, "pattern": "\\S"}}
+        },
+        "required": ["tool", "name"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "identification": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "long_description": {"type": ["string", "null"]},
+          "predefined_type": {"type": ["string", "null"], "enum": ["CHANGEORDER", "MAINTENANCEWORKORDER", "MOVEORDER", "PURCHASEORDER", "WORKORDER", "NOTDEFINED", null], "x-enum": "order_types"},
+          "status": {"type": ["string", "null"]},
+          "ids": {"type": ["array", "null"], "items": {"type": ["integer", "string"]}},
+          "requests": {"type": ["array", "null"], "items": {"type": ["integer", "string"]}},
+          "tasks": {"type": ["array", "null"], "items": {"type": ["integer", "string"]}}
+        }
+      },
+      "limits": ["text_length", "entity_text_length", "max_ids"],
+      "examples": [
+        {
+          "tool": {"name": "Mend the tap", "identification": "A1", "description": null, "long_description": null, "predefined_type": "MAINTENANCEWORKORDER", "status": "Ordered", "ids": ["new-11"], "requests": ["new-115"], "tasks": ["new-71"]},
+          "operation": {"tool": "create_project_order", "name": "Mend the tap", "identification": "A1", "predefined_type": "MAINTENANCEWORKORDER", "status": "Ordered", "ids": ["new-11"], "requests": ["new-115"], "tasks": ["new-71"]}
         }
       ]
     }
