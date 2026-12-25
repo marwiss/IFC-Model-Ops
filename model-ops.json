@@ -17463,6 +17463,47 @@
           "operation": {"tool": "create_type", "name": "Waste bin 60 l", "ifc_class": "IfcFurniture", "object_type": "WASTE BIN", "description": "To be drawn"}
         }
       ]
+    },
+    {
+      "name": "move_origin",
+      "since": "1.119.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Move the origin of a type or an element and turn its axes, while everything stays where it stands.",
+      "description": "Move the origin of a type (id: its id, GlobalId or ref), or of an element whose shape or parts are its own, to point, and turn its axes so that x points along x_axis and z along z_axis: all [x, y, z] in the coordinates the type or the element has now, point in metres and the axes as directions of any length, each left as it is when null, and at least one given. x_axis is made square to the z axis. Nothing moves in the world: the shape, or the type's parts, are written in the new coordinates with the origin of the type's representation maps at 0, 0, 0, and the placement of each of the type's occurrences takes the difference, a mirrored or scaled one too. An occurrence's parts, openings and what fills them, ports, coverings and what else is placed in it, its own representations (Axis, Box, FootPrint) and its connections to other elements are counted anew with it, and so are the parts of other types that are of the type. An occurrence whose placement is not its own to change, such as one along an alignment, keeps its origin and is drawn from the type's new one, which a note names. Use it to give a drawn thing the origin it is best placed by, such as the middle of its underside, after asking which. Refused, with the reason: doors and windows and their types, whose origin IFC sets at the corner of the opening; types with layers or a profile, and walls, slabs, roofs, stairs and railings, which are drawn along a line of their own; an element whose type has its shape (name the type); a type without a form; a shape of a kind the app cannot give other coordinates; and a plan symbol that would be tilted.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "move_origin"},
+          "id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "point": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+          "x_axis": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+          "z_axis": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
+        },
+        "required": ["tool", "id"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "id": {"type": ["integer", "string"]},
+          "point": {"type": ["array", "null"], "items": {"type": "number"}},
+          "x_axis": {"type": ["array", "null"], "items": {"type": "number"}},
+          "z_axis": {"type": ["array", "null"], "items": {"type": "number"}}
+        }
+      },
+      "limits": [],
+      "examples": [
+        {
+          "tool": {"id": "2O2Fr$t4X7Zf8NOew3FLOH", "point": [0.9, 0.25, 0]},
+          "operation": {"tool": "move_origin", "id": "2O2Fr$t4X7Zf8NOew3FLOH", "point": [0.9, 0.25, 0]}
+        },
+        {
+          "tool": {"id": "new-12", "point": [0, 0, 0.4], "x_axis": [0, 1, 0], "z_axis": null},
+          "operation": {"tool": "move_origin", "id": "new-12", "point": [0, 0, 0.4], "x_axis": [0, 1, 0], "z_axis": null}
+        }
+      ]
     }
   ],
   "tools": [
