@@ -608,6 +608,10 @@ def parser():
     a.add_argument("--library", action="append", metavar="[NAME=]FILE",
                    help="an IFC file that steps take types and elements of, by the name they give in library (the file's name without "
                         ".ifc unless NAME= says another); may be given more than once")
+    q = sub.add_parser("suspects", help="list what in an IFC file seems to have the wrong class", epilog=ATTRIBUTION)
+    q.add_argument("model", help="the IFC file to read")
+    q.add_argument("--rule", action="append", choices=list(core.SUSPECT_RULES), help="only this rule; may be given more than once")
+    q.add_argument("--limit", type=int, default=200, metavar="N", help="the most findings printed (200); the rest are counted in more")
     m = sub.add_parser("merge", help="merge IFC models into one file", epilog=ATTRIBUTION)
     m.add_argument("base", help="the IFC file whose project, units and contexts the merged file keeps")
     m.add_argument("others", nargs="+", help="the IFC files merged into it, in this order")
@@ -664,6 +668,14 @@ def main(argv=None):
         result, code = merge_files(args.base, args.others, args.output, args.guid_conflict, args.placement, args.merge_named, args.units)
         _print(result)
         return code
+    if args.command == "suspects":
+        model, err = open_model(args.model)
+        if err:
+            err["field"] = "model"
+            _print({"ok": False, "errors": [err]})
+            return 2
+        _print({"ok": True, **core.suspect_classes(model, limit=max(0, args.limit), rules=args.rule)})
+        return 0
     data, err = _read_json(args.steps)
     if err:
         _print({"ok": False, "errors": [err]})

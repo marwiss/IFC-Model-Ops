@@ -61,9 +61,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   (installed as `ifc_model_ops.json` beside the module), which `ifc_model_ops.catalogue()` reads. It has no dependencies: install
   IfcOpenShell yourself (the core is tested with 0.9.0.post1 and 0.9.1). Lock a tag, for example with uv:
 
-      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.141.0"
+      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.142.0"
 
-  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.141.0"`. The licence's attribution
+  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.142.0"`. The licence's attribution
   (below) applies to every program that installs it.
 - **A material's class** (1.8.0, catalogue 1.4.0): `set_classification` and `remove_classification` take `materials`, the names
   of the model's materials, beside `ids` or instead of them. IfcRelAssociatesClassification relates no resource, and
@@ -1299,6 +1299,12 @@ for every program that models through them: buttons and the mouse, code and AI, 
   follow, the box to propose an origin from, and why when it cannot be done, as for doors, windows and what is drawn by layers or a profile.
 - **An opening in a wall of parts** (1.141.0): `create_opening` goes through all the parts of a wall that has no body of its own, measured on their shapes, where it guessed 0.2 m before.
   It is refused outside the parts, and when they do not lie along the wall's own x axis. A wall that `layers_to_parts` built up still has to be taken back first.
+- **Classes that look wrong** (1.142.0): `suspect_classes(model)` lists what seems to have the wrong IFC class, by ten rules on shape, place, relationships and names: what
+  fills an opening or stands in a hole of a wall and is neither a door nor a window, doors and windows taken for each other, slabs that stand, walls that lie, beams and
+  columns taken for each other, solid bodies the size of a room, places the walls enclose without an IfcSpace, spaces over each other or without walls, and names in Swedish,
+  English and German that say another class. Each finding is a suspicion with its reason, how sure it is (`high`, `likely`, `uncertain`), what was measured and the class
+  proposed, and `steps` are the `change_class` steps that would make the change; nothing is changed. A shaft without a floor, a courtyard, a balcony, a plinth, a sloping
+  slab and the parts of a whole are left alone. Also `ifc-model-ops suspects` and the MCP server's `suspect_classes`.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
@@ -1322,6 +1328,8 @@ The command line, `ifc-model-ops` (or `python -m ifc_model_ops_cli`):
     ifc-model-ops describe create_wall               an operation's schema, limits and examples, as JSON
     ifc-model-ops check steps.json                   the steps against the catalogue's schemas and limits, without a model
     ifc-model-ops apply in.ifc steps.json -o out.ifc [--changeset-id ID] [--dry-run] [--library [NAME=]types.ifc]...
+    ifc-model-ops suspects in.ifc [--rule RULE]... [--limit N]
+                                                     what seems to have the wrong class, with why, and the steps that would change it
     ifc-model-ops merge base.ifc other.ifc... -o out.ifc [--guid-conflict new|base|other] [--placement map|origin] [--units same|convert]
                        [--merge-named all|materials,material_sets,types,classifications]
 
@@ -1350,12 +1358,13 @@ alone. Its tools:
   none.
 - `save_model {session, path}`: the model written to an .ifc file; `model_facts {session}`: the core's `facts`;
   `close_model {session}`.
+- `suspect_classes {session, rules, limit}`: what seems to have the wrong class, and the steps that would change it (1.142.0).
 
 `open_model` and `save_model` refuse a path that does not end in `.ifc`. An MCP client starts the server as a command, for
 example with Claude Code `claude mcp add ifc-model-ops -- ifc-model-ops-mcp` where the package is installed, or without
 installing it:
 
-    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.141.0" ifc-model-ops-mcp
+    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.142.0" ifc-model-ops-mcp
 
 Errors, in both, are objects `{code, message, step, field, hint}`. `code` is one of `validation_error`, `unknown_operation`,
 `limit_exceeded` (a limit of the catalogue, named in the hint), `not_found`, `model_error`, `already_applied`, `invalid_path`,

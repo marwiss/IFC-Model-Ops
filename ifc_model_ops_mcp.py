@@ -17,6 +17,7 @@ notifications/initialized, ping, tools/list and tools/call. Written with the sta
                                                         the same, applied to the session's model (all steps or none)
     save_model {session, path}                          the session's model written to an .ifc file
     model_facts {session}                               the facts of the session's model (the core's facts)
+    suspect_classes {session, rules, limit}             what in the model seems to have the wrong class, and the steps that would change it
     close_model {session}                               the session closed
 
 Files are read and written only at the paths the caller gives, and only .ifc files; the server never uses the network. A tool
@@ -69,6 +70,14 @@ TOOLS = [
     {"name": "model_facts", "description": "The facts of the session's model: classes and counts, storeys, grid, elements with storey, type, "
                                            "material, quantities and properties, types, materials, spaces, openings, classification and place.",
      "inputSchema": {"type": "object", "properties": {"session": _SESSION}, "required": ["session"], "additionalProperties": False}},
+    {"name": "suspect_classes", "description": "What in the session's model seems to have the wrong IFC class, by shape, place, relationships and names, such "
+                                               "as a door leaf drawn as a proxy, a slab that stands or walls that close round no IfcSpace. Each finding is a "
+                                               "suspicion with its reason, certainty and the class proposed; steps are the change_class steps that would make "
+                                               "the change. Nothing is changed. Look at each finding, and drop the ids that are right from the steps.",
+     "inputSchema": {"type": "object", "properties": {"session": _SESSION,
+                                                      "rules": {"type": ["array", "null"], "items": {"type": "string", "enum": list(core.SUSPECT_RULES)}, "description": "Optional: only these rules."},
+                                                      "limit": {"type": ["integer", "null"], "minimum": 0, "maximum": 1000, "description": "Optional: the most findings given (100); more counts the rest."}},
+                     "required": ["session"], "additionalProperties": False}},
     {"name": "close_model", "description": "Close a session; what was not saved is lost.",
      "inputSchema": {"type": "object", "properties": {"session": _SESSION}, "required": ["session"], "additionalProperties": False}},
 ]
@@ -177,6 +186,10 @@ class Server:
 
     def tool_model_facts(self, args):
         return core.facts(self.session(args)["model"])
+
+    def tool_suspect_classes(self, args):
+        limit = args.get("limit")
+        return core.suspect_classes(self.session(args)["model"], limit=100 if limit is None else limit, rules=args.get("rules"))
 
     def tool_close_model(self, args):
         s = self.session(args)
