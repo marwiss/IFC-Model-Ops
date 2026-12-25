@@ -13,8 +13,8 @@ from pathlib import Path
 
 CATALOGUE = Path(__file__).resolve().parent.parent / "model-ops.json"
 
-TOP = ("catalogue", "form", "ifcopenshell", "conventions", "limits", "enums", "errors", "operations", "tools")
-CONVENTIONS = ("length", "angle", "coordinates", "ids", "guid_pattern", "ref_pattern", "additive", "examples")
+TOP = ("catalogue", "form", "ifcopenshell", "conventions", "limits", "enums", "errors", "operations", "tools", "reads")
+CONVENTIONS = ("length", "angle", "coordinates", "ids", "guid_pattern", "ref_pattern", "additive", "examples", "reads")
 LIMIT = ("value", "unit", "applies", "where")
 ENUM = ("values", "where")
 ERRORS = ("form", "codes")
@@ -24,6 +24,9 @@ RAISED = ("check", "apply", "merge", "host")  # by the check of steps, by the co
 OPERATION = ("name", "since", "effect", "ref", "server", "summary", "description", "operation", "tool", "limits", "examples")
 EXAMPLE = ("tool", "operation")
 TOOL = ("name", "summary", "description", "tool")
+READ = ("name", "since", "effect", "takes", "summary", "description", "tool", "returns", "examples")  # what changes nothing
+TAKES_OF = ("model", "versions")  # an open model, or two versions of a file
+HOSTS_OWN = ("dataset", "note", "tool", "arguments", "args", "session", "model")  # what a host adds to the arguments itself
 UNITS = ("m", "deg", "count", "characters", "ratio")
 APPLIES = ("validator", "core", "both")
 EFFECTS = ("create", "change", "delete", "project")
@@ -397,6 +400,52 @@ def check_refs(ops):
     return out
 
 
+def check_strict(schema, where):
+    """Problems unless every object of a schema that names its fields refuses others, and with a list of those that are always there."""
+    out = []
+    if isinstance(schema, dict):
+        if "properties" in schema and (schema.get("additionalProperties") is not False or "required" not in schema):
+            out.append("%s: needs required, and additionalProperties false" % where)
+        for name, sub in (schema.get("properties") or {}).items():
+            out += check_strict(sub, "%s.%s" % (where, name))
+        for key in ("items", "additionalProperties"):
+            out += check_strict(schema.get(key), "%s/%s" % (where, key))
+    return out
+
+
+def check_read(read, i, enums):
+    """The problems of one of reads: marked as reading, strict schemas of its arguments (each required, with null where it has a default) and
+    of its answer, and examples that fit the first."""
+    where = "reads[%d]" % i
+    out = keys(read, READ, where)
+    if out:
+        return out
+    where = "read %s" % read["name"]
+    if not isinstance(read["name"], str) or not SNAKE.match(read["name"]):
+        out.append("%s: name must be snake_case" % where)
+    if not isinstance(read["since"], str) or not SEMVER.match(read["since"]):
+        out.append("%s: since must be a version such as 1.0.0" % where)
+    if read["effect"] != "read":
+        out.append("%s: effect must be read" % where)
+    if read["takes"] not in TAKES_OF:
+        out.append("%s: takes must be one of %s" % (where, ", ".join(TAKES_OF)))
+    out += text(read["summary"], where + ": summary", one_line=True) + text(read["description"], where + ": description")
+    for part in ("tool", "returns"):
+        schema = read[part]
+        out += check_schema(schema, "%s: %s" % (where, part), enums) + check_strict(schema, "%s: %s" % (where, part))
+        if not isinstance(schema, dict) or schema.get("type") != "object" or not isinstance(schema.get("properties"), dict):
+            return out + ["%s: %s must be of type object with properties" % (where, part)]
+    given = read["tool"]["properties"]
+    out += ["%s: tool must require %s, with null where it has a default" % (where, k) for k in given if k not in read["tool"].get("required", ())]
+    out += ["%s: the name %s is left to the hosts" % (where, k) for k in given if k in HOSTS_OWN]
+    if not isinstance(read["examples"], list) or not read["examples"]:
+        return out + ["%s: needs at least one example" % where]
+    for j, example in enumerate(read["examples"]):
+        at = "%s: examples[%d]" % (where, j)
+        out += keys(example, ("tool",), at) or validate(read["tool"], example["tool"], at + ".tool")
+    return out
+
+
 def check(catalogue):
     """Every problem of a catalogue (as load() gives it), as texts; empty when it is clean."""
     out = keys(catalogue, TOP, "catalogue")
@@ -459,9 +508,9 @@ def check(catalogue):
             out += ["%s: code must be snake_case" % where] if not SNAKE.match(code) else []
             wrong = keys(e, ERROR_CODE, where)
             out += wrong or (text(e["hint"], where + ": hint", one_line=True) + ([] if e["raised"] in RAISED else ["%s: raised must be one of %s" % (where, ", ".join(RAISED))]))
-    ops, tools = catalogue["operations"], catalogue["tools"]
-    if not isinstance(ops, list) or not ops or not isinstance(tools, list):
-        return out + ["operations must be a non-empty list and tools a list"]
+    ops, tools, reads = catalogue["operations"], catalogue["tools"], catalogue["reads"]
+    if not isinstance(ops, list) or not ops or not isinstance(tools, list) or not isinstance(reads, list):
+        return out + ["operations must be a non-empty list, and tools and reads lists"]
     for i, op in enumerate(ops):
         out += check_operation(op, i, limits, enums)
     out += check_refs(ops)
@@ -475,8 +524,10 @@ def check(catalogue):
         out += ["%s: name must be snake_case" % where] if not isinstance(tool["name"], str) or not SNAKE.match(tool["name"]) else []
         out += text(tool["summary"], where + ": summary", one_line=True) + text(tool["description"], where + ": description")
         out += check_schema(tool["tool"], where + ": tool", enums)
-    names = [x.get("name") for x in ops + tools if isinstance(x, dict)]
-    out += ["name %s is used twice among operations and tools" % n for n in sorted({str(n) for n in names if names.count(n) > 1})]
+    for i, read in enumerate(reads):
+        out += check_read(read, i, enums)
+    names = [x.get("name") for x in ops + tools + reads if isinstance(x, dict)]
+    out += ["name %s is used twice among operations, tools and reads" % n for n in sorted({str(n) for n in names if names.count(n) > 1})]
     return out
 
 
@@ -493,7 +544,7 @@ def main(argv):
     if problems:
         return 1
     ops = catalogue["operations"]
-    print("%s: clean (operations %d, other tools %d, examples %d)" % (path.name, len(ops), len(catalogue["tools"]), sum(len(o["examples"]) for o in ops)))
+    print("%s: clean (operations %d, other tools %d, reads %d, examples %d)" % (path.name, len(ops), len(catalogue["tools"]), len(catalogue["reads"]), sum(len(o["examples"]) for o in ops + catalogue["reads"])))
     return 0
 
 

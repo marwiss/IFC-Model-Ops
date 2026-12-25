@@ -20,7 +20,7 @@ Build and change IFC models (building information models in the open standard IF
 the rooms. One catalogue names the operations, and one Python core carries them out with
 [IfcOpenShell](https://ifcopenshell.org/). Use it from Python, from the command line, or let an AI agent use it through MCP.
 
-Version 1.145.1 has 198 operations (catalogue 1.121.0). The core uses no network, and writes what the IFC standard prescribes.
+Version 1.146.0 has 198 operations (catalogue 1.122.0). The core uses no network, and writes what the IFC standard prescribes.
 
 ## Install
 
@@ -42,10 +42,10 @@ Then, on all three:
 
 ```sh
 python -m pip install ifcopenshell
-python -m pip install "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.145.1"
+python -m pip install "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.146.0"
 ```
 
-In a project that uses uv: `uv add ifcopenshell "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.145.1"`.
+In a project that uses uv: `uv add ifcopenshell "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.146.0"`.
 
 ## A small house in Python
 
@@ -101,14 +101,18 @@ ifc-model-ops apply start.ifc steps.json -o house2.ifc
 | Command | What it does |
 |---|---|
 | `ops [--json]` | Lists the operations with their effect and the version they came with. |
+| `ops --reads [--json]` | Lists what only reads a model (`reads` in the catalogue). |
 | `describe <operation>` | Gives an operation's description, schema, limits and examples as JSON. |
 | `check <steps.json>` | Tries the steps against the schemas and limits, without a model. |
 | `apply <in.ifc> <steps.json> -o <out.ifc>` | Applies the steps and reports as JSON what each created, changed and deleted, the notes and the schema faults. |
 | `merge <base.ifc> <other.ifc>... -o <out.ifc>` | Merges models into one, the first as the base. `--help` shows the choices. |
-| `find <in.ifc> [--class C] [--name T] [--storey S] [--type T]` | Finds elements by class, a part of the name, storey and a part of the type's name. |
-| `read <in.ifc> <id>` | What the file says of one element: attributes, properties, quantities, materials and relationships. |
-| `rooms <in.ifc> [--storey S] [--contents]` | The rooms with area and height, and what lies in them. |
-| `suspects <in.ifc> [--rule R]... [--limit N]` | Lists what seems to have the wrong class, with why, and the steps that would change it. |
+| `find_elements <in.ifc> [--class C] [--name T] [--storey S] [--type T]` | Finds elements by class, a part of the name, storey and a part of the type's name. |
+| `read_element <in.ifc> <id>` | What the file says of one element: attributes, properties, quantities, materials and relationships. |
+| `list_rooms <in.ifc> [--storey S] [--contents]` | The rooms with area and height, and what lies in them. |
+| `suspect_classes <in.ifc> [--rule R]... [--limit N]` | Lists what seems to have the wrong class, with why, and the steps that would change it. |
+| `compare_versions <a.ifc> <b.ifc> [--by-guid] [--entries N]` | What differs between two versions of a file, element by element. |
+
+`find`, `read`, `rooms` and `suspects` are shorter names of four of them.
 
 A steps file is a JSON list of steps, or an object with that list as `steps` and optionally a `changeset_id`. `apply` also takes:
 
@@ -126,12 +130,12 @@ The exit code is 0 when all went well, 1 when a step or a model was refused, and
 [uv](https://docs.astral.sh/uv/) nothing has to be installed first:
 
 ```sh
-uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.145.1" ifc-model-ops-mcp
+uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.146.0" ifc-model-ops-mcp
 ```
 
 | Tool | What it does |
 |---|---|
-| `list_operations`, `describe_operation {name}` | The catalogue. |
+| `list_operations`, `describe_operation {name}` | The catalogue: the operations, and what only reads (`reads`). |
 | `open_model {path}` | Opens an `.ifc` file and returns the session, the schema and the storeys. |
 | `preview_changeset {session, steps, changeset_id, libraries}` | Applies the steps to a copy and reports; the model stays as it was. |
 | `apply_changeset {session, steps, changeset_id, libraries}` | Applies them to the model: all steps or, when one is refused, none. |
@@ -140,6 +144,7 @@ uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwis
 | `read_element {session, id}` | One element's attributes, properties, quantities, materials and relationships. |
 | `list_rooms {session, storey, contents, limit, offset}` | The rooms with area and height, and what lies in them. |
 | `suspect_classes {session, rules, limit}` | What seems to have the wrong class, with why, and the steps that would change it. |
+| `compare_versions {a, b, by_guid, whole, entries}` | What differs between two versions, each a file or a session as it is now. |
 | `save_model {session, path}`, `close_model {session}` | Writes the model to an `.ifc` file; closes it. |
 
 `libraries` is `{name: path}` of the files that steps name in `library`. The server and the command line read and write only the
@@ -173,7 +178,7 @@ files. Beside the operations the module has these functions; `help()` on each sa
 | `new_model` | A new model with units, a site and a building. |
 | `facts` | What a model holds, independent of the file's order and GlobalIds. |
 | `topology` | The rooms the walls enclose, the outer walls and the walls with an open end. |
-| `catalogue` | The catalogue, for a program that makes its own tools from it. |
+| `catalogue` | The catalogue, for a program that makes its own tools from it: `operations` change a model, `reads` only read. |
 | `merge_models` | Several models as one. |
 | `migrate_schema` | A model in a later IFC version, with what did not follow. |
 | `to_view` | An IFC4 model as one of buildingSMART's model views. |
@@ -221,6 +226,11 @@ up to 1.137.0 are in [that version's README](https://github.com/marwiss/IFC-Mode
   forms and rounded edges are not drawn so.
 - **Doors and windows of the wrong class** (1.145.1): `suspect_classes` finds double doors and doors up to 2.8 m high that were written as windows, and windows up to 1.9 m high
   that were written as doors. A window that reaches the floor is still taken for a door only between two rooms.
+- **Reading in the catalogue** (1.146.0, catalogue 1.122.0): the catalogue's new `reads` hold what the core answers without changing a model: `find_elements`, `read_element`,
+  `list_rooms`, `suspect_classes` and `compare_versions`, each with a schema of its arguments and of its answer, and examples. `operations` are still only what changes a model. All
+  five have the same name and arguments in Python, on the command line and in the MCP server, where `compare_versions` is new; `find`, `read`, `rooms` and `suspects` still work.
+  `read_element` names what an element is related to in the same order each time, and what `compare_versions` says of a property made of other properties, or that names an
+  instance, is JSON too, without the STEP id that made it differ between two exports.
 
 ## Contributing
 

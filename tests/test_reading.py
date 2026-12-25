@@ -15,6 +15,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.dirname(os.path.abspath(__file__))]
 import ifc_model_ops as core  # noqa: E402
+from test_reads import wrong  # noqa: E402
 from test_suspect_classes import HAS_IFCOPENSHELL, SCHEMAS, House  # noqa: E402
 
 
@@ -60,7 +61,9 @@ class ReadingTest(unittest.TestCase):
             with self.subTest(schema):
                 h, _ = house(schema)
                 door = core.read_element(h.f, h.by["Inner A 1"].GlobalId)
-                json.dumps(door)
+                self.assertEqual(wrong("read_element", door), [])
+                for e in h.f.by_type("IfcObjectDefinition"):
+                    self.assertEqual(wrong("read_element", core.read_element(h.f, e.id())), [])
                 self.assertEqual((door["name"], door["storey"], door["type"], door["relations"]["fills"]["count"], door["relations"]["type"]["name"]), ("Inner A 1", "Plan 1", "Oak 9x21", 1, "Oak 9x21"))
                 self.assertTrue(door["properties"]["Pset_DoorCommon"]["FireRating"].startswith("EI30") and len(door["properties"]["Pset_DoorCommon"]["FireRating"]) == core.READ_TEXT + 1)
                 self.assertEqual(core.read_element(h.f, h.by["Living 1"].id())["quantities"], {"Qto_SpaceBaseQuantities": {"NetFloorArea": 17.0}})
@@ -77,7 +80,7 @@ class ReadingTest(unittest.TestCase):
             with self.subTest(schema):
                 h, chair = house(schema)
                 got = core.list_rooms(h.f, storey="Plan 1", contents=True)
-                json.dumps(got)
+                self.assertEqual(wrong("list_rooms", got), [])
                 rooms = {r["name"]: r for r in got["rooms"]}
                 self.assertEqual((got["count"], got["more"], got["unread"], list(rooms)), (6, 0, 0, ["Bedroom 1", "Hall 1", "Living 1", "Shaft", "Stairwell", "Store 1"]))
                 self.assertEqual((rooms["Living 1"]["area"], rooms["Living 1"]["height"]), (17.0, 2.5))  # the quantity goes before the shape's 17.39

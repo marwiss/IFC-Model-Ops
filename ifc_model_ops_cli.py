@@ -8,15 +8,21 @@
     ifc-model-ops check <steps.json>                   the steps against the catalogue's schemas and limits, without a model
     ifc-model-ops apply <in.ifc> <steps.json> -o <out.ifc> [--changeset-id ID] [--dry-run] [--library [NAME=]<types.ifc>]...
                                                        a change set applied, with what each step created, changed and deleted
-    ifc-model-ops find <in.ifc> [--class C] [--name TEXT] [--storey S] [--type TEXT] [--limit N] [--offset N]
+    ifc-model-ops ops --reads [--json]                 what only reads, under the names the catalogue gives it
+    ifc-model-ops find_elements <in.ifc> [--class C] [--name TEXT] [--storey S] [--type TEXT] [--limit N] [--offset N]
                                                        the elements by class, name, storey and type
-    ifc-model-ops read <in.ifc> <id>                   one element's attributes, properties, quantities and relationships
-    ifc-model-ops rooms <in.ifc> [--storey S] [--contents] [--limit N] [--offset N]
+    ifc-model-ops read_element <in.ifc> <id>           one element's attributes, properties, quantities and relationships
+    ifc-model-ops list_rooms <in.ifc> [--storey S] [--contents] [--limit N] [--offset N]
                                                        the rooms with their area and height, and what lies in them
+    ifc-model-ops suspect_classes <in.ifc> [--rule R]... [--limit N]
+                                                       what seems to have the wrong class
+    ifc-model-ops compare_versions <a.ifc> <b.ifc> [--by-guid] [--whole | --part] [--entries N]
+                                                       what differs between two versions of a file
     ifc-model-ops merge <base.ifc> <other.ifc>... -o <out.ifc> [--guid-conflict new|base|other] [--placement map|origin] [--units same|convert]
                        [--merge-named all|<kind>,...]
                                                        models merged into one file (merge_models), with its report
 
+The first four of these are also find, read, rooms and suspects, the names they had before 1.146.0.
 A steps file is a JSON list of steps (each {"tool": <operation>, ...its arguments}), or an object with that list as "steps" and
 optionally "changeset_id". A step that takes something of another file (append_type, update_type, lift_type, append_element) names
 it in library: the NAME of a --library, or the file's name without .ifc. Results and errors are JSON on standard output. Exit codes: 0 ok, 1 steps refused (by the catalogue's
@@ -75,9 +81,19 @@ def list_operations(cat=None):
             for op in (cat or catalogue())["operations"]]
 
 
+def list_reads(cat=None):
+    """What the core answers without changing a model, as list_operations gives the operations (1.146.0)."""
+    return list_operations({"operations": (cat or catalogue())["reads"]})
+
+
 def describe_operation(name, cat=None):
-    """One operation as the catalogue gives it, with its limits' values; None for an unknown name."""
+    """One operation as the catalogue gives it, with its limits' values, or one of its reads, with the schemas of its arguments and of its
+    answer; None for an unknown name."""
     cat = cat or catalogue()
+    read = next((r for r in cat.get("reads", ()) if r["name"] == name), None)
+    if read is not None:
+        return {**{k: read[k] for k in ("name", "since", "effect", "takes", "summary", "description")}, "schema": read["tool"], "returns": read["returns"],
+                "examples": [e["tool"] for e in read["examples"]]}
     op = operations(cat).get(name)
     if op is None:
         return None
@@ -540,6 +556,21 @@ def run_changeset(model, steps, changeset_id=None, findings_limit=50, cat=None, 
             "volumes_along": core.volumes_along(model)}
 
 
+def compare_files(a, b, **asked):
+    """compare_versions of two .ifc files by their paths, or of bytes: (its answer, None), or (None, error) (1.146.0)."""
+    for field, source in (("a", a), ("b", b)):
+        if not isinstance(source, bytes):
+            _, err = ifc_path(source, True)
+            if err:
+                return None, dict(err, field=field)
+    try:
+        return core.compare_versions(a, b, **{k: v for k, v in asked.items() if v is not None}), None
+    except core.ModelOpsError as exc:
+        return None, error("model_error", str(exc))
+    except Exception as exc:
+        return None, error("file_error", "the files could not be compared: %s" % exc)
+
+
 def merge_files(base, others, output, guid_conflict="new", placement="map", named=False, units="same"):
     """Merge IFC files into one with the core's merge_models and write it: ({ok, output, base, others, ...the report}, exit code),
     or ({ok: false, errors}, 1) when the core refuses the models and ({ok: false, errors}, 2) for a file error."""
@@ -599,8 +630,9 @@ def parser():
     p.add_argument("--version", action="version", version="ifc-model-ops %s (catalogue form %s). %s" % (core.__version__, core.FORM, ATTRIBUTION))
     sub = p.add_subparsers(dest="command", required=True)
     o = sub.add_parser("ops", help="list the catalogue's operations", epilog=ATTRIBUTION)
+    o.add_argument("--reads", action="store_true", help="what only reads a model, instead of the operations")
     o.add_argument("--json", action="store_true", help="print JSON instead of a table")
-    d = sub.add_parser("describe", help="print an operation's schema, limits and examples", epilog=ATTRIBUTION)
+    d = sub.add_parser("describe", help="print the schema and examples of an operation, or of what only reads", epilog=ATTRIBUTION)
     d.add_argument("operation")
     c = sub.add_parser("check", help="check steps against the catalogue without a model", epilog=ATTRIBUTION)
     c.add_argument("steps", help="a JSON file of steps")
@@ -613,26 +645,34 @@ def parser():
     a.add_argument("--library", action="append", metavar="[NAME=]FILE",
                    help="an IFC file that steps take types and elements of, by the name they give in library (the file's name without "
                         ".ifc unless NAME= says another); may be given more than once")
-    f = sub.add_parser("find", help="find the elements of an IFC file by class, name, storey and type", epilog=ATTRIBUTION)
+    f = sub.add_parser("find_elements", aliases=["find"], help="find the elements of an IFC file by class, name, storey and type", epilog=ATTRIBUTION)
     f.add_argument("model", help="the IFC file to read")
-    f.add_argument("--class", dest="ifc_class", metavar="CLASS", help="an IFC class with its subclasses, such as IfcDoor, IfcSpace or IfcWallType (IfcElement)")
+    f.add_argument("--class", "--ifc-class", dest="ifc_class", metavar="CLASS", help="an IFC class with its subclasses, such as IfcDoor, IfcSpace or IfcWallType (IfcElement)")
     f.add_argument("--name", help="a part of the name")
     f.add_argument("--storey", help="the whole name of a storey")
-    f.add_argument("--type", dest="type_name", help="a part of the type's name")
-    e = sub.add_parser("read", help="print what an IFC file says of one element: attributes, properties, quantities, relationships", epilog=ATTRIBUTION)
+    f.add_argument("--type", "--type-name", dest="type_name", help="a part of the type's name")
+    e = sub.add_parser("read_element", aliases=["read"], help="print what an IFC file says of one element: attributes, properties, quantities, relationships", epilog=ATTRIBUTION)
     e.add_argument("model", help="the IFC file to read")
     e.add_argument("id", help="the element's STEP id or GlobalId")
-    r = sub.add_parser("rooms", help="list the rooms of an IFC file", epilog=ATTRIBUTION)
+    r = sub.add_parser("list_rooms", aliases=["rooms"], help="list the rooms of an IFC file", epilog=ATTRIBUTION)
     r.add_argument("model", help="the IFC file to read")
     r.add_argument("--storey", help="the whole name of a storey")
     r.add_argument("--contents", action="store_true", help="also what lies in each room, which reads the shapes")
     for listed in (f, r):
         listed.add_argument("--limit", type=int, default=50, metavar="N", help="the most listed (50, at most %d); the rest are counted in more" % core.READ_MOST)
         listed.add_argument("--offset", type=int, default=0, metavar="N", help="how many to pass over first")
-    q = sub.add_parser("suspects", help="list what in an IFC file seems to have the wrong class", epilog=ATTRIBUTION)
+    q = sub.add_parser("suspect_classes", aliases=["suspects"], help="list what in an IFC file seems to have the wrong class", epilog=ATTRIBUTION)
     q.add_argument("model", help="the IFC file to read")
-    q.add_argument("--rule", action="append", choices=list(core.SUSPECT_RULES), help="only this rule; may be given more than once")
+    q.add_argument("--rule", "--rules", dest="rule", action="append", choices=list(core.SUSPECT_RULES), help="only this rule; may be given more than once")
     q.add_argument("--limit", type=int, default=200, metavar="N", help="the most findings printed (200); the rest are counted in more")
+    v = sub.add_parser("compare_versions", help="say what differs between two versions of an IFC file", epilog=ATTRIBUTION)
+    v.add_argument("a", help="the earlier version, an IFC file")
+    v.add_argument("b", help="the later version, an IFC file")
+    v.add_argument("--by-guid", action="store_true", help="compare by GlobalId alone, without STEP ids")
+    how = v.add_mutually_exclusive_group()
+    how.add_argument("--whole", action="store_true", default=None, help="always read the whole files")
+    how.add_argument("--part", dest="whole", action="store_false", help="read only what the changed rows concern, however much that is")
+    v.add_argument("--entries", type=int, default=core.VERSION_ENTRIES, metavar="N", help="the most elements each list names (%d)" % core.VERSION_ENTRIES)
     m = sub.add_parser("merge", help="merge IFC models into one file", epilog=ATTRIBUTION)
     m.add_argument("base", help="the IFC file whose project, units and contexts the merged file keeps")
     m.add_argument("others", nargs="+", help="the IFC files merged into it, in this order")
@@ -670,7 +710,7 @@ def main(argv=None):
         pass
     args = parser().parse_args(argv)
     if args.command == "ops":
-        ops = list_operations()
+        ops = list_reads() if args.reads else list_operations()
         if args.json:
             _print(ops)
         else:
@@ -689,18 +729,23 @@ def main(argv=None):
         result, code = merge_files(args.base, args.others, args.output, args.guid_conflict, args.placement, args.merge_named, args.units)
         _print(result)
         return code
-    if args.command in ("find", "read", "rooms", "suspects"):
+    if args.command == "compare_versions":
+        found, err = compare_files(args.a, args.b, by_guid=args.by_guid, whole=args.whole, entries=max(0, args.entries))
+        _print({"ok": False, "errors": [err]} if err else {"ok": True, **found})
+        return 2 if err else 0
+    asked = {"find": "find_elements", "read": "read_element", "rooms": "list_rooms", "suspects": "suspect_classes"}.get(args.command, args.command)
+    if asked in ("find_elements", "read_element", "list_rooms", "suspect_classes"):
         model, err = open_model(args.model)
         if err:
             err["field"] = "model"
             _print({"ok": False, "errors": [err]})
             return 2
         try:
-            if args.command == "find":
+            if asked == "find_elements":
                 found = core.find_elements(model, args.ifc_class, args.name, args.storey, args.type_name, args.limit, args.offset)
-            elif args.command == "read":
+            elif asked == "read_element":
                 found = core.read_element(model, args.id)
-            elif args.command == "rooms":
+            elif asked == "list_rooms":
                 found = core.list_rooms(model, args.storey, args.contents, args.limit, args.offset)
             else:
                 found = core.suspect_classes(model, limit=max(0, args.limit), rules=args.rule)

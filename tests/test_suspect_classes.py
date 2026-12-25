@@ -17,6 +17,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import ifc_model_ops as core  # noqa: E402
+from test_reads import wrong  # noqa: E402
 
 HAS_IFCOPENSHELL = importlib.util.find_spec("ifcopenshell") is not None
 SCHEMAS = ("IFC2X3", "IFC4", "IFC4X3")
@@ -189,6 +190,7 @@ class SuspectTest(unittest.TestCase):
 
     def found(self, house, **more):
         got = core.suspect_classes(house.f, **more)
+        self.assertEqual(wrong("suspect_classes", got), [])
         json.dumps(got)
         self.assertEqual(got["unread"], [])
         return [(f["rule"], f["name"] or f["storey"], f["proposed_class"]) for f in got["findings"]], got
