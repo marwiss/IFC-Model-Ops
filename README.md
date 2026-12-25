@@ -61,9 +61,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   (installed as `ifc_model_ops.json` beside the module), which `ifc_model_ops.catalogue()` reads. It has no dependencies: install
   IfcOpenShell yourself (the core is tested with 0.9.0.post1 and 0.9.1). Lock a tag, for example with uv:
 
-      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.139.0"
+      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.140.0"
 
-  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.139.0"`. The licence's attribution
+  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.140.0"`. The licence's attribution
   (below) applies to every program that installs it.
 - **A material's class** (1.8.0, catalogue 1.4.0): `set_classification` and `remove_classification` take `materials`, the names
   of the model's materials, beside `ids` or instead of them. IfcRelAssociatesClassification relates no resource, and
@@ -1291,6 +1291,12 @@ for every program that models through them: buttons and the mouse, code and AI, 
   cannot get another size so. `ChangeSet.library_update_facts` tells it before.
 - **Where a type came from, and on what terms** (1.139.0): `lift_type` keeps the library references a type had, and the `terms` given with a library in `libraries` are written as its
   IfcLibraryInformation's Description (IFC4 and later).
+- **A type before it has a form** (1.140.0, catalogue 1.119.0): `create_type` makes a type with a name alone, of a class or, when what it is has not been settled, an
+  IfcBuildingElementProxyType. `change_class` takes types too, with all their occurrences, and `update_type_from_element` with `type` gives such a type the shape, the parts or the
+  layers of a drawn element. `create_element` refuses to place a type without a form; before, it wrote an element that nothing shows.
+- **The origin of a type or an element moved** (1.140.0, catalogue 1.119.0): `move_origin` takes a point and the directions of the x and z axes, in the coordinates the type has now.
+  The shape and the placements of all occurrences, mirrored and scaled ones too, are counted anew, and nothing moves in the world. `ChangeSet.origin_facts` tells before how many
+  follow, the box to propose an origin from, and why when it cannot be done, as for doors, windows and what is drawn by layers or a profile.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
@@ -1347,7 +1353,7 @@ alone. Its tools:
 example with Claude Code `claude mcp add ifc-model-ops -- ifc-model-ops-mcp` where the package is installed, or without
 installing it:
 
-    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.139.0" ifc-model-ops-mcp
+    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.140.0" ifc-model-ops-mcp
 
 Errors, in both, are objects `{code, message, step, field, hint}`. `code` is one of `validation_error`, `unknown_operation`,
 `limit_exceeded` (a limit of the catalogue, named in the hint), `not_found`, `model_error`, `already_applied`, `invalid_path`,

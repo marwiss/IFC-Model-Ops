@@ -341,6 +341,10 @@ BOARDS = op("define_type", kind="slab", name="MB", layers=[{"material": "Boards"
 FLOOR = op("create_slab", storey="Plan 1", outline=[[20, 0], [24, 0], [24, 3], [20, 3]], thickness=None, type="new-14", name="BJ")
 JOISTS = [{"layer": 1, "as": "sheet", "width": 1.2}, {"layer": 2, "as": "frame", "fill": True, "material": "C24"}]
 
+BOX = {"profile": "rectangle", "x": 0.8, "y": 0.4, "depth": 0.5}
+BENCHES = [element("IfcBuildingElementProxy", "BX", [20, 1], BOX), op("define_type_from_element", id="@BX", name="BT"), element("IfcBuildingElementProxy", "BY", [22, 1], None, rotation=30, type="@@BT"),
+           element("IfcBuildingElementProxy", "BZ", [20, 5], BOX)]
+
 
 DOORS = [wall("A", [0, 0], [8, 0]),
          op("define_type", kind="door", name="DT", layers=[], width=0.9, height=2.1, lining_depth=0.08),
@@ -392,6 +396,8 @@ CASES = {
     # whose curve is written once with the outline of the glass in it
     "a slab built up in parts": (HOUSE + [BOARDS, FLOOR], [op("layers_to_parts", ids=["@BJ"], layers=JOISTS)], (X4, X2, X43)),
     "and taken back to layers": (HOUSE + [BOARDS, FLOOR], [[op("layers_to_parts", ids=["@BJ"], layers=JOISTS), op("parts_to_layers", ids=["@BJ"])]], (X4, X2, X43)),
+    "the origin of a type and of an element": (HOUSE + BENCHES, [op("move_origin", id="@@BT", point=[0.4, 0.2, 0.1], x_axis=[0, 1, 0]), op("move_origin", id="@BZ", point=[0, 0, 0.4])], (X4, X2, X43)),
+    "a form for a type": (HOUSE + [op("create_type", name="BU", ifc_class=None), element("IfcBuildingElementProxy", "BZ", [20, 5], BOX)], [op("update_type_from_element", id="@BZ", type="@@BU")], (X4, X2, X43)),
     "a frame in a wall": (HOUSE, [op("create_wall_framing", id="@C", name="FR")], (X4, X2, X43)),
     "stirrups": (HOUSE, [op("create_stirrups", id="@BM", spacing=0.2, diameter=0.008, mark="B1", part_of="@BM"), op("rotate_elements", ids=["@BM"], angle=30, about=[1, 1])], (X4, X2, X43)),
     "a bar": (HOUSE, [op("create_reinforcing_bar", part_of="@BM", path=[[0.05, 0.05, 0.35], [0.05, 0.05, 0.05], [3.9, 0.05, 0.05]], diameter=0.016, mark="A1", count=2, spacing=0.1, direction=[0, 1, 0]),
