@@ -338,6 +338,13 @@ HOUSE = [op("define_type", kind="wall", name="YV", layers=LAYERS, predefined_typ
          op("create_spaces", storey=None, rooms=None, height=2.5, default_name="R{n}")]
 
 
+DOORS = [wall("A", [0, 0], [8, 0]),
+         op("define_type", kind="door", name="DT", layers=[], width=0.9, height=2.1, lining_depth=0.08),
+         op("define_type", kind="window", name="WT", layers=[], width=1.2, height=1.2, lining_depth=0.1),
+         op("create_opening", wall_id="new-1", offset=1.5, width=0.9, height=2.1, sill=0, type="new-2", name="D1"),
+         op("create_opening", wall_id="new-1", offset=5, width=1.2, height=1.2, sill=0.9, type="new-3", name="F1")]
+
+
 def pipes(schema):
     cls = "IfcFlowSegment" if schema == X2 else "IfcPipeSegment"
     wide = {"profile": "circle_hollow", "radius": 0.1, "wall": 0.005}
@@ -376,6 +383,9 @@ CASES = {
     "a space": (HOUSE, [op("transform_elements", ids=["@R1"], dx=0.5, dy=0.2, dz=0)], (X4, X2, X43)),
     "a wall built up in parts": (HOUSE, [op("layers_to_parts", ids=["@A"], layers=[{"layer": 1, "as": "sheet", "width": 1.2}, {"layer": 2, "as": "frame", "fill": True, "material": "C24"}])], (X4, X2, X43)),
     "and taken back": (HOUSE, [[op("layers_to_parts", ids=["@A"], layers=[{"layer": 1, "as": "sheet", "width": 1.2}, {"layer": 2, "as": "frame", "fill": True, "material": "C24"}]), op("parts_to_layers", ids=["@A"])]], (X4, X2, X43)),
+    "a door built up in parts": (DOORS, [op("fill_to_parts", type="@@DT"), op("fill_to_parts", type="@@WT")], (X4, X43)),
+    "and drawn as one again": (DOORS, [op(t, type=n) for t in ("fill_to_parts", "parts_to_fill") for n in ("@@DT", "@@WT")], (X4, X43)),  # both, since IfcOpenShell measures a hole wrongly
+    # whose curve is written once with the outline of the glass in it
     "a frame in a wall": (HOUSE, [op("create_wall_framing", id="@C", name="FR")], (X4, X2, X43)),
     "stirrups": (HOUSE, [op("create_stirrups", id="@BM", spacing=0.2, diameter=0.008, mark="B1", part_of="@BM"), op("rotate_elements", ids=["@BM"], angle=30, about=[1, 1])], (X4, X2, X43)),
     "a bar": (HOUSE, [op("create_reinforcing_bar", part_of="@BM", path=[[0.05, 0.05, 0.35], [0.05, 0.05, 0.05], [3.9, 0.05, 0.05]], diameter=0.016, mark="A1", count=2, spacing=0.1, direction=[0, 1, 0]),
@@ -432,6 +442,8 @@ def named(model, value):
         return [named(model, v) for v in value]
     if not (isinstance(value, str) and value.startswith("@")):
         return value
+    if value.startswith("@@"):  # a type
+        return next(x.GlobalId for x in model.by_type("IfcTypeProduct") if x.Name == value[2:])
     if value == "@Terrain":
         return model.by_type("IfcGeographicElement")[0].GlobalId
     return next(x.GlobalId for x in model.by_type("IfcProduct") + model.by_type("IfcObject") if x.Name == value[1:] and not x.is_a("IfcOpeningElement"))

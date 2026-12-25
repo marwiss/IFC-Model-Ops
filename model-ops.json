@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.115.0",
+  "catalogue": "1.116.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -4987,7 +4987,7 @@
       "ref": "none",
       "server": true,
       "summary": "Approve or release objects under a name, such as a control area released for construction, with a status, level and date.",
-      "description": "Relate objects (ids or refs: elements, spaces, zones, storeys) to an approval (IfcApproval) by an IfcRelAssociatesApproval: name is the approval's name, such as Release of control area B2; identifier its identifier, such as a number in the project's register, or null; status its status in the project's words, such as Released, Approved or Not approved, or null; level its level, such as a maturity level (MMI 400) or the purpose it is approved for, or null; description a longer text, or null; date the day of the approval as YYYY-MM-DD, or null. IFC2X3 needs a date, and takes the name as the identifier when none is given. The model's approval of the identifier, or without one of the name, is changed in place, so a second call adds objects and changes the status, level, description or date given. With remove true the objects given leave the approval, and an approval that approves nothing is removed with its relations. requested_by and given_by (catalogue 1.74.0) are the organisations that ask for the approval and give it (RequestingApproval and GivingApproval; in IFC2X3 an IfcApprovalActorRelationship with that role), by name, the model's or new ones; null keeps, and an empty text takes one off. requested_by_person and given_by_person (catalogue 1.83.0), each {given_name, family_name} with at least one of them, are the person at that organisation (IfcPersonAndOrganization) or, without one, the person alone (IfcPerson); null keeps the one there unless the organisation becomes another, and {} takes the person off. A person is written only when the user typed one in a form of their own, never by an AI: who approved is the server's journal and signature. A control area is best a zone (set_group) whose GlobalId the approval names.",
+      "description": "Relate objects (ids or refs: elements, spaces, zones, storeys) to an approval (IfcApproval) by an IfcRelAssociatesApproval: name is the approval's name, such as Release of control area B2; identifier its identifier, such as a number in the project's register, or null; status its status in the project's words, such as Released, Approved or Not approved, or null; level its level, such as a maturity level (MMI 400) or the purpose it is approved for, or null; description a longer text, or null; date the day of the approval as YYYY-MM-DD, or null. IFC2X3 needs a date, and takes the name as the identifier when none is given. The model's approval of the identifier, or without one of the name, is changed in place, so a second call adds objects and changes the status, level, description or date given. With remove true the objects given leave the approval, and an approval that approves nothing is removed with its relations. requested_by and given_by (catalogue 1.74.0) are the organisations that ask for the approval and give it (RequestingApproval and GivingApproval; in IFC2X3 an IfcApprovalActorRelationship with that role), by name, the model's or new ones; null keeps, and an empty text takes one off. requested_by_person and given_by_person (catalogue 1.83.0), each {given_name, family_name} with at least one of them, are the person at that organisation (IfcPersonAndOrganization) or, without one, the person alone (IfcPerson); null keeps the one there unless the organisation becomes another, and {} takes the person off. A person is written only when the user typed one in a form of their own, never by an AI: who approved is the server's journal and signature. A control area is best a zone (set_group) whose GlobalId the approval names. objective (its name, id or ref) ties the approval to the requirement it answers, by an IfcResourceApprovalRelationship, and metric (its name, or its id where several have the name) to one of its metrics, so that each aspect of a requirement can be judged by itself: give each requirement, aspect and object an approval of its own, with an identifier of its own. null keeps what it is tied to and an empty objective unties it. IFC2X3 has no such relationship and refuses them.",
       "operation": {
         "type": "object",
         "properties": {
@@ -5037,6 +5037,8 @@
             },
             "additionalProperties": false
           },
+          "objective": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200},
+          "metric": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200},
           "ids": {
             "type": "array",
             "items": {
@@ -5077,6 +5079,8 @@
           },
           "requested_by": {"type": ["string", "null"]},
           "given_by": {"type": ["string", "null"]},
+          "objective": {"type": ["integer", "string", "null"]},
+          "metric": {"type": ["integer", "string", "null"]},
           "ids": {
             "type": "array",
             "items": {
@@ -13496,6 +13500,85 @@
           "operation": {
             "tool": "parts_to_layers",
             "ids": ["3kq7BzUQH1u9mT0dYxRw2c"]
+          }
+        }
+      ]
+    },
+    {
+      "name": "fill_to_parts",
+      "since": "1.116.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "A plain door or window type divided into frame, leaf or sash, glass and handle.",
+      "description": "Divide a door or window type (type: its GlobalId, id or ref) that define_type drew as one body into parts, for when the leaf, the glass or the handle needs a type, a material or a shape of its own: a door's frame, leaf, handle and threshold, or a window's frame, sash and glass. Each becomes a type of its own, drawn from its own corner so that it can be used elsewhere, and a part of the type; every door or window of the type gets its parts and keeps its GlobalId, opening, properties and colours. A part takes the material the type has for it: a constituent of its name (Lining, Framing, Glazing), or the type's one material for all but the glass and the handle. The type keeps its operation or partitioning and its lining's properties, and parts_to_fill draws it as one body again. Refused with the reason: IFC2X3, more than one leaf or pane, a sliding or folding door, a transom or casings, a body that is not as its properties say, and a type or occurrence with other shapes.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "fill_to_parts"
+          },
+          "type": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}
+        },
+        "required": ["tool", "type"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "type": {"type": ["integer", "string"]}
+        }
+      },
+      "limits": [],
+      "examples": [
+        {
+          "tool": {
+            "type": "3kq7BzUQH1u9mT0dYxRw2c"
+          },
+          "operation": {
+            "tool": "fill_to_parts",
+            "type": "3kq7BzUQH1u9mT0dYxRw2c"
+          }
+        }
+      ]
+    },
+    {
+      "name": "parts_to_fill",
+      "since": "1.116.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "A door or window type that is divided into parts drawn as one body again.",
+      "description": "Draw a door or window type that fill_to_parts divided (type: its GlobalId, id or ref) as one body again, by its operation or partitioning and its lining's properties, and so all its doors or windows, which keep their GlobalIds; the parts and their types go, but a type that is used elsewhere or has something of its own stays. What the one form cannot say is refused first, by name: a part of the type that is changed, added or gone, a part of another material, and a part of a door or window that stands elsewhere, is of another type or has properties, a task or anything else of its own. With lose true, which the person agrees to, that is lost, and a note says what. A part that only one door or window has, and that the type has not, stays its part.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "const": "parts_to_fill"
+          },
+          "type": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "lose": {"type": ["boolean", "null"]}
+        },
+        "required": ["tool", "type"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "type": {"type": ["integer", "string"]},
+          "lose": {"type": ["boolean", "null"]}
+        }
+      },
+      "limits": [],
+      "examples": [
+        {
+          "tool": {
+            "type": "3kq7BzUQH1u9mT0dYxRw2c",
+            "lose": null
+          },
+          "operation": {
+            "tool": "parts_to_fill",
+            "type": "3kq7BzUQH1u9mT0dYxRw2c"
           }
         }
       ]

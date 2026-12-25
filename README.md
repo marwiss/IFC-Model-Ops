@@ -61,9 +61,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   (installed as `ifc_model_ops.json` beside the module), which `ifc_model_ops.catalogue()` reads. It has no dependencies: install
   IfcOpenShell yourself (the core is tested with 0.9.0.post1 and 0.9.1). Lock a tag, for example with uv:
 
-      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.136.0"
+      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.137.0"
 
-  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.136.0"`. The licence's attribution
+  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.137.0"`. The licence's attribution
   (below) applies to every program that installs it.
 - **A material's class** (1.8.0, catalogue 1.4.0): `set_classification` and `remove_classification` take `materials`, the names
   of the model's materials, beside `ids` or instead of them. IfcRelAssociatesClassification relates no resource, and
@@ -1274,6 +1274,14 @@ for every program that models through them: buttons and the mouse, code and AI, 
   `ChangeSet.type_update_facts` tells how many follow and what is kept before anything is written.
 - **Longer descriptions** (1.136.0, catalogue 1.115.0): a description, which IFC sets no limit for (IfcText), may be 2000 characters (`description_length`) instead of 200 or 255.
   A longer one is shortened with a note, as before.
+- **A judgement tied to its requirement** (1.137.0, catalogue 1.116.0): `set_approval` takes `objective` and `metric`, by name or id, and ties the approval to the requirement it answers
+  (IfcResourceApprovalRelationship, IFC4 and later). `ChangeSet.approval_facts` reads status, date, reason, objects and requirements; names only with `people=True`. An approval
+  goes with the last object it is about.
+- **How far an upgrade has come** (1.137.0): `migrate_schema(model, schema, progress=f)` calls `f(done, total)` a few times a second. What f raises stops the work, and the
+  model is as it was.
+- **Doors and windows built up in parts, and back** (1.137.0, catalogue 1.116.0): `fill_to_parts` divides a type that `define_type` drew into frame, leaf or sash, glass, handle and
+  threshold, as parts of the type and of its occurrences; `parts_to_fill` draws it as one again and refuses what that form cannot say unless `lose` is true. For swinging doors
+  with one leaf and windows with one pane; the rest is refused with a reason. `ChangeSet.fill_split_facts` tells it before.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
@@ -1330,7 +1338,7 @@ alone. Its tools:
 example with Claude Code `claude mcp add ifc-model-ops -- ifc-model-ops-mcp` where the package is installed, or without
 installing it:
 
-    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.136.0" ifc-model-ops-mcp
+    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.137.0" ifc-model-ops-mcp
 
 Errors, in both, are objects `{code, message, step, field, hint}`. `code` is one of `validation_error`, `unknown_operation`,
 `limit_exceeded` (a limit of the catalogue, named in the hint), `not_found`, `model_error`, `already_applied`, `invalid_path`,
