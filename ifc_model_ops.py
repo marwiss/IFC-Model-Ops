@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.128.0"
+__version__ = "1.129.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -6892,7 +6892,7 @@ class _Actors:
     def actors_of(self, name):
         """The model's actors (no occupants) of an organisation of the name, in any case: first the organisation by itself, then the
         project's own party, then a person at it."""
-        found = [a for a in self.m.by_type("IfcActor") if not a.is_a("IfcOccupant") and _ifc_text(getattr(self.party_of(a.TheActor), "Name", None)).strip().lower() == name.lower()]
+        found = [a for a in self.m.by_type("IfcActor") if not a.is_a("IfcOccupant") and (_ifc_text(getattr(self.party_of(a.TheActor), "Name", None)) or "").strip().lower() == name.lower()]
         return sorted(found, key=lambda a: 0 if a.TheActor.is_a("IfcOrganization") else 1 if self.for_project(a) else 2)
 
     @staticmethod
@@ -6960,7 +6960,7 @@ class _Actors:
                 if actors:
                     actor = actors[0]
                 else:
-                    org = None if not name else next((o for o in self.m.by_type("IfcOrganization") if _ifc_text(o.Name).strip().lower() == name.lower()), None) or self.m.create_entity("IfcOrganization", Name=name)
+                    org = None if not name else next((o for o in self.m.by_type("IfcOrganization") if (_ifc_text(o.Name) or "").strip().lower() == name.lower()), None) or self.m.create_entity("IfcOrganization", Name=name)
                     actor = self.m.create_entity("IfcActor", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, Name=_ifc_text(org.Name) if org is not None else user_role,
                                                  TheActor=self.person_at(self.person_named(person), org) if person else org)
                     self.register(actor, ref=False)
@@ -51382,7 +51382,7 @@ def _merge_party_key(rel):
     """An assignment to an actor by its organisation (or person) and role, to tell whether two files name the same party."""
     who = rel.RelatingActor.TheActor
     org = _ChangeSet.party_of(who)
-    return (_ifc_text(org.Name).strip().lower() if org is not None else str(who.get_info(include_identifier=False, recursive=True)), _Actors.role_key(rel.ActingRole))
+    return ((_ifc_text(org.Name) or "").strip().lower() if org is not None else str(who.get_info(include_identifier=False, recursive=True)), _Actors.role_key(rel.ActingRole))
 
 
 def _merge_party_rels(model):
