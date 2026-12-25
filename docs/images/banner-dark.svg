@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 420" width="1280" height="420" role="img" aria-label="IFC-Model-Ops. Build and change IFC models by listing the steps. A house grows in four steps: slab, walls, openings and roof.">
+  <!-- SPDX-License-Identifier: AGPL-3.0-or-later. Drawn by tools/readme_art.py in Dataspatium. -->
+  <rect x="1" y="1" width="1278" height="418" rx="20" fill="#0d1117" stroke="#30363d" stroke-width="2"/>
+  <g transform="translate(72 88)"><rect width="76" height="76" rx="17" fill="#2b6cb0"/><g transform="translate(9.5 9.5) scale(2.375)" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 20.500h5v-5h5v-5h5v-5h4"/><path d="M4.5 11 11 4.500M7 4.500h4v4"/></g></g>
+  <g font-family="Inter, 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, 'Helvetica Neue', Arial, sans-serif">
+    <text x="172" y="147" font-size="62" font-weight="700" fill="#e6e9ee">IFC-Model-Ops</text>
+    <text x="72" y="232" font-size="36" font-weight="600" fill="#e6e9ee">Build and change IFC models</text>
+    <text x="72" y="278" font-size="36" font-weight="600" fill="#63a4ff">by listing the steps</text>
+    <text x="72" y="330" font-size="23" fill="#a9b1bd">From Python, the command line or an AI agent.</text>
+  </g>
+  <polygon points="822.0,288.1 891.6,328.3 822.0,368.5 752.4,328.3" fill="#3a4452" stroke="#3a4452" stroke-width="6" stroke-linejoin="round"/>
+  <polygon points="822.0,285.8 891.6,326.0 822.0,366.2 752.4,326.0" fill="#161c25" stroke="#3a4452" stroke-width="1.5" stroke-linejoin="round"/>
+  <polygon points="822.0,291.2 882.3,326.0 822.0,360.8 761.7,326.0" fill="#2f6137" stroke="none" stroke-width="1.0" stroke-linejoin="round"/>
+  <line x1="823.2" y1="299.9" x2="823.2" y2="285.1" stroke="#7b5d40" stroke-width="3"/><circle cx="823.2" cy="285.1" r="15.4" fill="#4f8f4a"/>
+  <line x1="867.8" y1="328.3" x2="867.8" y2="315.6" stroke="#7b5d40" stroke-width="3"/><circle cx="867.8" cy="315.6" r="13.3" fill="#4f8f4a"/>
+  <polygon points="815.0,302.5 856.8,326.7 826.6,344.1 784.9,320.0" fill="#d9d5cb" stroke="none" stroke-width="1.0" stroke-linejoin="round"/>
+  <polygon points="784.9,323.3 826.6,347.4 826.6,344.1 784.9,320.0" fill="#3a4452" stroke="none" stroke-width="1.0" stroke-linejoin="round"/>
+  <polygon points="856.8,330.0 826.6,347.4 826.6,344.1 856.8,326.7" fill="#3a4452" stroke="none" stroke-width="1.0" stroke-linejoin="round"/>
+  <line x1="822.6" y1="354.5" x2="822.6" y2="343.1" stroke="#7b5d40" stroke-width="3"/><circle cx="822.6" cy="343.1" r="11.9" fill="#4f8f4a"/>
+  <circle cx="788" cy="374" r="15" fill="#63a4ff"/>
+  <text x="788" y="380" font-family="Inter, 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="700" text-anchor="middle" fill="#0d1117">1</text>
+  <polygon points="942.0,219.1 1011.6,259.3 942.0,299.5 872.4,259.3" fill="#3a4452" stroke="#3a4452" stroke-width="6" stroke-linejoin="round"/>
+  <polygon points="942.0,216.8 1011.6,257.0 942.0,297.2 872.4,257.0" fill="#161c25" stroke="#3a4452" stroke-width="1.5" stroke-linejoin="round"/>
+  <polygon points="942.0,222.2 1002.3,257.0 942.0,291.8 881.7,257.0" fill="#2f6137" stroke="none" stroke-width="1.0" stroke-linejoin="round"/>
+  <line x1="943.2" y1="230.9" x2="943.2" y2="216.1" stroke="#7b5d40" stroke-width="3"/><circle cx="943.2" cy="216.1" r="15.4" fill="#4f8f4a"/>
+  <line x1="987.8" y1="259.3" x2="987.8" y2="246.6" stroke="#7b5d40" stroke-width="3"/><circle cx="987.8" cy="246.6" r="13.3" fill="#4f8f4a"/>
+  <polygon points="935.0,236.9 976.8,261.0 946.6,278.4 904.9,254.3" fill="#39414d" stroke="none" stroke-width="1.0" stroke-linejoin="round"/>
+  <polygon points="935.0,236.9 976.8,261.0 976.8,240.9 935.0,216.8" fill="#aaa596" stroke="none" stroke-width="1.0" stroke-linejoin="round"/>
+  <polygon points="904.9,254.3 935.0,236.9 935.0,216.8 920.0,208.1 904.9,234.2" fill="#d9d5cb" stroke="none" stroke-width="1.0" stroke-linejoin="round"/>
+  <polygon points="946.6,278.4 976.8,261.0 976.8,240.9 961.7,232.2 946.6,258.3" fill="#aaa596" stroke="none" stroke-width="1.0" stroke-linejoin="round"/>
+  <polygon points="904.9,254.3 946.6,278.4 946.6,258.3 904.9,234.2" fill="#d9d5cb" stroke="none" stroke-width="1.0" stroke-linejoin="round"/>
+  <line x1="942.6" y1="285.5" x2="942.6" y2="274.1" stroke="#7b5d40" stroke-width="3"/><circle cx="942.6" cy="274.1" r="11.9" fill="#4f8f4a"/>
+  <circle cx="908" cy="305" r="15" fill="#63a4ff"/>
+  <text x="908" y="311" font-family="Inter, 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="700" text-anchor="middle" fill="#0d1117">2</text>
+  <polygon points="1062.0,150.1 1131.6,190.3 1062.0,230.5 992.4,190.3" fill="#3a4452" stroke="#3a4452" stroke-width="6" stroke-linejoin="round"/>
+  <polygon points="1062.0,147.8 1131.6,188.0 1062.0,228.2 992.4,188.0" fill="#161c25" stroke="#3a4452" stroke-width="1.5" stroke-linejoin="round"/>
+  <polygon points="1062.0,153.2 1122.3,188.0 1062.0,222.8 1001.7,188.0" fill="#2f6137" stroke="none" stroke-width="1.0" stroke-linejoin="round"/>
+  <line x1="1063.2" y1="161.9" x2="1063.2" y2="147.1" stroke="#7b5d40" stroke-width="3"/><circle cx="1063.2" cy="147.1" r="15.4" fill="#4f8f4a"/>
+  <line x1="1107.8" y1="190.3" x2="1107.8" y2="177.6" stroke="#7b5d40" stroke-width="3"/><circle cx="1107.8" cy="177.6" r="13.3" fill="#4f8f4a"/>
+  <polygon points="1055.0,167.9 1096.8,192.0 1066.6,209.4 1024.9,185.3" fill="#39414d" stroke="none" stroke-width="1.0" stroke-linejoin="round"/>
+  <polygon points="1055.0,167.9 1096.8,192.0 1096.8,171.9 1055.0,147.8" fill="#aaa596" stroke="none" stroke-width="1.0" stroke-linejoin="round"/>
+  <polygon points="1024.9,185.3 1055.0,167.9 1055.0,147.8 1040.0,139.1 1024.9,165.2" fill="#d9d5cb" stroke="none" stroke-width="1.0" stroke-linejoin="round"/>
+  <polygon points="1066.6,209.4 1096.8,192.0 1096.8,171.9 1081.7,163.2 1066.6,189.3" fill="#aaa596" stroke="none" stroke-width="1.0" stroke-linejoin="round"/>
+  <polygon points="1024.9,185.3 1066.6,209.4 1066.6,189.3 1024.9,165.2" fill="#d9d5cb" stroke="none" stroke-width="1.0" stroke-linejoin="round"/>
+  <polygon points="1028.9,180.3 1035.9,184.3 1035.9,176.3 1028.9,172.3" fill="#3f79ad" stroke="none" stroke-width="1.0" stroke-linejoin="round"/>
+  <polygon points="1055.0,195.4 1062.0,199.4 1062.0,191.3 1055.0,187.3" fill="#3f79ad" stroke="none" stroke-width="1.0" stroke-linejoin="round"/>
+  <polygon points="1042.3,195.4 1049.2,199.4 1049.2,184.0 1042.3,180.0" fill="#9c3f2b" stroke="none" stroke-width="1.0" stroke-linejoin="round"/>
+  <polygon points="1086.1,190.2 1077.4,195.2 1077.4,185.8 1086.1,180.8" fill="#3f79ad" stroke="none" stroke-width="1.0" stroke-linejoin="round"/>
+  <line x1="1062.6" y1="216.5" x2="1062.6" y2="205.1" stroke="#7b5d40" stroke-width="3"/><circle cx="1062.6" cy="205.1" r="11.9" fill="#4f8f4a"/>
+  <circle cx="1028" cy="236" r="15" fill="#63a4ff"/>
+  <text x="1028" y="242" font-family="Inter, 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="700" text-anchor="middle" fill="#0d1117">3</text>
+  <polygon points="1182.0,81.1 1251.6,121.3 1182.0,161.5 1112.4,121.3" fill="#3a4452" stroke="#3a4452" stroke-width="6" stroke-linejoin="round"/>
+  <polygon points="1182.0,78.8 1251.6,119.0 1182.0,159.2 1112.4,119.0" fill="#161c25" stroke="#3a4452" stroke-width="1.5" stroke-linejoin="round"/>
+  <polygon points="1182.0,84.2 1242.3,119.0 1182.0,153.8 1121.7,119.0" fill="#2f6137" stroke="none" stroke-width="1.0" stroke-linejoin="round"/>
+  <line x1="1183.2" y1="92.9" x2="1183.2" y2="78.1" stroke="#7b5d40" stroke-width="3"/><circle cx="1183.2" cy="78.1" r="15.4" fill="#4f8f4a"/>
+  <line x1="1227.8" y1="121.3" x2="1227.8" y2="108.6" stroke="#7b5d40" stroke-width="3"/><circle cx="1227.8" cy="108.6" r="13.3" fill="#4f8f4a"/>
+  <polygon points="1186.6,140.4 1216.8,123.0 1216.8,102.9 1201.7,94.2 1186.6,120.3" fill="#aaa596" stroke="none" stroke-width="1.0" stroke-linejoin="round"/>
+  <polygon points="1144.9,116.3 1186.6,140.4 1186.6,120.3 1144.9,96.2" fill="#d9d5cb" stroke="none" stroke-width="1.0" stroke-linejoin="round"/>
+  <polygon points="1148.9,111.3 1155.9,115.3 1155.9,107.3 1148.9,103.3" fill="#3f79ad" stroke="none" stroke-width="1.0" stroke-linejoin="round"/>
+  <polygon points="1175.0,126.4 1182.0,130.4 1182.0,122.3 1175.0,118.3" fill="#3f79ad" stroke="none" stroke-width="1.0" stroke-linejoin="round"/>
+  <polygon points="1162.3,126.4 1169.2,130.4 1169.2,115.0 1162.3,111.0" fill="#9c3f2b" stroke="none" stroke-width="1.0" stroke-linejoin="round"/>
+  <polygon points="1206.1,121.2 1197.4,126.2 1197.4,116.8 1206.1,111.8" fill="#3f79ad" stroke="none" stroke-width="1.0" stroke-linejoin="round"/>
+  <polygon points="1139.6,98.9 1186.1,125.7 1204.0,94.5 1157.6,67.7" fill="#cf5f46" stroke="none" stroke-width="1.0" stroke-linejoin="round"/>
+  <polygon points="1204.0,94.5 1222.0,104.9 1222.0,107.6 1204.0,97.6 1186.1,128.4 1186.1,125.7" fill="#9c3f2b" stroke="none" stroke-width="1.0" stroke-linejoin="round"/>
+  <line x1="1182.6" y1="147.5" x2="1182.6" y2="136.1" stroke="#7b5d40" stroke-width="3"/><circle cx="1182.6" cy="136.1" r="11.9" fill="#4f8f4a"/>
+  <circle cx="1148" cy="167" r="15" fill="#63a4ff"/>
+  <text x="1148" y="173" font-family="Inter, 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="700" text-anchor="middle" fill="#0d1117">4</text>
+</svg>
