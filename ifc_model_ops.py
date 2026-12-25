@@ -48416,7 +48416,8 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
             thick = self.insulation_thickness(e) if around is not None else None
             if thick is not None:  # its sides do not tell how thick it is, nor its volume what it covers (1.92.0)
                 sets["Qto_CoveringBaseQuantities"] = self.insulation_quantities(around, thick)
-            if e.is_a("IfcWall") and _cs_kept_form(e) is not None or self.built_slab(e):  # built up in parts: the volume is its parts' (1.138.0)
+            drawn_as = [r.RepresentationIdentifier for r in (e.Representation.Representations if e.Representation else ())]
+            if getattr(e, "IsDecomposedBy", None) and not set(drawn_as) - {"Reference", "Axis", "FootPrint", "Box"}:  # it has no body: the volume is its parts' (1.138.0)
                 sets = {k: {q: v for q, v in values.items() if q not in ("GrossVolume", "NetVolume")} for k, values in sets.items()}
                 sets, open_ = {k: values for k, values in sets.items() if values}, {}
             wrote = gone = False

@@ -25,7 +25,7 @@ TYPE = {"tool": "define_type", "kind": "slab", "name": "MB1", "layers": [{"mater
 ROOF_TYPE = {"tool": "define_type", "kind": "roof", "name": "YT1", "layers": [{"material": m, "thickness": t} for m, t in reversed(LAYERS)]}
 FRAME = {"layer": 3, "as": "frame", "fill": True, "material": "C24", "material_category": "wood"}
 RULES = [{"layer": 1, "as": "cladding"}, {"layer": 2, "as": "sheet", "width": 1.2}, FRAME, {"layer": 4, "as": "cladding"}]
-ROOF_RULES = [{"layer": 1, "as": "cladding"}, dict(FRAME, layer=2), {"layer": 3, "as": "sheet"}, {"layer": 4, "as": "cladding"}]
+ROOF_RULES = RULES  # a roof's slabs have the layers of its type from below, the innermost first
 FLOOR = [[0, 0], [6, 0], [6, 4], [0, 4]]
 ELL = [[0, 0], [6, 0], [6, 2], [3, 2], [3, 5], [0, 5]]
 HOLE = {"tool": "create_slab_opening", "slab_id": "new-2", "at": [2, 1], "width": 1.5, "length": 1}
@@ -116,6 +116,22 @@ class SlabPartsTest(unittest.TestCase):
         areas = [measure(p)[0] for p in joists]
         fill = measure(parts(e, "IfcBuildingElementPart")[0])[0]
         self.assertAlmostEqual(sum(areas) + fill, 22.5 * 0.22, 4)
+
+    def test_measured_whole_or_by_its_parts(self):
+        if not importlib.util.find_spec("ifc5d"):
+            self.skipTest("measuring needs ifc5d")
+        import ifcopenshell.api.aggregate
+        model = house("IFC4")
+        run(model, slab(type=None, thickness=0.2), slab([[0, 0], [1, 0], [1, 1], [0, 1]], type=None, thickness=0.2, name="part"))
+        whole, part = model.by_type("IfcSlab")
+        ifcopenshell.api.aggregate.assign_object(model, products=[part], relating_object=whole)
+        facade = {"tool": "create_element", "ifc_class": "IfcCurtainWall", "name": "F1", "curtain": {"start": [1, 12], "end": [1, 18], "height": 3, "base": 0.5, "bays": 3, "rows": 2}}
+        run(model, facade, {"tool": "compute_quantities", "ids": None})
+        self.assertAlmostEqual(quantity(whole, "NetVolume"), 24 * 0.2, 6)  # it has a body of its own beside its part
+        self.assertAlmostEqual(quantity(part, "NetVolume"), 0.2, 6)
+        front = model.by_type("IfcCurtainWall")[0]
+        self.assertIsNone(quantity(front, "NetVolume"))
+        self.assertTrue(all(quantity(p, "NetVolume") for p in parts(front, "IfcMember")))
 
     def test_shapes_and_directions(self):
         cases = {"inner corner": ([TYPE, slab(ELL)], RULES), "turned": ([TYPE, slab([[0, 0], [4, 3], [1, 7], [-3, 4]])], RULES), "skewed": ([TYPE, slab([[0, 0], [6, 0], [7, 4], [0, 3]])], RULES),
