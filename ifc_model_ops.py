@@ -54744,7 +54744,7 @@ class _Suspects:
     """The rules of suspect_classes on one model."""
 
     def __init__(self, model):
-        self.m, self.findings, self.untried = model, [], {}
+        self.m, self.findings, self.untried, self.places = model, [], {}, []
         self.whole, self.storey, self.fills, self.type, self.kin = {}, {}, {}, {}, {}
         for r in model.by_type("IfcRelAggregates"):
             for x in r.RelatedObjects or ():
@@ -54911,7 +54911,9 @@ class _Suspects:
 
     def _opening_class(self, b, host=None):
         sill = self.sill(b, host)
-        return ("IfcDoor" if (sill is None or sill < 0.3) and b.height >= 1.7 else "IfcWindow"), sill
+        to = "IfcDoor" if (sill is None or sill < 0.06) and b.height >= 1.7 else "IfcWindow"  # a sill, however low, is a window's
+        sure = b.height < 1.7 or (sill is not None and sill < 0.06 and b.height <= 2.6 and b.length <= 1.3)
+        return to, sill, sure
 
     def fills_opening(self):
         for i, opening in self.fills.items():
@@ -54921,19 +54923,19 @@ class _Suspects:
             host, b = self.host.get(opening.id()), self.bodies.get(i)
             if host is None or not host.is_a("IfcWall") or b is None or min(b.length, b.height) < 0.3:
                 continue
-            to, sill = self._opening_class(b, self.bodies.get(host.id()))
-            self.say("fills_opening", e, "fills an opening in a wall", "high", to, width=b.length, height=b.height, sill=sill)
+            to, sill, sure = self._opening_class(b, self.bodies.get(host.id()))
+            self.say("fills_opening", e, "fills an opening in a wall", "high" if sure else "likely", to, width=b.length, height=b.height, sill=sill)
 
     def leaf_in_wall(self):
         for b in self.bodies.values():
             e = b.e
             if e.id() in self.fills or self._root(e) is not None or not any(e.is_a(k) for k in _SUSPECT_LEAVES):
                 continue
-            if not (0.4 <= b.length <= 3.0 and 0.4 <= b.height <= 3.0 and b.thick <= min(0.35, b.length / 3) and b.steep > 0.5):
+            if not (0.4 <= b.length <= 3.0 and 0.4 <= b.height <= 3.0 and b.thick <= min(0.7, 0.6 * b.length) and b.steep > 0.5):
                 continue
             z = (b.lo + b.hi) / 2
             for w in self.of["IfcWall"]:
-                if w is b or not (w.lo - 0.05 <= b.lo and b.hi < w.hi - 0.02 and w.length > b.length + 0.1) or abs(w.along[0] * b.along[1] - w.along[1] * b.along[0]) > 0.17:
+                if w is b or b.thick > w.thick + 0.25 or not (w.lo - 0.05 <= b.lo and b.hi < w.hi - 0.02 and w.length > b.length + 0.1) or abs(w.along[0] * b.along[1] - w.along[1] * b.along[0]) > 0.17:
                     continue
                 if not (w.box[0] <= b.at[0] <= w.box[2] or w.box[2] - w.box[0] < 1) or not (w.box[1] - 1 <= b.at[1] <= w.box[3] + 1 and w.box[0] - 1 <= b.at[0] <= w.box[2] + 1):
                     continue
@@ -54944,7 +54946,7 @@ class _Suspects:
                 ends = [shapely.Point(b.at[0] + s * b.along[0] * b.length / 2, b.at[1] + s * b.along[1] * b.length / 2) for s in (1, -1)]
                 if any(cut.distance(q) > max(0.25, w.thick / 2) for q in ends):
                     continue
-                to, sill = self._opening_class(b, w)
+                to, sill, _ = self._opening_class(b, w)
                 self.say("leaf_in_wall", e, "stands in a hole of a wall", "likely", to, width=b.length, height=b.height, sill=sill, others=[w.e.id()])
                 break
 
@@ -54977,7 +54979,7 @@ class _Suspects:
             if self._root(e) is not None or e.id() in self.fills:
                 continue
             if e.is_a("IfcSlab"):
-                if b.steep >= 0.8 and b.height >= 1.2 and b.height >= 3 * b.thick and b.thick <= 0.8:
+                if b.steep >= 0.7 and b.height >= 1.2 and b.height >= 3 * b.thick and b.thick <= 0.8:
                     self.say("slab_stands", e, "stands upright and is thin", "high" if b.length >= 1 else "likely", "IfcWall", height=b.height, thickness=b.thick)
             elif e.is_a("IfcWall"):
                 if b.level >= 0.6 and b.height <= 0.8 and b.thick >= 1.0 and b.thick >= 3 * b.height and b.top >= 0.6 * b.length * b.thick:
@@ -55020,23 +55022,22 @@ class _Suspects:
             return
         inner = [b for b in self.spaces if not self._outside(b.e)]
         for z0, storey in self.levels:
-            z, shut = z0 + 1.0, self.closed(z0 + 1.0)
-            taken = shapely.unary_union([b.cut(z).buffer(0.02) for b in self.of["IfcSpace"] if b.lo < z < b.hi and not self._is_gross(b.e)])
-            solid = shapely.unary_union([b.cut(z) for b in self.bodies.values() if b.lo < z < b.hi and not b.e.is_a("IfcSpace")])
-            for part in getattr(shut, "geoms", [shut]):
-                for ring in getattr(part, "interiors", ()):
-                    left = shapely.Polygon(ring).difference(shut).difference(taken).difference(solid).buffer(-0.35).buffer(0.35)
-                    for place in getattr(left, "geoms", [left]):
-                        if place.area < 1.0:
-                            continue
-                        spots = self._spots(place)
-                        roofed = sum(self.over(x, y, z + 0.8) for x, y in spots) / len(spots)
-                        floored = sum(self.under(x, y, z0 + 0.5, 1.2) is not None for x, y in spots) / len(spots)
-                        if roofed < 0.5 or floored < 0.5:  # a courtyard, a shaft, a stair's void: no floor or no roof of its own
-                            continue
-                        p = place.representative_point()
-                        near = [b.e.id() for b in self.closing if b.lo < z < b.hi and b.e.is_a("IfcWall") and b.cut(z).distance(place) < 0.15]
-                        self.say("room_missing", None, "walls close round a floor and no space lies there", "likely" if inner else "uncertain", None, storey=storey, area=place.area, at=[round(p.x, 3), round(p.y, 3), round(z0, 3)], others=near[:20])
+            z = z0 + 1.0
+            for ring, taken in self._shut_in(z):
+                room, places = self._left(ring, taken, z)
+                parted = room.intersection(taken).area > 0.5  # a part of an open room: its walls do not say how far it goes
+                for place in places:
+                    spots = self._spots(place)
+                    roofed = sum(self.over(x, y, z + 0.8) for x, y in spots) / len(spots)
+                    floored = sum(self.under(x, y, z0 + 0.5, 1.2) is not None for x, y in spots) / len(spots)
+                    if roofed < 0.5 or floored < 0.5:  # a courtyard, a shaft, a stair's void: no floor or no roof of its own
+                        continue
+                    p = place.representative_point()
+                    edge = self._edge(p, z0 + 0.3) if parted else None
+                    if edge or not parted:
+                        self.places.append((storey, (p.x, p.y, z0), edge))
+                    near = [b.e.id() for b in self.closing if b.lo < z < b.hi and b.e.is_a("IfcWall") and b.cut(z).distance(place) < 0.15]
+                    self.say("room_missing", None, "walls close round a floor and no space lies there", "likely" if inner else "uncertain", None, storey=storey, area=place.area, at=[round(p.x, 3), round(p.y, 3), round(z0, 3)], others=near[:20])
         for n, b in enumerate(inner):
             z = b.lo + min(1.0, b.height / 2)
             for o in inner[n + 1:]:
@@ -55056,6 +55057,30 @@ class _Suspects:
             walls, share = self._bounded(cut, z, others)
             if walls < 0.1 or share < 0.5:  # a part of an open plan has other spaces round it and a wall somewhere
                 self.say("space_misplaced", b.e, "has no walls round it", "likely" if share < 0.25 or not walls else "uncertain", None, share=walls)
+
+    def _shut_in(self, z):
+        """What the walls close round at a height, each with the spaces there."""
+        import shapely
+        shut = self.closed(z)
+        taken = shapely.unary_union([b.cut(z).buffer(0.02) for b in self.of["IfcSpace"] if b.lo < z < b.hi and not self._is_gross(b.e)])
+        return [(shapely.Polygon(ring), taken) for part in getattr(shut, "geoms", [shut]) for ring in getattr(part, "interiors", ())]
+
+    def _left(self, ring, taken, z):
+        """The room in a ring without what closes it, and the places in it with neither a space nor a body, a square metre or more and a door wide."""
+        import shapely
+        room = ring.difference(self.closed(z))
+        solid = [b.cut(z) for b in self.bodies.values() if b.lo < z < b.hi and not b.e.is_a("IfcSpace") and b.box[0] < ring.bounds[2] and ring.bounds[0] < b.box[2] and b.box[1] < ring.bounds[3] and ring.bounds[1] < b.box[3]]
+        left = room.difference(taken).difference(shapely.unary_union(solid)).buffer(-0.35, join_style="mitre").buffer(0.35, join_style="mitre")
+        return room, [p for p in getattr(left, "geoms", [left]) if p.area >= 1.0]
+
+    def _edge(self, point, z):
+        """The corners of the place without a space round a point, under the windows' sills; None when it is not to be read there."""
+        for ring, taken in self._shut_in(z):
+            if ring.covers(point):
+                for place in self._left(ring, taken, z)[1]:
+                    if place.covers(point):
+                        return list(place.simplify(0.02).exterior.coords)[:-1]
+        return None
 
     def _kin(self, a, b):
         for x, y in ((a, b), (b, a)):
@@ -55110,24 +55135,44 @@ class _Suspects:
                 self.say("name_says", e, "the name says another class", "likely", to, pre)
 
     def steps(self):
-        """The change_class steps that would give the elements the classes proposed: one for each class, an element once, by the rule that comes
-        first. Elements that share a type with others not proposed leave it (detach)."""
-        to = {}
+        """The change_class steps that would give the elements the classes proposed, each one to take or leave by itself: one for the elements
+        of a type, and one for those without a type that a rule gives one class; an element once, by the rule that comes first. A type whose
+        every element is named follows them, and one that others keep is left to them (detach)."""
+        to, rule = {}, {}
         for f in self.findings:
             if f["proposed_class"] and f["id"] not in to:
-                to[f["id"]] = (f["proposed_class"], f["proposed_predefined_type"])
+                to[f["id"]], rule[f["id"]] = (f["proposed_class"], f["proposed_predefined_type"]), f["rule"]
         groups = {}
         for i, what in to.items():
             t = self.type.get(i)
-            alone = t is None or all(to.get(x) == what for x in self.kin[t.id()])
-            groups.setdefault((what, alone), []).append(i)
+            groups.setdefault((what, rule[i] if t is None else None, None if t is None else t.id()), []).append(i)
         out = []
-        for ((cls, pre), alone), ids in groups.items():
+        for ((cls, pre), _, kind), ids in groups.items():
+            whole = kind is None or len(ids) == len(self.kin[kind])
             for n in range(0, len(ids), SUSPECT_MOST_IDS):
                 step = {"tool": "change_class", "ids": ids[n:n + SUSPECT_MOST_IDS], "ifc_class": cls, "predefined_type": pre, "object_type": None}
-                if not alone or len(ids) > SUSPECT_MOST_IDS:
+                if not whole or (kind is not None and len(ids) > SUSPECT_MOST_IDS):
                     step["detach"] = True
                 out.append(step)
+        return out
+
+    def room_steps(self):
+        """The create_spaces steps that would make a space of each place found without one, one for each storey."""
+        import ifcopenshell.util.unit
+        scale = float(ifcopenshell.util.unit.calculate_unit_scale(self.m) or 1.0)
+        out = []
+        for s in self.m.by_type("IfcBuildingStorey"):
+            places = [(at, edge) for r, at, edge in self.places if r is not None and r.id() == s.id()][:200]
+            if not places or not s.Name:
+                continue
+            x, y, _, o = _cs_placement(s.ObjectPlacement) if s.ObjectPlacement is not None else _cs_axes(None)
+
+            def plane(p):
+                d = [v - w * scale for v, w in zip(p, o)]
+                return [round(sum(a * b for a, b in zip(d, axis)), 3) for axis in (x, y)]
+            out.append({"tool": "create_spaces", "storey": _ifc_text(s.Name), "height": None, "default_name": None,
+                        "rooms": [{"at": plane(at) if edge is None else None, "index": None, "name": "Room %d" % (n + 1), "long_name": None,
+                                   **({} if edge is None else {"outline": [plane(p + (at[2],)) for p in edge]})} for n, (at, edge) in enumerate(places)]})
         return out
 
 
@@ -55139,7 +55184,7 @@ def suspect_classes(model, limit=200, rules=None):
          "name", "storey", "reason", "certainty" (high, likely or uncertain), "proposed_class" (null when no class is to be changed),
          "proposed_predefined_type", and what was measured, in metres: "width", "height", "thickness", "length", "sill", "area" (m²),
          "share", "at" ([x, y, z] in the world's axes), "others" (the STEP ids it was seen against)}], "more" (findings past limit),
-         "steps" (change_class for the classes proposed), "bodies" (read), "unread" (GlobalIds of elements whose body could not be read)}
+         "steps" (change_class for the classes proposed, each to take or leave), "room_steps" (create_spaces for the places without a space), "bodies" (read), "unread" (GlobalIds of elements whose body could not be read)}
 
     `rules` (of SUSPECT_RULES) limits the rules. The parts of a type and of a whole are not judged by their shape, nor a sloping
     slab, a low plinth, a shaft without a floor, a courtyard or a space that is outside."""
@@ -55152,7 +55197,8 @@ def suspect_classes(model, limit=200, rules=None):
         s.findings = [f for f in s.findings if f["rule"] in rules]
     count = {r: sum(f["rule"] == r for f in s.findings) for r in SUSPECT_RULES}
     return {"schema": model.schema, "rules": {r: {"title": text, "count": count[r], "tried": s.untried.get(r, True)} for r, text in SUSPECT_RULES.items() if not rules or r in rules},
-            "findings": s.findings[:limit], "more": max(0, len(s.findings) - limit), "steps": s.steps(), "bodies": len(s.bodies),
+            "findings": s.findings[:limit], "more": max(0, len(s.findings) - limit), "steps": s.steps(),
+            "room_steps": s.room_steps() if not rules or "room_missing" in rules else [], "bodies": len(s.bodies),
             "unread": [getattr(e, "GlobalId", None) for e in s.unread]}
 
 

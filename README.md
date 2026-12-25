@@ -1303,7 +1303,7 @@ for every program that models through them: buttons and the mouse, code and AI, 
   fills an opening or stands in a hole of a wall and is neither a door nor a window, doors and windows taken for each other, slabs that stand, walls that lie, beams and
   columns taken for each other, solid bodies the size of a room, places the walls enclose without an IfcSpace, spaces over each other or without walls, and names in Swedish,
   English and German that say another class. Each finding is a suspicion with its reason, how sure it is (`high`, `likely`, `uncertain`), what was measured and the class
-  proposed, and `steps` are the `change_class` steps that would make the change; nothing is changed. A shaft without a floor, a courtyard, a balcony, a plinth, a sloping
+  proposed; `steps` are the `change_class` steps that would make the change, each to take or leave, and `room_steps` the `create_spaces` steps for the places; nothing is changed. A shaft without a floor, a courtyard, a balcony, a plinth, a sloping
   slab and the parts of a whole are left alone. Also `ifc-model-ops suspects` and the MCP server's `suspect_classes`.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 

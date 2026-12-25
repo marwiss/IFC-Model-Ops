@@ -39,7 +39,7 @@ class House:
         unit = f.createIfcUnitAssignment([f.createIfcSIUnit(None, "LENGTHUNIT", None, "METRE")])
         project = self.root("IfcProject", "P", RepresentationContexts=[self.ctx], UnitsInContext=unit)
         site, self.building = self.root("IfcSite", "S", ObjectPlacement=self.place()), self.root("IfcBuilding", "B", ObjectPlacement=self.place())
-        self.storeys = [self.root("IfcBuildingStorey", "Plan %d" % (n + 1), ObjectPlacement=self.place(), Elevation=3.0 * n) for n in (0, 1)]
+        self.storeys = [self.root("IfcBuildingStorey", "Plan %d" % (n + 1), ObjectPlacement=self.place(0, 0, 3 * n), Elevation=3.0 * n) for n in (0, 1)]
         self.join(project, [site])
         self.join(site, [self.building])
         self.join(self.building, self.storeys)
@@ -251,9 +251,22 @@ class SuspectTest(unittest.TestCase):
                 self.assertEqual([(s["ifc_class"], len(s["ids"]), s.get("detach", False)) for s in got["steps"]], [("IfcWall", 1, True), ("IfcWall", 1, False)] if got["steps"][0].get("detach") else [("IfcWall", 1, False), ("IfcWall", 1, True)])
                 core.ChangeSet(h.f).apply(got["steps"])
                 self.assertEqual(self.found(h)[0], [])
-                east, west = (h.f.by_guid(h.f.by_id(i).GlobalId) for i in sorted(i for s in got["steps"] for i in s["ids"])[::-1])
-                self.assertEqual({e.is_a() for e in (east, west)}, {"IfcWall"})
+                self.assertEqual({h.f.by_id(i).is_a() for s in got["steps"] for i in s["ids"]}, {"IfcWall"})
                 self.assertEqual(ue.get_type(h.by["Balcony"]).is_a(), "IfcSlabType")
+
+    def test_the_rooms_are_made(self):
+        """room_steps make the spaces that are missing, there and nowhere else."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                h = House(schema)
+                h.drop("Hall 2")
+                h.drop("Bedroom 1")
+                for n, s in enumerate(h.storeys):  # the storeys turned and moved, and what stands in them with no regard to it
+                    s.ObjectPlacement = h.f.createIfcLocalPlacement(None, h.f.createIfcAxis2Placement3D(h.f.createIfcCartesianPoint((5.0, 1.0, 3.0 * n)), None, h.f.createIfcDirection((0.0, 1.0, 0.0))))
+                got = core.suspect_classes(h.f)
+                self.assertEqual([(s["storey"], len(s["rooms"])) for s in got["room_steps"]], [("Plan 1", 1), ("Plan 2", 1)])
+                core.ChangeSet(h.f).apply(got["room_steps"])
+                self.assertEqual(self.found(h)[0], [])
 
     def test_rules_limit_and_no_walls(self):
         h = House("IFC4")
