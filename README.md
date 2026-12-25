@@ -61,9 +61,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   (installed as `ifc_model_ops.json` beside the module), which `ifc_model_ops.catalogue()` reads. It has no dependencies: install
   IfcOpenShell yourself (the core is tested with 0.9.0.post1 and 0.9.1). Lock a tag, for example with uv:
 
-      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.127.1"
+      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.127.2"
 
-  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.127.1"`. The licence's attribution
+  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.127.2"`. The licence's attribution
   (below) applies to every program that installs it.
 - **A material's class** (1.8.0, catalogue 1.4.0): `set_classification` and `remove_classification` take `materials`, the names
   of the model's materials, beside `ids` or instead of them. IfcRelAssociatesClassification relates no resource, and
@@ -1213,6 +1213,8 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **Doors go with their openings** (1.127.1): a door or window that only a copy has goes with its opening in `update_alike_assemblies`, which counts it
   as removed and so asks for `confirm`. `delete_elements` takes what fills an opening that is deleted itself, and the doors and windows in the
   walls of an assembly; before, they were left loose in the storey.
+- **A person alone as an actor** (1.127.2): `assign_actor` with an organisation no longer stops in a model that has an actor who is a person
+  without one.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
@@ -1269,7 +1271,7 @@ alone. Its tools:
 example with Claude Code `claude mcp add ifc-model-ops -- ifc-model-ops-mcp` where the package is installed, or without
 installing it:
 
-    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.127.1" ifc-model-ops-mcp
+    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.127.2" ifc-model-ops-mcp
 
 Errors, in both, are objects `{code, message, step, field, hint}`. `code` is one of `validation_error`, `unknown_operation`,
 `limit_exceeded` (a limit of the catalogue, named in the hint), `not_found`, `model_error`, `already_applied`, `invalid_path`,

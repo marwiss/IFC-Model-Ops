@@ -85,6 +85,19 @@ class ActorTest(unittest.TestCase):
                 self.assertEqual([p["contact_person"] for p in cs.party_facts()], [None])
                 self.assertEqual([p for p in model.by_type("IfcPerson") if p.FamilyName == "Testsson"], [], "the name goes with its last role")
 
+    def test_an_organisation_beside_a_person_alone(self):
+        """A model whose actor is a person without an organisation, and so without a name of a company (1.127.2), takes an organisation as before."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                a = {"tool": "assign_actor", "organization": "Vent", "role": "CONTRACTOR"}
+                model, cs = self.start(schema)
+                model.create_entity("IfcActor", GlobalId="0Person000000000000001", OwnerHistory=model.by_type("IfcRoot")[0].OwnerHistory, TheActor=model.create_entity("IfcPerson", FamilyName="Testsson"))
+                cs.apply([{**a, "ids": ["new-1"]}, {**a, "ids": ["new-2"]}])
+                one, two = cs.refs["new-1"].GlobalId, cs.refs["new-2"].GlobalId
+                self.assertEqual([sorted(p["ids"]) for p in cs.party_facts() if p["organization"] == "Vent"], [sorted([one, two])], "one actor of the company")
+                cs.apply([{**a, "ids": ["new-1", "new-2"], "remove": True}])
+                self.assertEqual([p["organization"] for p in cs.party_facts() if p["contact_person"] is None], [])
+
     def test_merged_parties(self):
         for schema in SCHEMAS:
             with self.subTest(schema):
