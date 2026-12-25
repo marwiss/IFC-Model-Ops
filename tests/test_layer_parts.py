@@ -113,8 +113,9 @@ class LayerPartsTest(unittest.TestCase):
         self.assertIsNone(quantity(w, "NetVolume"))
         self.assertEqual(view.by_guid(w.GlobalId).Representation.Representations[0].RepresentationIdentifier, "Box")
         # measured again, they stay net of the wall's openings
-        run(model, {"tool": "compute_quantities", "ids": [p.id() for p in parts(w)]})
-        self.assertAlmostEqual(quantity(whole, "NetArea"), 10.8 - 1.44, 6)
+        if importlib.util.find_spec("ifc5d"):  # what measures needs it; the rest does not
+            run(model, {"tool": "compute_quantities", "ids": [p.id() for p in parts(w)]})
+            self.assertAlmostEqual(quantity(whole, "NetArea"), 10.8 - 1.44, 6)
 
     def test_the_other_way_round_and_in_corners(self):
         for schema in SCHEMAS:
