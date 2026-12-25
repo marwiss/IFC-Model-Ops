@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.134.0"
+__version__ = "1.135.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -841,7 +841,7 @@ def _cs_roof_tiers(shape, length, width, overhang, ridge, inset=None):
 
 def _cs_type_values(model, ifc_class, kind):
     """The PredefinedTypes define_type gives a type class in the file's schema: the class's enumeration without USERDEFINED, which
-    needs an ElementType, and without the values IFC4 and later deprecate (STANDARD and POLYGONAL for walls, rule IFC102); a roof
+    needs an ElementType, and without the values the schema deprecates (DEPRECATED_VALUES, such as STANDARD and POLYGONAL for walls, rule IFC102); a roof
     type is ROOF."""
     if kind == "roof":
         return ["ROOF"]
@@ -849,7 +849,7 @@ def _cs_type_values(model, ifc_class, kind):
     import ifcopenshell.util.attribute
     schema = ifcopenshell.schema_by_name(getattr(model, "schema_identifier", None) or model.schema)
     attr = next(a for a in schema.declaration_by_name(ifc_class).all_attributes() if a.name() == "PredefinedType")
-    deprecated = ("STANDARD", "POLYGONAL") if ifc_class == "IfcWallType" and model.schema != "IFC2X3" else ()
+    deprecated = DEPRECATED_VALUES.get(model.schema, {}).get(ifc_class, ())
     return [v for v in ifcopenshell.util.attribute.get_enum_items(attr) if v != "USERDEFINED" and v not in deprecated]
 
 
@@ -1302,8 +1302,8 @@ OPERATION_FIELDS = {
     "create_resource": "name:200 kind identification:200 description:200 predefined_type parent tasks work usage quantity(value unit) costs(amount category:200 unit_basis(value unit))",
     "edit_resource": "resource name:200 identification:200 description:200 work usage quantity(value unit) costs(amount category:200 unit_basis(value unit))",
     "assign_resource": "resource tasks remove",
-    "create_objective": "name:200 description:200 source:200 grade qualifier aggregator metrics(name:200 benchmark value unit source:200 property(set name:200)) ids",
-    "edit_objective": "objective name:200 description:200 source:200 grade qualifier aggregator metrics(name:200 benchmark value unit source:200 property(set name:200))",
+    "create_objective": "name:200 description:200 source:200 grade qualifier aggregator intent:200 creating_actor standard(identification:200 name:200 edition:200 location status) metrics(name:200 benchmark value unit source:200 property(set name:200)) ids",
+    "edit_objective": "objective name:200 description:200 source:200 grade qualifier aggregator intent:200 creating_actor standard(identification:200 name:200 edition:200 location status) metrics(name:200 benchmark value unit source:200 property(set name:200))",
     "assign_objective": "objective ids remove",
     "remove_objective": "objective confirm",
     "add_classification": "system edition:200 source:200 dictionary_uri system_description:2000",
@@ -4343,8 +4343,8 @@ class _SolidForms:
 
     @staticmethod
     def solid_volume(e):
-        """The volume in m³ of an element's body less its openings, as IfcOpenShell's geometry kernel makes it; None when it makes none, or
-        when what is cut out of a solid along an alignment leaves faces that do not close (1.123.0)."""
+        """The volume in m³ of an element's body less its openings, as IfcOpenShell's geometry kernel makes it; None when it makes none, which the
+        log tells the reason of (ifc_model_ops), or when what is cut out of a solid along an alignment leaves faces that do not close (1.123.0)."""
         import ifcopenshell.geom
         settings = ifcopenshell.geom.settings()
         try:
@@ -4352,7 +4352,9 @@ class _SolidForms:
             made = ifcopenshell.geom.create_shape(settings, x)  # held while its geometry is read
             mesh = _kernel_mesh(made.geometry, _solids_along(of))
             return _mesh_volume(*mesh) * _kernel_scale(e) ** 3 if x is e or not _mesh_open(*mesh) else None
-        except Exception:
+        except Exception as exc:
+            import logging
+            logging.getLogger("ifc_model_ops").warning("the volume of %s #%d could not be counted: %s: %s", e.is_a(), e.id(), type(exc).__name__, exc)
             return None
 
     def clipped_quantities(self, e, name, method):
@@ -6316,7 +6318,8 @@ class _Costs:
                 else:
                     self.remove_relation(r)
             if not old and item.CostQuantities:
-                item.CostQuantities = [q for q in item.CostQuantities if q.id() not in theirs] or None
+                was = list(item.CostQuantities)
+                self.count_once(item, was, [q for q in was if q.id() not in theirs], {q.Name for q in was})
         else:
             if name:
                 self.take_quantities(item, elements, name)
@@ -6352,21 +6355,155 @@ class _Costs:
         kinds = {(q.is_a(), q.Unit.id() if q.Unit is not None else 0) for q in now + found}
         if len(kinds) > 1:
             raise DataspatiumError("the quantities of a cost item are added up, so they are of one kind and unit, not %s" % " and ".join(sorted({q.is_a() for q in now + found}) if len({q.is_a() for q in now + found}) > 1 else ["of several units"]))
-        have = {q.id() for q in now}
-        item.CostQuantities = now + [q for q in dict.fromkeys(found) if q.id() not in have]
+        self.count_once(item, now, now + [q for q in dict.fromkeys(found) if q not in now], {name})
+        self.keep_cost_shapes([item])
+
+    def cost_covers(self, item):
+        """The elements a cost item covers, by id."""
+        return {o.id(): o for r in (item.Controls or ()) if r.is_a("IfcRelAssignsToControl") for o in r.RelatedObjects}
+
+    def own_volume(self, e):
+        """An element's volume in m³ as its quantities say it, the net one first, else as its body has it; None when neither tells."""
+        rank = lambda n: 0 if n.startswith("Net") else 3 if n.startswith("Gross") else 2 if n.startswith("Loose") else 1  # noqa: E731
+        said = sorted((rank(str(q.Name)), str(q.Name), q.VolumeValue) for q in map(self.m.by_id, self.element_quantities(e)) if q.is_a("IfcQuantityVolume"))
+        return said[0][2] * self.unit_scale("VOLUMEUNIT") if said else (self.solid_volume(e) or None) if getattr(e, "Representation", None) is not None else None
+
+    def told_by_parts(self, elements):
+        """(covers, unsure): the wholes among the elements, and among what holds them and is in them, that are counted in their parts, as _counted_in_parts has it."""
+        family, todo = {}, [e for e in elements if e.is_a("IfcElement")]
+        while todo:
+            e = todo.pop()
+            if e.id() in family or e.is_a("IfcFeatureElement"):
+                continue
+            above = self.whole_of(e)
+            family[e.id()] = above.id() if above is not None and above.is_a("IfcElement") else None
+            todo += ([above] if family[e.id()] is not None else []) + self.own_parts(e)
+        wholes = {i for i in family.values() if i is not None}
+        if not wholes:
+            return {}, set()
+        rows, shaped = [], lambda i: getattr(self.m.by_id(i), "Representation", None) is not None  # noqa: E731
+        for i, above in family.items():
+            inside, k = False, i  # only a whole with a body, and what is in one, is told by its volume
+            while k is not None and not inside:
+                inside, k = k in wholes and shaped(k), family[k]
+            rows.append({"id": i, "cls": self.m.by_id(i).is_a(), "parent": above, "body": shaped(i), "volume": self.own_volume(self.m.by_id(i)) if inside else None})
+        return _counted_in_parts(rows)
+
+    def count_once(self, item, was, now, names):
+        """The quantities `now` made a cost item's, less those that would count something twice (1.135.0): of a whole and the parts that make it up, the
+        parts' where all of them are there, else the whole's. What was left out so when the item had the quantities `was` is asked for again."""
+        held = self.cost_covers(item)
+        own = {i: self.element_quantities(e) for i, e in held.items() if e.is_a("IfcElement")}
+        for q in dict.fromkeys(list(was) + list(now)):
+            for s in self.m.get_inverse(q):
+                for r in (x for x in self.m.get_inverse(s) if s.is_a("IfcElementQuantity") and x.is_a("IfcRelDefinesByProperties")):
+                    own.update((o.id(), self.element_quantities(o)) for o in r.RelatedObjects if o.is_a("IfcElement"))
+        covers, unsure = self.told_by_parts([self.m.by_id(i) for i in own]) if own else ({}, set())
+        if covers:
+            before = {i for i, x in own.items() if any(q.id() in x for q in was)}
+            for i in [i for i in own if i in held and i not in before and i in _left_out(before | {i}, covers)]:
+                now = now + [q for n in sorted(names) for _, q in self.quantities_named(held[i], n) if q not in now]
+            there = {i for i, x in own.items() if any(q.id() in x for q in now)}
+            out = _left_out(there, covers)
+            gone = set().union(*(own[i] for i in out)) if out else set()
+            now = [q for q in now if q.id() not in gone]
+            label, told = (lambda ids: _ifc_list([self.element_label(self.m.by_id(i)) for i in sorted(ids)], 5)), _ifc_text(item.Name) or ""
+            wholes = {w for w in covers if w in out and any(p not in out for p in covers[w])}
+            alone = {w for w in covers if w in there and w not in out and any(p in out for p in covers[w])}
+            if wholes:
+                self.note_once("the cost item %r counts %s by the parts that make it up, so that nothing is counted twice" % (told, label(wholes)))
+            if alone:
+                self.note_once("the cost item %r counts %s and not the parts of it that are there, since not all that make it up are" % (told, label(alone)))
+            if unsure & (wholes | alone):
+                self.note_once("the volume of %s or of its parts is not known, so its parts were taken to be all of it in the cost item %r" % (label(unsure & (wholes | alone)), told))
+        item.CostQuantities = now or None
 
     def leave_costs(self, elements):
-        """The quantities of elements about to be deleted taken out of the cost items that follow them, so that none counts what is
-        gone (delete_elements)."""
+        """The quantities of elements about to be deleted taken out of the cost items that follow them, so that none counts what is gone
+        (delete_elements): [(item, the names of its quantities, the elements that others were counted for, each with those others)] for recount."""
         if self.m.schema == "IFC2X3":
-            return
+            return []
         items = [i for i in self.m.by_type("IfcCostItem") if i.CostQuantities]
-        gone = set().union(*(self.element_quantities(e) for e in elements)) if items and elements else set()
+        away = {e.id() for e in elements}
+        gone, out = set().union(*(self.element_quantities(e) for e in elements)) if items and elements else set(), []
         for i in items:
-            left = [q for q in i.CostQuantities if q.id() not in gone]
-            if len(left) < len(i.CostQuantities):
-                i.CostQuantities = left or None
-                self.touch(i)
+            was = list(i.CostQuantities)
+            left = [q for q in was if q.id() not in gone]
+            if len(left) == len(was):
+                continue
+            held = {k: e for k, e in self.cost_covers(i).items() if e.is_a("IfcElement")}
+            covers, there = self.told_by_parts(list(held.values()))[0] if held else {}, {q.id() for q in was}
+            counted, beside = {k for k, e in held.items() if self.element_quantities(e) & there}, {}
+            for w, parts in covers.items():
+                for x in parts:
+                    beside.setdefault(w, set()).add(x)
+                    beside.setdefault(x, set()).add(w)
+            waiting = {k: beside.get(k, set()) for k in held if k not in away and k not in counted and k in _left_out(counted | {k}, covers)}
+            out.append((i, sorted({str(q.Name) for q in was}), waiting))
+            i.CostQuantities = left or None
+            self.touch(i)
+        return out
+
+    def recount(self, items):
+        """The cost items of leave_costs when the elements are gone: what was counted in one of them and in nothing else is counted itself."""
+        def alive(k):
+            try:
+                return self.m.by_id(k)
+            except RuntimeError:
+                return None
+        for item, names, waiting in items:
+            now = list(item.CostQuantities or ())
+            there = {q.id() for q in now}
+            for k, others in waiting.items():
+                e = alive(k)
+                if e is not None and not any(x is not None and self.element_quantities(x) & there for x in map(alive, others)):
+                    now += [q for n in names for _, q in self.quantities_named(e, n) if q not in now]
+            if len(now) > len(there):
+                self.count_once(item, now, now, set(names))
+            self.note_once("the cost item %r is counted without what was deleted%s" % (_ifc_text(item.Name) or "", "" if item.CostQuantities else ", and has no quantity left"))
+
+    MAX_COMPARED = 3000  # instances of a body whose text is compared; of a larger body only which instances it has
+
+    def shape_told(self, e):
+        """What an element's body and its openings are made of, to see whether a change set gave it another shape."""
+        out = []
+        for x in [e] + sorted((r.RelatedOpeningElement for r in getattr(e, "HasOpenings", None) or ()), key=lambda x: x.id()):
+            reps = list(getattr(getattr(x, "Representation", None), "Representations", None) or ())
+            for rep in [r for r in reps if r.RepresentationIdentifier == "Body"] or reps:
+                found = self.m.traverse(rep)
+                out.append([re.sub(r"#\d+", "#", str(i)) for i in found] if len(found) <= self.MAX_COMPARED else [i.id() for i in found])
+            if x != e:
+                out.append([re.sub(r"#\d+", "#", str(i)) for i in self.m.traverse(x.ObjectPlacement.RelativePlacement)] if getattr(x.ObjectPlacement, "RelativePlacement", None) is not None else [])
+        import hashlib
+        return hashlib.sha256(repr(out).encode()).digest()
+
+    def counted_elements(self, item):
+        """[(element, quantity)] of what a cost item counts of elements' own quantities."""
+        return [(o, q) for q in item.CostQuantities or () for s in self.m.get_inverse(q) if s.is_a("IfcElementQuantity")
+                for r in self.m.get_inverse(s) if r.is_a("IfcRelDefinesByProperties") for o in r.RelatedObjects if o.is_a("IfcProduct")]
+
+    def keep_cost_shapes(self, items):
+        """The shapes of what cost items count, before the steps that may change them (tell_old_costs)."""
+        for item in items:
+            for e, _ in self.counted_elements(item):
+                if e.id() not in self.cost_shapes:
+                    self.cost_shapes[e.id()] = self.shape_told(e)
+
+    def tell_old_costs(self):
+        """Say which cost items count by a quantity that is of an element's old shape (1.135.0): one that base_quantities does not measure, such as a
+        person's own or that of a shape without a form it knows. The others follow their elements by themselves."""
+        same = {}
+        for item in self.m.by_type("IfcCostItem") if self.cost_shapes else ():
+            old = {}
+            for e, q in self.counted_elements(item):
+                if e.id() in self.cost_shapes and q.id() not in self.measured_anew:
+                    if e.id() not in same:
+                        same[e.id()] = self.shape_told(e) == self.cost_shapes[e.id()]
+                    if not same[e.id()]:
+                        old.setdefault(e.id(), (e, []))[1].append(str(q.Name))
+            if old:
+                self.note_once("the cost item %r counts %s by quantities of the old shape (%s): measure them anew" % (
+                    _ifc_text(item.Name) or "", _ifc_list([self.element_label(e) for e, _ in old.values()], 5), ", ".join(sorted({n for _, names in old.values() for n in names}))))
 
     def cost_facts(self):
         """The model's cost schedules and items as the operations take them (1.58.0), so that an editor reads back what it can change:
@@ -13557,6 +13694,8 @@ class _Alignments:
         for rel in self.qto_rels(e, name):
             old = [q.Name for q in rel.RelatingPropertyDefinition.Quantities or () if q.Name.lower() not in now]
             if old and len(rel.RelatedObjects) == 1:
+                for item in {x.id(): x for q in rel.RelatingPropertyDefinition.Quantities if q.Name in old for x in self.m.get_inverse(q) if x.is_a("IfcCostItem")}.values():
+                    self.note_once("the cost item %r no longer counts %s, whose quantity was of its old shape: give it another" % (_ifc_text(item.Name) or "", self.element_label(e)))
                 self.edit_qto(rel.RelatingPropertyDefinition, dict.fromkeys(old))
                 self.note_once("%s in the quantities of %s %s of its old shape and %s taken away" % (", ".join(old), self.element_label(e), *(("was", "is") if len(old) == 1 else ("were", "are"))))
 
@@ -15550,8 +15689,125 @@ class _Objectives:
     def objective_rels(self, o):
         return [r for r in self.m.get_inverse(o) if r.is_a("IfcRelAssociatesConstraint")]
 
-    def hold_for(self, o, objects):
-        """An objective related to objects by its IfcRelAssociatesConstraint."""
+    def intent_of(self, o):
+        """What an objective is for, its relationship's Intent; None where it only repeats the objective's name, as IFC2X3
+        requires one and a model upgraded from it has it still."""
+        said = list(dict.fromkeys(t for t in ((_ifc_text(r.Intent) or "").strip() for r in sorted(self.objective_rels(o), key=lambda r: r.id())) if t and t != _ifc_text(o.Name)))
+        if len(said) > 1:
+            self.note_once("the objective %r has different intents for different objects; the first is told: %s" % (_ifc_text(o.Name) or "", _ifc_list([repr(t) for t in said])))
+        return said[0] if said else None
+
+    def aim(self, o, intent):
+        """The Intent of an objective's relationships set; IFC2X3 requires one, which is the objective's name for want of another."""
+        for r in self.objective_rels(o):
+            r.Intent = intent or (_ifc_text(o.Name) if self.m.schema == "IFC2X3" else None)
+
+    def actor_given(self, op):
+        """The organisation that sets an objective, by its name: None keeps, "" is none. An address of a person's is not one."""
+        if op.get("creating_actor") is None:
+            return None
+        [name] = self.own_texts(op, "creating_actor")
+        if name and "@" in name:
+            raise DataspatiumError("creating_actor is the name of an organisation, never a person or an e-mail address")
+        return name or ""
+
+    def put_actor(self, o, name):
+        old = o.CreatingActor
+        o.CreatingActor = self.organisation(name) if name else None
+        if old is not None and old != o.CreatingActor:
+            self.drop(old)
+
+    def actor_told(self, o):
+        """The name of the organisation that set an objective; a person's name is never told."""
+        a = o.CreatingActor
+        a = a.TheOrganization if a is not None and a.is_a("IfcPersonAndOrganization") else a
+        return _ifc_text(a.Name) if a is not None and a.is_a("IfcOrganization") else None
+
+    STANDARD = {"identification": "Identification", "name": "Name", "edition": "Revision", "location": "Location", "status": "Status"}
+
+    def standard_given(self, op):
+        """The document an objective comes from: None keeps, {} is none."""
+        given = op.get("standard")
+        if given is None:
+            return None
+        if not isinstance(given, dict) or not set(given) <= set(self.STANDARD):
+            raise DataspatiumError("standard is {identification, name, edition, location, status}, {} for none, or null")
+        out = dict(zip(("identification", "name", "edition"), self.own_texts(given, "identification", "name", "edition")))
+        out["location"] = str(given.get("location") or "").strip() or None
+        if out["location"] is not None and not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:\S+$", out["location"]):
+            raise DataspatiumError("standard.location is the document's address, such as https://..., without spaces")
+        kinds = [] if self.m.schema == "IFC2X3" else _ifc_enum_items(self.check_class("IfcDocumentInformation"), "Status")
+        out["status"] = str(given.get("status") or "").strip().upper() or None
+        if kinds and out["status"] is not None and out["status"] not in kinds:
+            raise DataspatiumError("standard.status must be one of %s, or null" % ", ".join(kinds))
+        if not any(out.values()):
+            return {}
+        if not (out["identification"] or out["name"]):
+            raise DataspatiumError("standard needs an identification or a name")
+        out["identification"], out["name"] = out["identification"] or out["name"], out["name"] or out["identification"]
+        return out
+
+    def standards_of(self, o):
+        """The documents an objective refers to: [(the relationship, its IfcDocumentReference)]; IFC2X3 has none."""
+        return [(r, r.RelatingReference) for r in sorted(getattr(o, "HasExternalReferences", None) or (), key=lambda r: r.id()) if r.RelatingReference.is_a("IfcDocumentReference")]
+
+    def leave_reference(self, o, rel):
+        """An objective taken off an external reference; the reference and its document go when nothing else has them."""
+        ref, rest = rel.RelatingReference, [x for x in rel.RelatedResourceObjects if x != o]
+        if rest:
+            rel.RelatedResourceObjects = rest
+        else:
+            self.m.remove(rel)
+            self.drop(ref)
+
+    def put_standard(self, o, given):
+        """An objective's document: the model's of the same identification and edition, else a new one. A relationship to a resource takes a
+        reference, so the IfcDocumentInformation is given through an IfcDocumentReference of its own. What a document shared with others
+        says already stays, and a note tells what differs."""
+        if self.m.schema == "IFC2X3":
+            if given:
+                self.note_once("IFC2X3 has no relationship between an objective and a document, so the standard is told by the objective's source only")
+            return
+        have = self.standards_of(o)
+        told = have[0] if have else None
+        if given:
+            doc = next((x for x in self.documents_named(given["identification"]) if (_ifc_text(x.Revision) or None) == given["edition"]), None)
+            if doc is None:
+                doc = self.m.create_entity("IfcDocumentInformation", **{self.STANDARD[k]: v for k, v in given.items()})
+            else:
+                users = [u for r in self.m.get_inverse(doc) for u in ([y for x in self.m.get_inverse(r) for y in getattr(x, "RelatedResourceObjects", None) or (x,)] if r.is_a("IfcDocumentReference") else (r,))]
+                differs = [k for k in ("name", "location", "status") if given[k] is not None and given[k] != (getattr(doc, self.STANDARD[k]) or None)]
+                if all(u == o for u in users):
+                    for k in ("name", "location", "status"):
+                        setattr(doc, self.STANDARD[k], given[k])
+                elif differs:
+                    self.note_once("the document %r is in the model already with another %s, which is kept" % (given["identification"], " and ".join(differs)))
+            if told is not None and told[1].ReferencedDocument == doc:
+                return
+            ref = next((r for r in doc.HasDocumentReferences if (r.Location, r.Identification, r.Name, r.Description) == (None, doc.Identification, None, None)), None) \
+                or self.m.create_entity("IfcDocumentReference", Identification=doc.Identification, ReferencedDocument=doc)
+            rel = next((r for r in self.m.get_inverse(ref) if r.is_a("IfcExternalReferenceRelationship")), None)
+            if rel is None:
+                self.m.create_entity("IfcExternalReferenceRelationship", RelatingReference=ref, RelatedResourceObjects=[o])
+            elif o not in rel.RelatedResourceObjects:
+                rel.RelatedResourceObjects = list(rel.RelatedResourceObjects) + [o]
+        if told is not None:
+            self.leave_reference(o, told[0])
+        if len(have) > 1:
+            self.note_once("the objective %r refers to %d more document%s, which it keeps" % (_ifc_text(o.Name) or "", len(have) - 1, "s" if len(have) > 2 else ""))
+
+    def standard_told(self, o):
+        have = self.standards_of(o)
+        if len(have) > 1:
+            self.note_once("the objective %r refers to %d documents; the first is told" % (_ifc_text(o.Name) or "", len(have)))
+        if not have:
+            return None
+        ref = have[0][1]
+        told = ref.ReferencedDocument or ref
+        return {k: _ifc_text(getattr(told, a, None)) for k, a in self.STANDARD.items()}
+
+    def hold_for(self, o, objects, intent=None):
+        """An objective related to objects by its IfcRelAssociatesConstraint, new ones with the Intent of those it has."""
         import ifcopenshell.guid
         rels = self.objective_rels(o)
         have = {x.id() for r in rels for x in r.RelatedObjects}
@@ -15560,23 +15816,24 @@ class _Objectives:
             rels[0].RelatedObjects = list(rels[0].RelatedObjects) + new
         elif new:
             self.m.create_entity("IfcRelAssociatesConstraint", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=new, RelatingConstraint=o,
-                                 **({"Intent": _ifc_text(o.Name)} if self.m.schema == "IFC2X3" else {}))
+                                 Intent=intent or (_ifc_text(o.Name) if self.m.schema == "IFC2X3" else None))
         for x in new:
             self.touch_old(x)
 
     def keep_objectives(self, objectives):
-        """Objectives that hold for nothing any more put on the project, so that none lies loose in the file."""
-        for o in objectives:
+        """Objectives, each with its intent, that hold for nothing any more put on the project, so that none lies loose in the file."""
+        for o, intent in objectives:
             if not any(r.RelatedObjects for r in self.objective_rels(o)):
                 for r in self.objective_rels(o):
                     self.remove_relation(r)
-                self.hold_for(o, self.m.by_type("IfcProject")[:1])
+                self.hold_for(o, self.m.by_type("IfcProject")[:1], intent)
                 self.note_once("the objective %r holds for no object any more and is kept on the project" % (_ifc_text(o.Name) or ""))
 
     def op_create_objective(self, op):
         """An IfcObjective with a ref (1.63.0), such as a requirement, with its metrics (IfcMetric), related to the objects it holds for, or
-        to the project when none are given."""
-        name, [description, source] = self.own_name(op, "objective"), self.own_texts(op, "description", "source")
+        to the project when none are given; since 1.135.0 with what it is for, the organisation that sets it and the standard it comes from."""
+        name, [description, source, intent] = self.own_name(op, "objective"), self.own_texts(op, "description", "source", "intent")
+        actor, standard = self.actor_given(op), self.standard_given(op)
         grade, qualifier, aggregator = self.objective_kinds(op)
         metrics, objects = self.metrics_given(op.get("metrics") or []), self.constrained(op.get("ids") or [])
         if any((_ifc_text(o.Name) or "").lower() == name.lower() for o in self.m.by_type("IfcObjective")):
@@ -15586,23 +15843,33 @@ class _Objectives:
             o.LogicalAggregator = aggregator
         self.write_metrics(o, metrics)
         self.register(o)
-        self.hold_for(o, objects or self.m.by_type("IfcProject")[:1])
+        self.hold_for(o, objects or self.m.by_type("IfcProject")[:1], intent)
+        self.put_actor(o, actor)
+        self.put_standard(o, standard)
 
     def op_edit_objective(self, op):
         """An objective changed in place (1.63.0): null keeps, an empty text takes a text off, and metrics replace those it had."""
         o = self.objective_named(op.get("objective"))
         grade, qualifier, aggregator = self.objective_kinds(op)
         metrics = self.metrics_given(op["metrics"]) if op.get("metrics") is not None else None
-        given = {k: str(op[k]).strip() for k in ("name", "description", "source") if op.get(k) is not None}
+        given = {k: str(op[k]).strip() for k in ("name", "description", "source", "intent") if op.get(k) is not None}
         self.own_texts(op, *given)
+        actor, standard = self.actor_given(op), self.standard_given(op)
         if given.get("name") == "":
             raise DataspatiumError("an objective needs a name")
-        if not given and metrics is None and (grade, qualifier, aggregator) == (None, None, None):
-            raise DataspatiumError("give what to change: name, description, source, grade, qualifier, aggregator or metrics")
+        if not given and metrics is None and (grade, qualifier, aggregator, actor, standard) == (None,) * 5:
+            raise DataspatiumError("give what to change: name, description, source, grade, qualifier, aggregator, intent, creating_actor, standard or metrics")
         if "name" in given and any(x != o and (_ifc_text(x.Name) or "").lower() == given["name"].lower() for x in self.m.by_type("IfcObjective")):
             raise DataspatiumError("the model has an objective named %r already" % given["name"])
+        intent = given.pop("intent") if "intent" in given else self.intent_of(o) if self.m.schema == "IFC2X3" and "name" in given else None
         for key, text in given.items():
             setattr(o, {"name": "Name", "description": "Description", "source": "ConstraintSource"}[key], text or None)
+        if intent is not None or (self.m.schema == "IFC2X3" and "name" in given):
+            self.aim(o, intent)
+        if actor is not None:
+            self.put_actor(o, actor)
+        if standard is not None:
+            self.put_standard(o, standard)
         o.ConstraintGrade, o.ObjectiveQualifier = grade or o.ConstraintGrade, qualifier or o.ObjectiveQualifier
         if aggregator is not None:
             o.LogicalAggregator = aggregator
@@ -15616,7 +15883,7 @@ class _Objectives:
         if not isinstance(op.get("ids"), (list, tuple)) or not op["ids"] or len(op["ids"]) > self.MAX_IDS:
             raise DataspatiumError("ids names 1 to %d objects" % self.MAX_IDS)
         objects = self.constrained(op["ids"])
-        rels = self.objective_rels(o)
+        rels, intent = self.objective_rels(o), self.intent_of(o)
         if op.get("remove") is True:
             for e in objects:
                 mine = [r for r in rels if e in r.RelatedObjects]
@@ -15631,10 +15898,10 @@ class _Objectives:
                     self.remove_relation(r)
             for e in objects:
                 self.touch(e)
-            self.keep_objectives([o])
+            self.keep_objectives([(o, intent)])
         else:
             project = self.m.by_type("IfcProject")[0]
-            self.hold_for(o, objects)
+            self.hold_for(o, objects, intent)
             if project not in objects:
                 for r in self.objective_rels(o):  # it was on the project for want of objects
                     if project in r.RelatedObjects and len(r.RelatedObjects) > 1:
@@ -15649,14 +15916,17 @@ class _Objectives:
             for e in r.RelatedObjects:
                 self.touch(e)
             self.remove_relation(r)
+        for r in list(getattr(o, "HasExternalReferences", None) or ()):
+            self.leave_reference(o, r)
         self.deleted.append(self.record(o))
         self.changed.pop(o.id(), None)
         self.drop(o)
 
     def objective_facts(self):
         """The objectives as the operations take them (1.63.0): [{id: the STEP id, name, description, source, grade, qualifier, aggregator,
+        intent, creating_actor: an organisation's name, standard: {identification, name, edition, location, status} (1.135.0),
         metrics: [{name, benchmark, value, unit, source, property: {set, name}}], objects: GlobalIds, empty for the whole project}]. A value
-        of a form the operations do not make is null."""
+        of a form the operations do not make is null, and a note says where the model has several intents or documents and one is told."""
         out, sizes = [], {k: (self.COST_KINDS[v[0]][0], v[1]) for k, v in self.COST_UNITS.items()}
         for o in self.m.by_type("IfcObjective"):
             held, metrics = o.BenchmarkValues or (), []
@@ -15676,7 +15946,7 @@ class _Objectives:
                 metrics.append({"name": _ifc_text(m.Name), "benchmark": m.Benchmark, "value": getattr(v, "wrappedValue", None), "unit": unit, "source": _ifc_text(m.ValueSource),
                                 "property": {"set": names["IfcRelDefinesByProperties"], "name": names["IfcPropertySet"]} if names.get("IfcRelDefinesByProperties") and names.get("IfcPropertySet") else None})
             out.append({"id": o.id(), "name": _ifc_text(o.Name), "description": _ifc_text(o.Description), "source": _ifc_text(o.ConstraintSource), "grade": o.ConstraintGrade, "qualifier": o.ObjectiveQualifier,
-                        "aggregator": getattr(o, "LogicalAggregator", None), "metrics": metrics,
+                        "aggregator": getattr(o, "LogicalAggregator", None), "intent": self.intent_of(o), "creating_actor": self.actor_told(o), "standard": self.standard_told(o), "metrics": metrics,
                         "objects": [x.GlobalId for r in self.objective_rels(o) for x in r.RelatedObjects if not x.is_a("IfcProject")]})
         return out
 
@@ -25047,7 +25317,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         create_resource {name, kind, identification, description, predefined_type, parent, tasks, work, usage, quantity, costs},
                 edit_resource {resource, ...}, assign_resource {resource, tasks, remove}
             what the work takes, assigned to its tasks (_Resources); resource_facts reads it.
-        create_objective {name, description, source, grade, qualifier, aggregator, metrics, ids}, edit_objective {objective, ...},
+        create_objective {name, description, source, grade, qualifier, aggregator, intent, creating_actor, standard, metrics, ids}, edit_objective {objective, ...},
                 assign_objective {objective, ids, remove}, remove_objective {objective, confirm}
             what is aimed at and the values it is measured by (_Objectives); objective_facts reads it.
         delete_elements
@@ -25471,6 +25741,9 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         self.derived = []  # [step, n, GlobalId] of each GlobalId derived, in order
         self.steps_done = 0  # the steps applied so far, so that a second apply numbers its steps on from the first
         self._after_steps = 0  # the GlobalIds derived for step 0, the work after the steps, over every apply
+        self.cost_shapes = {}  # {element id: its shape's digest} of what cost items count, before the steps (keep_cost_shapes)
+        self.measured_anew = set()  # the ids of the quantities written by this change set (edit_qto)
+        self.unmoved = []  # (id, its copy's id) of what copy_elements copied without moving it (note_unmoved)
         self.step_log = []  # what each step, and the work after the steps (step 0), did in IFC (step_record)
         self._step_touched = set()  # the ids of the elements touched since the last step_mark
         self.m = model
@@ -30325,8 +30598,6 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         by angle about the point `about` (None: not) and moved by (dx, dy, dz)."""
         dx, dy, dz = moved
         turns = about is not None
-        if not (dx or dy or dz or turns) and storey is None:
-            self.note_once("the copies lie where the elements they were copied from lie: move or mirror them next")
         d = (self.u(dx), self.u(dy), self.u(dz))
         top, copies = int(self.m.get_max_id() or 0), {}
         homed = {}  # by the id of what is copied: the storey its top one lies in
@@ -30344,6 +30615,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 pl.PlacementRelTo = host.ObjectPlacement
         self.copy_connections(copies)
         self.owner_copies(top)
+        if not (dx or dy or dz or turns) and storey is None:
+            self.unmoved += [(e.id(), copies[e.id()].id()) for e in tops]
         if storey is not None:
             for e in tops:
                 new, home = copies[e.id()], homes[e.id()]
@@ -34150,7 +34423,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 if holder is not None and holder.is_a("IfcBuilding"):
                     holders[holder.id()] = (holder, eid)
                 going.append(fid)
-        self.leave_costs([self.m.by_id(i) for i in going])
+        costs = self.leave_costs([self.m.by_id(i) for i in going])
         self.leave_alignments(targets)
         gone = [self.m.by_id(i) for i in going]
         self.leave_junctions(gone)
@@ -34159,7 +34432,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         self.note_done_tasks(gone)
         self.leave_histories(gone)
         away = {x.id() for x in gone}
-        aims = [o for o in self.m.by_type("IfcObjective") if any(x.id() in away for r in self.objective_rels(o) for x in r.RelatedObjects)]
+        aims = [(o, self.intent_of(o)) for o in self.m.by_type("IfcObjective") if any(x.id() in away for r in self.objective_rels(o) for x in r.RelatedObjects)]
         self.leave_lists(gone)
         faces = self.take_faces(gone)
         for fid in going:
@@ -34183,6 +34456,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         self.sweep_left([i for i in left if i])
         self.drop_loose(loose)
         self.keep_objectives(aims)
+        self.recount(costs)
 
     # Where a body of surfaces keeps its faces: a line or more in the file for each, thousands in a dense shape.
     FACES_OF = (("IfcManifoldSolidBrep", "Outer"), ("IfcFaceBasedSurfaceModel", "FbsmFaces"), ("IfcShellBasedSurfaceModel", "SbsmBoundary"), ("IfcPolygonalFaceSet", "Faces"))
@@ -45544,6 +45818,21 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 self.notes.append("%s could not be made: %s: %s" % (what, type(exc).__name__, exc))
         self.finish_properties()
         self.drop_template_links()
+        self.note_unmoved()
+        self.tell_old_costs()
+
+    def note_unmoved(self):
+        """Say that copies lie where the elements they were copied from lie, unless a later step of the change set moved or deleted one of the two."""
+        def place(i):
+            try:
+                return _cs_placement(self.m.by_id(i).ObjectPlacement)
+            except Exception:
+                return None  # deleted, or without a placement
+        for pair in self.unmoved:
+            a, b = map(place, pair)
+            if a is not None and b is not None and all(abs(x - y) < 1e-6 for p, q in zip(a, b) for x, y in zip(p, q)):
+                self.note_once("the copies lie where the elements they were copied from lie: move or mirror them next")
+                return
 
     def drop_template_links(self):
         """An IfcRelDefinesByTemplate left without property sets (their elements deleted or their sets removed) goes, since IFC
@@ -45955,7 +46244,9 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         shared = {q.id() for q in qto.Quantities or () if q.Name in properties and any(x.is_a("IfcElementQuantity") and x.id() != qto.id() for x in self.m.get_inverse(q))}
         if shared:  # a cost item that counts by a quantity is meant to follow it
             qto.Quantities = [el.copy(self.m, q) if q.id() in shared else q for q in qto.Quantities]
+        names = set(properties)  # IfcOpenShell takes them out as it writes them
         ifcopenshell.api.pset.edit_qto(self.m, qto=qto, properties=properties)
+        self.measured_anew.update(q.id() for q in qto.Quantities or () if q.Name in names)
 
     def qto_rels(self, e, name):
         """The IfcRelDefinesByProperties that give the element an IfcElementQuantity of the name."""
@@ -48869,6 +49160,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             self._top_before = int(self.m.get_max_id() or 0)
         if self._base is None:
             self._base = {e.id(): (e.GlobalId, e.is_a()) for e in self.m.by_type("IfcRoot")}
+            self.keep_cost_shapes(i for i in self.m.by_type("IfcCostItem") if getattr(i, "CostQuantities", None))
         previous = self.owner_settings()
         void = self.take_void_definitions()
         try:
@@ -50410,6 +50702,64 @@ def _ifc_topology(model, tolerance=None, storeys=None, shapes=False, places=None
         if shapes:
             rec["_storey"] = s
         out.append(rec)
+    return out
+
+
+# The classes a whole's body can be made of (1.135.0); every other part, a cladding, a reinforcing bar or a fitting, is added to the body. The same rule as
+# the app's sums (data/counted-once), so that a cost item has the quantity the app counts.
+BUILDING_PARTS = frozenset(("IfcBuildingElementPart", "IfcWall", "IfcSlab", "IfcRoof", "IfcPlate", "IfcMember", "IfcBeam", "IfcColumn", "IfcFooting", "IfcPile", "IfcCourse", "IfcCurtainWall",
+                            "IfcDoor", "IfcWindow", "IfcElementAssembly", "IfcBuildingElementProxy", "IfcStairFlight", "IfcRampFlight", "IfcRailing"))
+FILLED = 0.8  # the share of a whole's volume its parts are to have for them to be the body told once more
+
+
+def _counted_in_parts(rows):
+    """(covers, unsure) of elements {id, cls, parent, body, volume}: the wholes that are counted in their parts, each with those parts. A whole without a body is its
+    parts; one with a body is them when its building parts have FILLED of its volume, or, unsure, when a volume is not known."""
+    parts, by, covers, unsure = {}, {r["id"]: r for r in rows}, {}, set()
+    for r in rows:
+        if r["parent"] in by:
+            parts.setdefault(r["parent"], []).append(r)
+
+    def volume(r, seen):
+        if r["body"] or r["id"] not in parts or r["id"] in seen:
+            return r["volume"]
+        got = [volume(p, seen | {r["id"]}) for p in parts[r["id"]]]
+        return None if None in got else sum(got)
+    for r in rows:
+        own = parts.get(r["id"], [])
+        if own and not r["body"]:
+            covers[r["id"]] = [p["id"] for p in own]
+            continue
+        builds = [p for p in own if re.sub(r"(StandardCase|ElementedCase)$", "", p["cls"]) in BUILDING_PARTS and (p["body"] or p["id"] in parts)]
+        if builds:
+            got = [volume(p, frozenset()) for p in builds]
+            known = None not in got and r["volume"] is not None
+            if not known or sum(got) >= FILLED * r["volume"]:
+                covers[r["id"]] = [p["id"] for p in builds]
+                unsure |= set() if known else {r["id"]}
+    return covers, unsure
+
+
+def _left_out(ids, covers):
+    """What a sum over the elements `ids` leaves out, so that a whole and the parts it is counted in are not both in it: the whole where all of those parts are
+    there, else the parts, since the whole then says more."""
+    there, out = set(ids), set()
+
+    def told(i, seen):
+        return i in there or bool(covers.get(i)) and i not in seen and all(told(p, seen | {i}) for p in covers[i])
+
+    def drop(i, seen):
+        for p in covers.get(i, ()):
+            if p not in seen:
+                seen.add(p)
+                out.update({p} & there)
+                drop(p, seen)
+    for i, own in covers.items():
+        if i in there and own:
+            if all(told(p, {i}) for p in own):
+                out.add(i)
+            else:
+                drop(i, {i})
     return out
 
 
@@ -53737,6 +54087,7 @@ def _ifc_migrator(old, new):
 
     class Upgrader(Migrator):
         mapped, lost, unset = {}, {}, {}
+        laid = False  # whether every instance stands in the new file already, those that change without their values (_migrate_laid)
 
         def migrate(self, element, new_file):
             if element.id() == 0 and element.is_a("IfcCountMeasure") and isinstance(element.wrappedValue, float) and element.wrappedValue == int(element.wrappedValue):
@@ -53744,15 +54095,20 @@ def _ifc_migrator(old, new):
                     return new_file.create_entity("IfcCountMeasure", int(element.wrappedValue))  # a whole number since IFC4.3
                 except Exception:
                     pass
+            if self.laid and element.id():
+                return new_file.by_id(element.id())
             return super().migrate(element, new_file)
 
-        def migrate_class(self, element, new_file):
+        def new_class(self, element):
             cls = class_of(element.is_a())
             if element.is_a("IfcQuantityCount") and "IfcQuantityNumber" in here and element.CountValue != int(element.CountValue):
                 cls = "IfcQuantityNumber"
             if cls == "IfcStructuralLoadGroup" and "IfcStructuralLoadCase" in here and element.PredefinedType == "LOAD_CASE":
                 cls = "IfcStructuralLoadCase"  # a class of its own since IFC4
-            return new_file.create_entity(cls, id=element.id())
+            return cls
+
+        def migrate_class(self, element, new_file):
+            return new_file.create_entity(self.new_class(element), id=element.id())
 
         def old_name(self, was, cls, name):
             """The old class's name of an attribute that the new one has under another. The Migrator's table shifts some classes'
@@ -53775,21 +54131,26 @@ def _ifc_migrator(old, new):
 
         def migrate_attribute(self, attribute, element, new_file, new_element, new_element_schema):
             name = attribute.name()
-            value = getattr(element, name, None)
+            was = name if name in attributes(source, element.is_a()) else self.old_name(element.is_a(), new_element.is_a(), name)
+            value = getattr(element, was) if was else None  # by its old name too, such as an approval's date (1.135.0)
             if isinstance(value, ifcopenshell.entity_instance) and value.is_a() in _MIGRATE_DATES:
                 kind = attribute.type_of_attribute()
-                kind = kind.declared_type().name() if hasattr(kind, "declared_type") else "IfcDate"
+                kind = kind.declared_type() if hasattr(kind, "declared_type") else None
+                one_of = hasattr(kind, "as_select_type") and bool(kind.as_select_type())  # a metric's value, which says its type
+                kind = {"IfcCalendarDate": "IfcDate", "IfcLocalTime": "IfcTime"}.get(value.is_a(), "IfcDateTime") if one_of else kind.name() if kind is not None else "IfcDate"
                 text = _upgrade_date(value, kind)
-                if text:
-                    setattr(new_element, name, text)
-                else:
-                    self.lose(element.is_a(), name)
+                try:
+                    if text:
+                        setattr(new_element, name, new_file.create_entity(kind, text) if one_of else text)
+                except RuntimeError:  # what refers to a date and now takes none
+                    text = None
+                if not text:
+                    self.lose(element.is_a(), was)
                 return
             if name == "CountValue" and isinstance(value, float) and value == int(value) and "IfcQuantityNumber" in here:
                 new_element.CountValue = int(value)
                 return
-            was = name if name in attributes(source, element.is_a()) else self.old_name(element.is_a(), new_element.is_a(), name)
-            held = getattr(element, was) if was else None
+            held = value
             kind = attribute.type_of_attribute()
             kind = kind.declared_type() if hasattr(kind, "declared_type") else None
             if isinstance(held, (int, float, str)) and hasattr(kind, "as_select_type") and kind.as_select_type():  # a plain number that is one of several types now
@@ -53837,7 +54198,8 @@ def _ifc_migrator(old, new):
                     if isinstance(v, (tuple, list, ifcopenshell.entity_instance)):
                         self.lose(was, a.name())
                         continue
-                    kind = a.type_of_attribute().declared_type().name()
+                    kind = a.type_of_attribute().declared_type()
+                    kind = {"string": "IfcText", "number": "IfcReal"}.get(kind, "Ifc" + kind.capitalize()) if isinstance(kind, str) else kind.name()  # such as water's IsPotable
                     try:
                         props.append(new_file.create_entity("IfcPropertySingleValue", Name=a.name(), NominalValue=new_file.create_entity(kind, v)))
                     except Exception:
@@ -53863,6 +54225,161 @@ def _ifc_migrator(old, new):
             return new_element
 
     return Upgrader(), class_of
+
+
+def _migrate_alike(old, target, class_of, migrator, present):
+    """What an instance need not be written anew for in the schema `target`, by the schemas alone (1.135.0): ({class: the places of the
+    attributes the new schema requires}, the typed values that differ, in capitals). A class of the file is alike when it has the same attributes in the same places,
+    under the same names or those that took over, each of a type that takes every value the old one does."""
+    import ifcopenshell
+    source = ifcopenshell.schema_by_name(old.schema_identifier)
+    odd, basic, told = set(), {}, {}
+
+    def simple(t):
+        """What a type is written as: a simple type's name, an enumeration's items, or an aggregate of them; None for an entity and a select."""
+        t = t.declared_type() if hasattr(t, "declared_type") and not hasattr(t, "name") else t
+        key = (t.schema().name(), t.name()) if hasattr(t, "name") else None
+        if key in basic:
+            return basic[key]
+        if hasattr(t, "type_of_element"):
+            inner = simple(t.type_of_element())
+            return None if inner is None else ("of", inner)
+        got = None
+        if key is None:
+            got = str(t)
+        elif t.as_enumeration_type():
+            got = ("one of", frozenset(t.as_enumeration_type().enumeration_items()))
+        elif t.as_type_declaration():
+            got = simple(t.declared_type())
+        if key is not None:
+            basic[key] = got
+        return got
+
+    def leaves(t):
+        """The names a select takes, or the one name of an entity or a type."""
+        select = t.as_select_type() if hasattr(t, "as_select_type") else None
+        return {n: d for m in select.select_list() for n, d in leaves(m).items()} if select else {t.name(): t}
+
+    def within(a, b):
+        """Whether what is written as a can be written as b."""
+        if a is None or b is None:
+            return False
+        if a[0] == "of" or b[0] == "of":
+            return a[0] == b[0] and within(a[1], b[1])
+        if a[0] == "one of" or b[0] == "one of":
+            return a[0] == b[0] and a[1] <= b[1]
+        return a == b or (a, b) == ("<boolean>", "<logical>")
+
+    def takes(a, b):
+        """Whether the new type b takes every value of the old type a that the file can have."""
+        if hasattr(a, "type_of_element") or hasattr(b, "type_of_element"):
+            return hasattr(a, "type_of_element") and hasattr(b, "type_of_element") and takes(a.type_of_element(), b.type_of_element())
+        a, b = (x.declared_type() if hasattr(x, "declared_type") and not hasattr(x, "name") else x for x in (a, b))
+        named = [hasattr(x, "name") and bool(x.as_entity() or x.as_select_type()) for x in (a, b)]
+        if not any(named):
+            return within(simple(a), simple(b))
+        if not all(named):
+            return False
+        if (a.name(), b.name()) not in told:
+            told[a.name(), b.name()] = accepts(a, b)
+        return told[a.name(), b.name()]
+
+    def accepts(a, b):
+        """takes for an entity or a select."""
+        new = leaves(b)
+        homes = [d for d in new.values() if d.as_entity()]
+        for name, d in leaves(a).items():
+            if d.as_entity():
+                for cls in present:
+                    if source.declaration_by_name(cls)._is(name):
+                        now = class_of(cls)
+                        if now is None or not any(target.declaration_by_name(now)._is(h.name()) for h in homes):
+                            return False
+            elif name not in new or not within(simple(d), simple(new[name])):
+                odd.add(name.upper())  # such a value is in few files, and is looked for in their text
+        return True
+
+    alike = {}
+    for cls in present:
+        if class_of(cls) != cls or cls == "IfcStructuralLoadGroup":
+            continue
+        was, now = source.declaration_by_name(cls).as_entity(), target.declaration_by_name(cls).as_entity()
+        a, b = was.all_attributes(), now.all_attributes()
+        if len(a) == len(b) and tuple(was.derived()) == tuple(now.derived()) and all(
+                (x.name() == y.name() or migrator.old_name(cls, cls, y.name()) == x.name()) and (gone or takes(x.type_of_attribute(), y.type_of_attribute()))
+                for x, y, gone in zip(a, b, now.derived())):
+            alike[cls] = [i for i, (y, gone) in enumerate(zip(b, now.derived())) if not gone and not y.optional()]
+    return alike, odd
+
+
+def _step_places(text, count):
+    """The first `count` arguments of a STEP instance, each as written."""
+    out, depth, start, quoted = [], 0, 0, False
+    for i, c in enumerate(text):
+        if c == "'":
+            quoted = not quoted
+        elif quoted:
+            continue
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+        elif c == "," and not depth:
+            out.append(text[start:i])
+            start = i + 1
+            if len(out) == count:
+                return out
+    return out + [text[start:]]
+
+
+def _migrate_laid(old, schema, migrator, class_of):
+    """The model in the later schema with what is written alike in both taken over as it stands, and the rest, which the caller fills, without its values
+    (1.135.0): (the new model, the ids to fill, the highest first), or None when the file's text is not an instance to a row. A file of millions of instances is so
+    read once, and not made anew instance by instance."""
+    import ifcopenshell
+    target = ifcopenshell.schema_by_name(schema)
+    present = [c for c in old.types() if old.by_type(c, False)]
+    alike, odd = _migrate_alike(old, target, class_of, migrator, present)
+    text = old.to_string()
+    data = text.find("\nDATA;\n")
+    head, n = re.subn(r"FILE_SCHEMA\s*\(\s*\(\s*'[^']*'\s*\)\s*\)", "FILE_SCHEMA(('%s'))" % schema, text[:data])
+    if data < 0 or n != 1 or text.count(";\n#", data) != len(old.entity_names()):
+        return None
+    rows = {}  # by id: where its row starts and ends
+
+    def take(m, at=0):
+        start = text.rfind("\n", 0, m.start() + 1) + 1
+        rows[int(text[start + 1:text.index("=", start)])] = (start, text.index(";\n", m.end() - 1) + 2)
+    other = [c.upper() for c in present if c not in alike]
+    if other:
+        for m in re.compile(r"^#\d+=(?:%s)\(" % "|".join(other), re.M).finditer(text, data):
+            take(m)
+    if odd:
+        for m in re.compile(r"[(,](?:%s)\(" % "|".join(sorted(odd))).finditer(text, data):
+            take(m)
+    required = {c.upper(): places for c, places in alike.items() if places}
+    if required:  # a value the schema requires and the file leaves out
+        for m in re.compile(r"^#\d+=(%s)\(([^$\n]*\$.*)\);$" % "|".join(required), re.M).finditer(text, data):
+            places = required[m.group(1)]
+            said = m.group(2).split(",", places[-1] + 1) if "'" not in m.group(2) and "(" not in m.group(2) else _step_places(m.group(2), places[-1] + 1)
+            if any(i < len(said) and said[i] == "$" for i in places):
+                take(m)
+    if not rows:
+        return ifcopenshell.file.from_string(head + text[data:]), []
+    out, at, blank, ids = [head], data, {}, []
+    for i, (start, end) in sorted(rows.items(), key=lambda r: r[1]):
+        e = old.by_id(i)
+        cls = None if class_of(e.is_a()) is None else migrator.new_class(e)
+        out.append(text[at:start])
+        if cls is not None:  # a date has no instance of its own there
+            if cls not in blank:
+                blank[cls] = "%s(%s);\n" % (cls.upper(), ",".join("*" if d else "$" for d in target.declaration_by_name(cls).as_entity().derived()))
+            out.append("#%d=%s" % (i, blank[cls]))
+            ids.append(i)
+        at = end
+    out.append(text[at:])
+    text = None
+    return ifcopenshell.file.from_string("".join(out)), sorted(ids, reverse=True)
 
 
 _MIGRATE_TIMES = (("ScheduleStart", "ScheduleFinish", "ActualStart", "ActualFinish", "EarlyStart", "EarlyFinish", "LateStart", "LateFinish", "StatusTime"),
@@ -53950,8 +54467,9 @@ def _migrate_conversion(old, new):
     return {"ePSet_MapConversion > IfcMapConversion": len(contexts), "ePSet_ProjectedCRS > IfcProjectedCRS": 1}
 
 
-def _migrate_step(old, schema):
-    """A model (which is changed) one schema later: (the new model, {mapped, dropped, lost, unset})."""
+def _migrate_step(old, schema, anew=False):
+    """A model (which is changed when _migrate_changes says so) one schema later: (the new model, {mapped, dropped, lost, unset}). ``anew`` makes every instance
+    anew, as before 1.135.0, which the tests compare with."""
     import contextlib
     import io
     import ifcopenshell
@@ -53980,7 +54498,7 @@ def _migrate_step(old, schema):
     # What the new schema has no class for goes first, so that nothing refers to it; a relationship or a shape that then holds nothing
     # goes too. A style assignment's styles are in its items, so it goes unsaid.
     dates = {e.id() for cls in _MIGRATE_DATES for e in (old.by_type(cls, False) if old.schema == "IFC2X3" else ())}
-    gone = [e.id() for e in old if class_of(e.is_a()) is None and e.is_a() not in _MIGRATE_DATES]
+    gone = sorted(e.id() for cls in old.types() if class_of(cls) is None and cls not in _MIGRATE_DATES for e in old.by_type(cls, False))
     while gone:
         emptied = set()
         for i in gone:
@@ -54001,9 +54519,19 @@ def _migrate_step(old, schema):
         gone = sorted(emptied)
     with contextlib.redirect_stdout(io.StringIO()):  # the Migrator prints what it cannot match
         # The highest id first: what the Migrator makes itself then gets ids above every one of the file's.
-        for i in sorted((e.id() for e in old), reverse=True):
-            if i not in dates:
-                migrator.migrate(old.by_id(i), new)
+        laid = None if anew else _migrate_laid(old, schema, migrator, class_of)
+        if laid is not None:
+            new, ids = laid
+            new.assign_header_from(old)
+            migrator.laid = True
+            decls = ifcopenshell.schema_by_name(new.schema_identifier)
+            for i in ids:
+                e = new.by_id(i)
+                migrator.migrate_attributes(old.by_id(i), new, e, decls.declaration_by_name(e.is_a()))
+        else:
+            for i in sorted((e.id() for e in old), reverse=True):
+                if i not in dates:
+                    migrator.migrate(old.by_id(i), new)
     for i, got in times.items():
         new.by_id(i).TaskTime = new.create_entity("IfcTaskTime", **got)
     for i, held in values.items():
@@ -54037,7 +54565,14 @@ def _migrate_step(old, schema):
     return new, {"mapped": mapped, "dropped": dropped, "lost": dict(migrator.lost), "unset": dict(migrator.unset), "filled": filled}
 
 
-def migrate_schema(model, schema="IFC4X3_ADD2"):
+def _migrate_changes(model, schema):
+    """Whether _migrate_step changes the model it is given: when it has classes the schema has none for, or styles to take out of their wraps."""
+    import ifcopenshell
+    _migrator, class_of = _ifc_migrator(model, ifcopenshell.file(schema=schema))
+    return any(class_of(cls) is None and cls not in _MIGRATE_DATES or cls == "IfcPresentationStyleAssignment" for cls in model.types())
+
+
+def migrate_schema(model, schema="IFC4X3_ADD2", whole=False):
     """A model rewritten to a later schema (1.58.0): IFC2X3 to IFC4 or IFC4X3_ADD2, and IFC4 to IFC4X3_ADD2. Returns ``(migrated,
     report)``; ``model`` is not changed. Not an operation of the catalogue, since it makes another file.
 
@@ -54052,6 +54587,8 @@ def migrate_schema(model, schema="IFC4X3_ADD2"):
     ({class: count}, what has no class there), ``lost`` ({Class.Attribute: count}), ``unset`` ({Class.Attribute: count}), ``filled``
 ({Class.Attribute: count}: IfcStructuralCurveMember.Axis, set as create_structural_member sets it when none is given) and ``guids``
     ({before, after, missing: the first 50 gone}).
+
+    What is written alike in both schemas is taken over as it stands, and only the rest is made anew (1.135.0); ``whole`` makes every instance anew.
 
     An earlier schema is refused: what the later one can say, such as IFC 4.3's facilities and alignments or IFC4's tessellated and
     swept shapes, has no place there, so the result would be another model with the same GlobalIds; export it from the program that
@@ -54074,9 +54611,9 @@ def migrate_schema(model, schema="IFC4X3_ADD2"):
     limit = sys.getrecursionlimit()
     sys.setrecursionlimit(max(limit, 20000))
     try:
-        result = ifcopenshell.file.from_string(model.to_string())
+        result = model if not whole and not _migrate_changes(model, report["steps"][0]) else ifcopenshell.file.from_string(model.to_string())
         for step in report["steps"]:
-            result, told = _migrate_step(result, step)
+            result, told = _migrate_step(result, step, whole)
             for key, counts in told.items():
                 if key == "unset":
                     report[key] = counts  # the last step's: what an earlier one left empty is still empty, or not required any more
@@ -54086,7 +54623,7 @@ def migrate_schema(model, schema="IFC4X3_ADD2"):
     finally:
         sys.setrecursionlimit(limit)
     kept = {r.GlobalId for r in result.by_type("IfcRoot")}
-    report["instances"] = sum(1 for _e in result)
+    report["instances"] = len(result.entity_names())
     report["guids"] = {"before": len(guids), "after": len(kept & guids), "missing": sorted(guids - kept)[:50]}
     return result, report
 

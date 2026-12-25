@@ -17,7 +17,7 @@ END = "# ---- the operations' fields: end ----\n"
 # library has already, and is taken as it is, since a shortened name would find nothing or something else.
 GIVEN = ("name", "long_name", "description", "object_type", "room_type", "number", "designation", "rename", "status", "level", "identifier",
          "identification", "text", "revision", "site_name", "type_name", "vertical_datum", "land_id", "edition", "source",
-         "panel", "mullion", "transom", "system_description", "mark", "shape_code", "purpose", "role")
+         "panel", "mullion", "transom", "system_description", "mark", "shape_code", "purpose", "role", "intent")
 NOT_GIVEN = {("set_group", "name"), ("set_approval", "name"), ("set_approval", "identifier"), ("create_drawing", "sheet"), ("update_drawing", "sheet"),  # found by them
              ("define_pset_template", "properties"), ("set_document", None), ("set_library", None), ("set_attributes", None), ("remove_representation", None), ("set_responsible_party", None)}
 ALSO_GIVEN = {("create_cost_item", "category"), ("edit_cost_item", "category"), ("set_constituents", "category"),

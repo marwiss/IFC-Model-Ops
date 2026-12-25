@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """How long compare_versions and check_changes take beside reading and checking whole files (Dataspatium's P-2310 and P-2311), on a
-made-up model of about so many megabytes: python tools/measure_versions.py 50. A line of JSON for each edit."""
+made-up model of about so many megabytes: python tools/measure_versions.py 50. A line of JSON for each edit. And how long migrate_schema takes to
+IFC4X3_ADD2 (P-2683), up to 100 megabytes also with every instance made anew, as before 1.135.0; the answers are compared."""
 import json
 import os
 import re
@@ -80,6 +81,17 @@ def main():
             told["check_rules_whole_s"], _ = timed(lambda: core._ifc_rules_broken(again, core._ifc_where_rules(again.schema_identifier), every, values_of=every))
             told["global_rules_s"], _ = timed(lambda: core._ifc_rules_broken(again, core._ifc_where_rules(again.schema_identifier), [], files=True))
             told["errors_whole"] = errors
+            print(json.dumps(told), flush=True)
+        again = every = m = None
+        m = ifcopenshell.open(a)
+        told = {"upgrade": "IFC4X3_ADD2", "megabytes": round(os.path.getsize(a) / 1e6, 1), "instances": len(m.entity_names())}
+        told["taken_over_s"], (new, report) = timed(lambda: core.migrate_schema(m))
+        told["again_s"], _ = timed(lambda: core.migrate_schema(m))
+        print(json.dumps(told), flush=True)
+        if megabytes <= 100:
+            text = new.to_string().split("DATA;")[1]
+            told["made_anew_s"], (other, said) = timed(lambda: core.migrate_schema(m, whole=True))
+            told["alike"] = text == other.to_string().split("DATA;")[1] and report == said
             print(json.dumps(told), flush=True)
 
 
