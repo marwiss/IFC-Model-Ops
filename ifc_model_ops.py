@@ -42,7 +42,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.140.0"
+__version__ = "1.141.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -27306,6 +27306,9 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
         create_element refuses to place a type without a form.
         move_origin {id, point, x_axis, z_axis}: the origin of a type or an element moved and its axes turned, while everything stands where it stood; origin_facts
             tells a form how many placements are counted anew, and why when it cannot be done.
+
+    Since 1.141.0:
+        create_opening goes through all the parts of a wall that has no body of its own, and refuses one outside them.
     """
 
     CREATES = ("create_type", "create_wall", "fill_wall_opening", "create_line", "create_annotation", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "create_surface_layer", "array_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification", "create_action_request", "create_project_order")
@@ -29255,6 +29258,16 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
         form = self.wall_form(wall)
         special = form is not None and (form["arc"] is not None or form["slant"] != 0.0)
         cy = self.wall_middle(wall, form, thickness)
+        span = self.parts_span(wall)
+        if span is not None:  # its body is its parts': through all of them (1.141.0)
+            (x0, x1), (y0, y1), (z0, z1) = span
+            if self.u(offset) >= x1 or self.u(offset + width) <= x0 or self.u(sill) >= z1 or self.u(sill + height) <= z0:
+                raise DataspatiumError("the opening lies outside the parts of wall %s, which reach from %g to %g m along it and from %g to %g m up"
+                                       % ((self.element_label(wall),) + tuple(round(v * self.scale, 3) + 0.0 for v in (x0, x1, z0, z1))))
+            thickness, cy = y1 - y0, (y0 + y1) / 2.0
+            if any(self.base_method(q) for p in self.direct_parts(wall) for r in p.IsDefinedBy or () if r.is_a("IfcRelDefinesByProperties")
+                   for q in [r.RelatingPropertyDefinition] if q.is_a("IfcElementQuantity")):
+                self.note_once("the base quantities of the parts of wall %s are from before the opening; compute_quantities measures them anew" % self.element_label(wall))
         if special and form["arc"] is not None:
             matrix, span = self.arc_opening(form["arc"], offset, width, sill)
         elif special:
@@ -29308,6 +29321,32 @@ class _ChangeSet(_FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms
             outline = self.space_outline(b.RelatingSpace) if b.RelatingSpace.is_a("IfcSpace") and not self.is_second(b) else None
             if mid is not None and outline is not None and outline.boundary.distance(_topo_point(mid)) <= thickness * self.scale / 2.0 + 0.05:
                 self.bound(b.RelatingSpace, e, b.InternalOrExternalBoundary == "EXTERNAL")
+
+    def parts_span(self, wall):
+        """How far the parts of a wall that has no body of its own reach in its coordinates, in file units: ((x0, x1), (y0, y1), (z0, z1)); None for a wall
+        with a body or without parts. Refused when a part's shape cannot be read, or when the parts do not lie along the wall's own x axis (1.141.0)."""
+        from shapely.geometry import MultiPoint
+        if not getattr(wall, "IsDecomposedBy", None) or self.world_points(wall):
+            return None
+        back, points, queue, seen = _cs_invert(_cs_placement(wall.ObjectPlacement)), [], [wall], set()
+        while queue:
+            for p in self.direct_parts(queue.pop()):
+                if p.id() in seen or p.is_a("IfcFeatureElement") or p.is_a("IfcDoor") or p.is_a("IfcWindow"):
+                    continue
+                seen.add(p.id())
+                queue.append(p)
+                if _cs_bodies(p):
+                    found = self.world_points(p)
+                    if not found:
+                        raise DataspatiumError("the shape of %s, a part of wall %s, cannot be read, so the app cannot tell how thick the wall is" % (self.element_label(p), self.element_label(wall)))
+                    points += [_cs_at(back, [c / self.scale for c in q]) for q in found]
+        if not points:
+            return None
+        ring = list(MultiPoint([q[:2] for q in points]).minimum_rotated_rectangle.exterior.coords)
+        a, b = sorted(((math.dist(p, q), p, q) for p, q in zip(ring[:2], ring[1:3])), key=lambda e: e[0])
+        if abs(b[2][1] - b[1][1]) > 0.01 * b[0] and b[0] > 1.05 * a[0]:
+            raise DataspatiumError("the parts of wall %s do not lie along the wall's own x axis, which an opening is measured along" % self.element_label(wall))
+        return tuple((min(q[k] for q in points), max(q[k] for q in points)) for k in range(3))
 
     def wall_middle(self, wall, form, thickness):
         """How far off its axis the middle between a straight wall's faces lies, in file units, for an opening through it (1.62.0: also
