@@ -61,9 +61,9 @@ for every program that models through them: buttons and the mouse, code and AI, 
   (installed as `ifc_model_ops.json` beside the module), which `ifc_model_ops.catalogue()` reads. It has no dependencies: install
   IfcOpenShell yourself (the core is tested with 0.9.0.post1 and 0.9.1). Lock a tag, for example with uv:
 
-      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.134.0"
+      uv add "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.135.0"
 
-  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.134.0"`. The licence's attribution
+  or with pip: `pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.135.0"`. The licence's attribution
   (below) applies to every program that installs it.
 - **A material's class** (1.8.0, catalogue 1.4.0): `set_classification` and `remove_classification` take `materials`, the names
   of the model's materials, beside `ids` or instead of them. IfcRelAssociatesClassification relates no resource, and
@@ -1261,6 +1261,14 @@ for every program that models through them: buttons and the mouse, code and AI, 
   what else each layer is of an upright straight wall, by a rule per layer. The parts are the wall's (IfcRelAggregates) and its body; the wall keeps its
   GlobalId, openings, joints and rooms, its type the layers, and a FootPrint and a Box its outline. `parts_to_layers` takes it back to the same body, and
   first names what the layers cannot say. Meanwhile what changes the wall's form or openings is refused. Walls that curve, lean or are cut by a roof are not taken.
+- **A later schema, sooner** (1.135.0): `migrate_schema` takes over what is written alike in both schemas and makes only the rest anew. 50 MB in IFC4 became IFC4X3 in 4.5 s
+  instead of 66 s, with the same result. An IFC2X3 approval's date, a metric's date and a material's yes or no now come along.
+- **What an objective is for** (1.135.0, catalogue 1.114.0): `create_objective` and `edit_objective` take `intent`, `creating_actor` (an organisation, never a person) and `standard`, the
+  document it comes from, which objectives of the same identification and edition share. `ChangeSet.objective_facts` reads them. IFC2X3 cannot tie a document to an objective.
+- **A cost counted once** (1.135.0): a cost item that covers a whole and its parts counts one of them. It is counted again when something in it is deleted, and a note names an item
+  that counts by a quantity of an element's old shape.
+- **Small faults** (1.135.0): the core logs why a solid's volume cannot be reckoned, says that copies lie on what they were copied from only when they still do after the last step,
+  and no longer offers the deprecated wall kind ELEMENTEDWALL in IFC4.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
@@ -1317,7 +1325,7 @@ alone. Its tools:
 example with Claude Code `claude mcp add ifc-model-ops -- ifc-model-ops-mcp` where the package is installed, or without
 installing it:
 
-    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.134.0" ifc-model-ops-mcp
+    uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.135.0" ifc-model-ops-mcp
 
 Errors, in both, are objects `{code, message, step, field, hint}`. `code` is one of `validation_error`, `unknown_operation`,
 `limit_exceeded` (a limit of the catalogue, named in the hint), `not_found`, `model_error`, `already_applied`, `invalid_path`,
