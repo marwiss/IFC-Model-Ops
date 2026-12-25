@@ -33023,7 +33023,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         left, holders, going = [], {}, []  # ids of the placements and relationships the deleted products used, for afterwards
         for e in targets:
             eid = e.id()
-            parts = list({p.id(): p for p in self.parts_of(e) + self.nested_of(e) + ([] if contents == "move" else self.coverings_of(e)) + self.surface_features_of(e) + self.ports_of(e) + self.structure_below(e) + self.resources_nested(e)
+            parts = list({p.id(): p for p in self.parts_of(e) + self.nested_of(e) + ([] if contents == "move" else self.coverings_of(e)) + self.markings_of(e) + self.ports_of(e) + self.structure_below(e) + self.resources_nested(e)
                           if p.id() not in ids}.values())
             ids |= {p.id() for p in parts}
             # What fills their openings goes with them, or it hangs in the air: the element's own, since 1.127.1 its parts' too, such as the
@@ -33430,7 +33430,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         out = {r.RelatedOpeningElement.id() for r in (getattr(e, "HasOpenings", None) or ())}
         out |= {f.RelatedBuildingElement.id() for r in (getattr(e, "HasOpenings", None) or ()) for f in (getattr(r.RelatedOpeningElement, "HasFillings", None) or ())}
         out |= {f.RelatedBuildingElement.id() for f in (getattr(e, "HasFillings", None) or ())}
-        return out | {x.id() for x in self.parts_of(e) + self.nested_of(e) + self.coverings_of(e) + self.surface_features_of(e) + self.ports_of(e)}
+        return out | {x.id() for x in self.parts_of(e) + self.nested_of(e) + self.coverings_of(e) + self.markings_of(e) + self.ports_of(e)}
 
     @staticmethod
     def counted(items):
@@ -35455,6 +35455,10 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     def surface_features_of(self, e):
         """The surface features that adhere to an element (IfcRelAdheresToElement, IFC 4.3), which cannot exist without it."""
         return [f for r in (getattr(e, "HasSurfaceFeatures", None) or ()) for f in (r.RelatedSurfaceFeatures or ())]
+
+    def markings_of(self, e):
+        """The surface features on an element and on its parts and components, such as the lane line on a pavement's course, which go with it (1.130.0)."""
+        return [f for x in [e] + self.parts_of(e) + self.nested_of(e) for f in self.surface_features_of(x)]
 
     def flat_face(self, given, i):
         """create_surface_feature's face i as (its corners in metres, counter-clockwise seen from above where it is not upright, its area):

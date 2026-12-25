@@ -1234,6 +1234,8 @@ for every program that models through them: buttons and the mouse, code and AI, 
 - **The room a door or window bounds** (1.130.0) is found from the middle of its opening, wherever in it the file places the door or window.
 - **Openings along a curved wall** (1.130.0): `transform_elements`, `rotate_elements` and `copy_elements` turn a door, a window or an opening with the wall, and
   refuse a move that takes it out of the wall, with the offset that lies nearest.
+- **Markings go with the whole** (1.130.0): `delete_elements` takes the markings on the parts of what is deleted too, such as the lane line on a pavement's
+  course, which was left without what it lay on, and names them in `deleted`.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need

@@ -83,6 +83,21 @@ class MarkingTest(Case):
         self.assertEqual((len(model.by_type("IfcRelAdheresToElement")), len(model.by_type("IfcFace")), len(model.by_type("IfcSlab"))), (0, 0, 1))
         self.assertEqual(rule_errors(model), [])
 
+    def test_it_goes_with_a_whole_whose_part_it_lies_on(self):
+        """A lane line on a pavement's course goes when the pavement does and is told of (1.130.0), as when a junction takes away a piece of the road."""
+        layer = {"tool": "create_surface_layer", "storey": None, "ifc_class": "IfcCourse", "predefined_type": "PAVEMENT", "name": "Wearing course",
+                 "surface": {"points": [[0, 0, 0], [40, 0, 0], [40, 8, 0], [0, 8, 0]], "triangles": [[0, 1, 2], [0, 2, 3]]}, "thickness": 0.05}
+        pave = {"tool": "create_pavement", "ids": ["new-1"], "name": "Pavement"}
+        model, cs = self.start("IFC4X3_ADD2", [layer, pave, dict(MARK, faces=[dash(1)], length=3)])
+        whole, line = cs.refs["new-2"].id(), cs.refs["new-3"]
+        self.assertEqual(line.AdheresToElement[0].RelatingElement, cs.refs["new-1"])
+        mark = line.GlobalId
+        cs.apply([{"tool": "delete_elements", "ids": ["new-2"], "confirm": True}])
+        self.assertEqual([len(model.by_type(c)) for c in ("IfcPavement", "IfcCourse", "IfcSurfaceFeature", "IfcRelAdheresToElement")], [0, 0, 0, 0])
+        told = [d for d in cs.deleted if d["guid"] == mark]
+        self.assertEqual([(d["ifc_class"], d["name"], d["with"]) for d in told], [("IfcSurfaceFeature", "Lane line", whole)])
+        self.assertEqual((cs.findings()[1], rule_errors(model)), (0, []))
+
     def test_it_is_copied_turned_and_mirrored(self):
         model, cs = self.start("IFC4X3_ADD2", [SLAB, dict(MARK, faces=[dash(1)], length=3)])
         e = cs.refs["new-2"]
