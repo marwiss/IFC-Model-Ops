@@ -228,6 +228,34 @@ class WallPiecesTest(unittest.TestCase):
                 self.assertEqual((bounds(), len(model.by_type("IfcWindow"))), (sorted(walls + [window.id()]), 1))
                 self.assertEqual(rule_errors(model), [])
 
+    def test_the_openings_status(self):
+        def has(o):
+            return ((el.get_psets(o, psets_only=True).get("Pset_OpeningElementCommon") or {}).get("Status") or [None])[0]
+
+        def of(cs, ref):
+            return cs.refs[ref].FillsVoids[0].RelatingOpeningElement
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                # A new window in a wall that stands: its piece is sawn out, and its opening is new.
+                model, cs = made([wall([0, 0], [9, 0]), opening("new-1", **WINDOW), fill("new-2", "DEMOLISH")], schema)
+                cs.finish()
+                self.assertEqual(has(of(cs, "new-2")), "NEW")
+                self.assertTrue([n for n in cs.notes if "had no status and got NEW" in n])
+                self.sound(model)
+                # A window moved: a copy of it where it goes, and the place it leaves closed, all in one change set.
+                model, cs = made([wall([0, 0], [9, 0]), opening("new-1", **WINDOW), {"tool": "copy_elements", "ids": ["new-2"], "dx": 4, "dy": 0, "dz": 0},
+                                  {"tool": "set_status", "ids": ["new-3"], "status": "NEW"}, fill("new-3", "DEMOLISH"), {"tool": "set_status", "ids": ["new-2"], "status": "DEMOLISH"}, fill("new-2")], schema)
+                cs.finish()
+                self.assertEqual((has(of(cs, "new-2")), has(of(cs, "new-3"))), ("DEMOLISH", "NEW"))
+                self.assertEqual(cs.findings(), ([], 0))
+                self.sound(model)
+                # One with a status of its own keeps it: told when it disagrees, and silent when it does not.
+                for own, told in (("EXISTING", True), ("DEMOLISH", False)):
+                    model, cs = made([wall([0, 0], [9, 0]), opening("new-1"), {"tool": "set_status", "ids": ["new-2"], "status": own}, fill("new-2")], schema)
+                    cs.finish()
+                    self.assertEqual((has(cs.refs["new-2"]), bool([n for n in cs.notes if "keeps its status EXISTING" in n]), bool([n for n in cs.notes if "had no status" in n])), (own, told, False))
+                    self.sound(model)
+
     def test_refusals(self):
         base = [wall([0, 0], [5, 0])]
         self.refused(base + [opening("new-1", depth=0.05), fill()], "is a recess")

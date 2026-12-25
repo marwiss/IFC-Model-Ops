@@ -9243,7 +9243,8 @@ class _WallPieces:
         """A piece of wall in an opening of a wall (id: the opening, or the door, window or piece in it), with a ref: an IfcWall that fills the
         opening (IfcRelFillsElement), with the opening's profile, round too, through the wall's thickness, contained where the wall is.
         status is NEW, which closes the opening, or DEMOLISH, which is sawn out for it, in Pset_WallCommon. It has the wall's type or layers,
-        or those of `type`, centred in the wall, and the wall's PredefinedType, IsExternal, material and classes. A piece sawn out has the
+        or those of `type`, centred in the wall, and the wall's PredefinedType, IsExternal, material and classes. An opening without a Status
+        gets the one that goes with the piece (opening_status). A piece sawn out has the
         wall's LoadBearing; a new one has it only when load_bearing says it, since nobody has said that it carries."""
         import ifcopenshell.guid
         if self.m.schema == "IFC2X3":
@@ -9291,7 +9292,18 @@ class _WallPieces:
             self.put_common(piece, "IsExternal", external)
             self.written.add((piece.id(), "Pset_WallCommon", "IsExternal"))
         self.piece_bearing(piece, wall, status, bearing)
+        self.opening_status(opening, status)
         self.touch(opening)
+
+    def opening_status(self, opening, piece):
+        """The Status of an opening that gets a piece of wall with the status `piece`: one without a Status gets the other, NEW where the piece is
+        sawn out and DEMOLISH where it closes the opening; one that has a Status keeps it, with a note when it says something else."""
+        value, has, label = "NEW" if piece == "DEMOLISH" else "DEMOLISH", self.standing(opening), self.element_label(opening)
+        if has is None:
+            self.op_set_status({"ids": [opening.id()], "status": value})
+            self.note_once("opening %s had no status and got %s, since the piece of wall in it is %s" % (label, value, piece))
+        elif has != value:
+            self.note_once("opening %s keeps its status %s, while a piece of wall that is %s goes with an opening that is %s; change it with set_status if the piece is right" % (label, has, piece, value))
 
     def piece_bearing(self, piece, wall, status, given):
         """The LoadBearing of a piece: the one given, else the wall's for one sawn out and none for a new one."""
@@ -24395,7 +24407,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
 
     Since 1.129.0 (catalogue 1.111.0):
         fill_wall_opening {id, status, type, load_bearing, name}: a piece of wall in an opening, NEW where it closes the opening or DEMOLISH
-            where it is sawn out for it, an IfcWall that fills the opening and follows it and its wall (_WallPieces).
+            where it is sawn out for it, an IfcWall that fills the opening and follows it and its wall (_WallPieces); an opening without a
+            Status gets DEMOLISH or NEW with it.
         create_elements repeats create_annotation too, such as a surveyor's points with a name each.
         a sectioned solid that varies along its line has the area of its surfaces, and a pavement that of its upper side.
     """

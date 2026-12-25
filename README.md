@@ -1227,6 +1227,7 @@ for every program that models through them: buttons and the mouse, code and AI, 
   the opening and DEMOLISH where it is sawn out for a new one: an `IfcWall` that fills the opening (`IfcRelFillsElement`), with its shape, round too,
   through the wall's thickness, and with the wall's layers or a type of its own. It joins no wall, leaves the wall's quantities as they are, follows the
   wall and the opening, goes with a copy of the wall, and bounds the room in place of a door or window whose status is DEMOLISH.
+  An opening without a status gets the one that goes with the piece.
 - **Points with a name each** (1.129.0, catalogue 1.111.0): `create_elements` repeats `create_annotation`, such as for a surveyor's points.
 - **The area of surfaces** (1.129.0): a road or a layer whose section changes along the way gets the area of its surfaces in its base quantities, and a
   pavement that of its upper side.
