@@ -17843,8 +17843,8 @@ class _Pipes:
     def op_create_run(self, op):
         """A run of pipe, duct, cable carrier or cable along `path` (1.148.0): a segment on each straight stretch, a bend fitting at each
         point where it turns, and ports at every end, connected all along, with the flow and the system given or those of the ports it is
-        connected to (from_port, to_port). Where a point lies in a line the two segments meet there, connected to each other. The segments get the step's first refs, in order along the run, and
-        the bends those after them. Whether each bend fits its stretches is told before anything is made (run_legs)."""
+        connected to (from_port, to_port). Where a point lies in a line the two segments meet there, connected to each other. The segments get the step's first refs, in order along the run,
+        the bends those after them, and the ports at the run's beginning and end the last two. Whether each bend fits its stretches is told before anything is made (run_legs)."""
         decl = _ifc_declaration(self.schema_def(), self.check_class(self.element_class(op.get("ifc_class"))).name())
         cls = decl.name()
         if not self.kind_of(decl, "IfcFlowSegment"):
@@ -17882,8 +17882,10 @@ class _Pipes:
             else:
                 self.link_ports(self.end_port(a["e"], a["pts"][-1]), self.end_port(b["e"], b["pts"][0]))
         for port, run, i in zip(ends, (runs[0], runs[-1]), (0, -1)):
+            mine = self.end_port(run["e"], run["pts"][i])
+            self.name_ref(mine)
             if port is not None:
-                self.op_connect_ports({"port": self.end_port(run["e"], run["pts"][i]).GlobalId, "other": port.GlobalId})
+                self.op_connect_ports({"port": mine.GlobalId, "other": port.GlobalId})
         aside = [i + 1 for i, (d, x, _) in enumerate(frames) if abs(d[2]) < 0.7 and abs(x[2]) > 0.7]
         if aside and checked["profile"].startswith("rectangle") and abs(checked["x"] - checked["y"]) > 1e-6:
             self.notes.append("the run turns both in height and sideways, so its section lies on its side on stretch %s: its x stands up there" % _ifc_list([str(i) for i in aside], 10))
@@ -28258,6 +28260,13 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             self.refs[rec["ref"]] = e
         self.created.append(rec)
         return rec
+
+    def name_ref(self, e):
+        """The step's next ref for something it made and registered without one (1.148.0)."""
+        self.n_created += 1
+        ref = "new-%d" % self.n_created
+        self.created.of(e.id())[-1]["ref"] = ref
+        self.refs[ref] = e
 
     def touch(self, e):
         self._step_touched.add(e.id())

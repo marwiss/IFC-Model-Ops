@@ -352,10 +352,10 @@ def refs_made(operation, ref):
         return len(o.get("rooms") or [])
     if o.get("tool") == "array_along":
         return (o.get("count") or 1) - 1
-    if o.get("tool") == "create_run":  # a segment for each stretch, and a bend where it turns
+    if o.get("tool") == "create_run":  # a segment for each stretch, a bend where it turns, and the two ports at its ends
         ways = [[y - x for x, y in zip(a + [0] * (3 - len(a)), b + [0] * (3 - len(b)))] for a, b in zip(o.get("path") or [], (o.get("path") or [])[1:])]
         cosine = lambda d, e: sum(x * y for x, y in zip(d, e)) / (math.hypot(*d) * math.hypot(*e))  # noqa: E731
-        return len(ways) + sum(cosine(d, e) < math.cos(math.radians(0.5)) for d, e in zip(ways, ways[1:]))
+        return 2 + len(ways) + sum(cosine(d, e) < math.cos(math.radians(0.5)) for d, e in zip(ways, ways[1:]))
     if o.get("tool") == "split_along":
         return len(o.get("at") or [])
     if o.get("tool") == "create_elements":
@@ -401,6 +401,8 @@ def check_refs(ops):
             if o.get("tool") == "delete_elements":
                 deleted |= {r for r in o.get("ids") or [] if isinstance(r, str)}
             made += [(op.get("name"), MAKES.get(op.get("name"), "element"))] * refs_made(o, op.get("ref"))
+            if o.get("tool") == "create_run":
+                made[-2:] = [(op.get("name"), "port")] * 2
     return out
 
 

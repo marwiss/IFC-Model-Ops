@@ -48,7 +48,7 @@ class RunTest(unittest.TestCase):
                 more = {} if schema == "IFC2X3" else {"system_type": "HEATING"}
                 cs = run(model, laid([(0, 0, 2), (4, 0, 2), (4, 3, 2), (4, 3, 0.5)], cls=cls_of(schema), bend=0.2, flow="along", name="V1", **more))
                 parts = [cs.refs["new-%d" % i] for i in range(1, 6)]
-                self.assertEqual(len(cs.refs), 5)
+                self.assertEqual(len(cs.refs), 7)
                 self.assertEqual([e.is_a() for e in parts], [cls_of(schema)] * 3 + ["IfcFlowFitting" if schema == "IFC2X3" else "IfcPipeFitting"] * 2)
                 self.assertEqual({e.Name for e in parts}, {"V1"})
                 self.assertEqual([[[round(c, 6) for c in p] for p in cs.world_run(e)["pts"]] for e in parts[:3]],
@@ -68,7 +68,7 @@ class RunTest(unittest.TestCase):
             with self.subTest(schema):
                 model = house(schema)
                 cs = run(model, laid([(0, 0, 0), (0, 0, 3), (4, 0, 3), (4, 5, 3)], DUCT, "IfcDuctSegment"), laid([(9, 0, 0), (13, 0, 0), (13, 0, 3), (13, 5, 3)], DUCT, "IfcDuctSegment"))
-                first, second = ([cs.refs["new-%d" % i] for i in range(n, n + 5)] for n in (1, 6))
+                first, second = ([cs.refs["new-%d" % i] for i in range(n, n + 5)] for n in (1, 8))
                 for parts in (first, second):
                     self.all_linked(cs, parts)
                 x = lambda e: [round(abs(c), 6) for c in cs.world_run(e)["x"]]  # noqa: E731
@@ -84,7 +84,7 @@ class RunTest(unittest.TestCase):
         if storey.ObjectPlacement.RelativePlacement.Axis is None:
             storey.ObjectPlacement.RelativePlacement.Axis = model.createIfcDirection((0.0, 0.0, 1.0))
         cs = run(model, laid([(0, 0, 1), (2, 0, 1), (4, 0, 1), (4, 0, 3), (4, 2, 3)], DUCT, "IfcDuctSegment"))
-        self.assertEqual(len(cs.refs), 6)
+        self.assertEqual(len(cs.refs), 8)
         self.all_linked(cs, [cs.refs["new-%d" % i] for i in range(1, 7)])
         self.assertEqual(rule_errors(model), [])
 
@@ -116,6 +116,24 @@ class RunTest(unittest.TestCase):
                 refused(self, model, "the path begins 0.1 m from port", laid([(0.6, 0, 0.6), (3, 0, 0.6)], from_port=cs.refs["new-3"].GlobalId))
                 refused(self, model, "is connected to", laid([(0.5, 0, 0.6), (3, 0, 0.6)], from_port=cs.refs["new-3"].GlobalId))
                 refused(self, model, "to_port must name a port", laid([(0.6, 0, 0.6), (3, 0, 0.6)], to_port=cs.refs["new-1"].GlobalId))
+
+    def test_joined_in_the_same_change_set(self):
+        """A branch off a segment and something at an end, both named by the run's refs in the steps after it."""
+        for schema in ("IFC4", "IFC4X3"):
+            with self.subTest(schema):
+                model = house(schema)
+                cs = run(model, laid([(0, 0, 2), (4, 0, 2), (4, 3, 2)], bend=0.2, flow="along", system_type="HEATING"),
+                         laid([(2, -2, 2), (2, -0.5, 2)], {"profile": "circle_hollow", "radius": 0.03, "wall": 0.003}, flow="against", system_type="HEATING"),
+                         {"tool": "create_fitting", "kind": "tee", "segments": ["new-1", "new-6"]},
+                         {"tool": "create_element", "storey": "Plan 1", "ifc_class": "IfcSpaceHeater", "at": [4, 3.5], "z": 1.5, "shape": {"profile": "rectangle", "x": 1, "y": 1, "depth": 1}},
+                         {"tool": "create_port", "element": "new-10", "name": "In", "flow_direction": "SINK", "predefined_type": "PIPE", "system_type": "HEATING", "at": [0, -0.5, 0.5]},
+                         {"tool": "connect_ports", "port": "new-5", "other": "new-11"})
+                self.assertEqual([cs.refs["new-%d" % i].is_a() for i in range(1, 12)], ["IfcPipeSegment"] * 2 + ["IfcPipeFitting"] + ["IfcDistributionPort"] * 2 + ["IfcPipeSegment"]
+                                 + ["IfcDistributionPort"] * 2 + ["IfcPipeFitting", "IfcSpaceHeater", "IfcDistributionPort"])
+                self.assertEqual([p.FlowDirection for p in (cs.refs["new-4"], cs.refs["new-5"])], ["SINK", "SOURCE"])
+                self.assertEqual(len(cs.port_links(cs.refs["new-5"])), 1)
+                self.assertTrue({"new-4", "new-5"} <= {r.get("ref") for r in cs.created})
+                self.assertEqual(rule_errors(model), [])
 
     def test_refusals(self):
         model = house("IFC4")
