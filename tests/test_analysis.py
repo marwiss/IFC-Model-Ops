@@ -53,7 +53,7 @@ def facts(model):
 
 def loose(model):
     """The resources nothing names, which no operation may leave (bSI rule IFC106)."""
-    return sorted("#%d %s" % (e.id(), e.is_a()) for e in model if not e.is_a("IfcRoot") and not model.get_total_inverses(e) and not e.is_a("IfcRepresentationContext") and not e.is_a("IfcExternalReferenceRelationship"))
+    return sorted("#%d %s" % (e.id(), e.is_a()) for e in model if not e.is_a("IfcRoot") and not model.get_total_inverses(e) and not e.is_a("IfcRepresentationContext") and not e.is_a("IfcExternalReferenceRelationship") and not e.is_a("IfcResourceApprovalRelationship"))
 
 
 class StructureTest(unittest.TestCase):
@@ -481,3 +481,92 @@ class ObjectiveTest(unittest.TestCase):
                             ("does not hold for", op("assign_objective", objective="Rooms", ids=walls, remove=True)), ("confirm", op("remove_objective", objective="Rooms"))):
             refused(self, model, words, step)
         refused(self, house("IFC2X3"), "holds one metric", op("create_objective", name="X", metrics=[{"name": n, "benchmark": "EQUALTO", "value": 1, "unit": "m"} for n in "ab"]))
+
+
+class JudgementTest(unittest.TestCase):
+    """P-2688: a person's judgement of each aspect of a requirement for each object, as an approval tied to the objective or its metric."""
+    ASPECTS = [{"name": n, "benchmark": "EQUALTO", "value": v} for n, v in (("Shape", "As built"), ("Parts", "Frame and leaf"))]
+
+    @staticmethod
+    def judge(key, ids, status="Approved", **more):
+        return op("set_approval", **dict({"name": "Judged", "identifier": key, "status": status, "level": None, "description": "Seen on site", "date": "2026-12-25", "ids": ids}, **more))
+
+    def model(self, schema="IFC4X3_ADD2"):
+        model = house(schema)
+        run(model, *ObjectiveTest.WALLS, op("create_objective", name="Walls", qualifier="REQUIREMENT", metrics=self.ASPECTS))
+        return model, [w.GlobalId for w in model.by_type("IfcWall")]
+
+    def read(self, model, **more):
+        return {r["identifier"]: r for r in core._ChangeSet(model).approval_facts(**more)}
+
+    def clean(self, model):
+        self.assertEqual((rule_errors(model), loose(model)), ([], []))
+
+    def test_each_aspect_by_itself(self):
+        for schema in SCHEMAS[1:]:
+            with self.subTest(schema):
+                model, (one, two) = self.model(schema)
+                run(model, self.judge("1/shape", [one], objective="Walls", metric="Shape"), self.judge("1/parts", [one], "Not approved", objective="Walls", metric="Parts"),
+                    self.judge("2", [two], objective="Walls", given_by_person={"family_name": "Made Up"}))
+                self.clean(model)
+                got, o = self.read(model), model.by_type("IfcObjective")[0]
+                ids = {m.Name: m.id() for m in o.BenchmarkValues}
+                self.assertEqual(got["1/parts"], {"id": got["1/parts"]["id"], "name": "Judged", "identifier": "1/parts", "status": "Not approved", "level": None, "description": "Seen on site",
+                                                  "date": "2026-12-25", "person": False, "requested_by": None, "given_by": None, "objects": [one],
+                                                  "requirements": [{"objective": "Walls", "objective_id": o.id(), "metric": "Parts", "metric_id": ids["Parts"]}]})
+                self.assertEqual((got["2"]["requirements"], got["2"]["person"]), ([{"objective": "Walls", "objective_id": o.id(), "metric": None, "metric_id": None}], True))
+                self.assertNotIn("Made Up", str(got))
+                self.assertEqual(self.read(model, people=True)["2"]["given_by_person"], {"given_name": None, "family_name": "Made Up"})
+                run(model, self.judge("1/shape", [one], "Not applicable"), self.judge("1/parts", [one], objective="Walls", metric=ids["Shape"]), self.judge("2", [two], objective=""))
+                got = self.read(model)
+                self.assertEqual((got["1/shape"]["status"], [got[k]["requirements"][0]["metric"] for k in ("1/shape", "1/parts")], got["2"]["requirements"]), ("Not applicable", ["Shape", "Shape"], []))
+                self.assertEqual(len(model.by_type("IfcResourceApprovalRelationship")), 2)
+                self.clean(model)
+                run(model, *(self.judge(k, [w], remove=True) for k, w in (("1/shape", one), ("1/parts", one), ("2", two))))
+                self.assertEqual([*model.by_type("IfcApproval"), *model.by_type("IfcResourceApprovalRelationship"), *model.by_type("IfcRelAssociatesApproval")], [])
+                self.clean(model)
+
+    def test_the_requirement_changed_and_removed(self):
+        model, (one, _) = self.model()
+        run(model, *(self.judge(n, [one], objective="Walls", metric=n) for n in ("Shape", "Parts")))
+        cs = run(model, op("edit_objective", objective="Walls", metrics=self.ASPECTS))
+        self.assertEqual([n for n in cs.notes if "approv" in n], [], "the same as before")
+        cs = run(model, op("edit_objective", objective="Walls", metrics=[dict(self.ASPECTS[0], value="Exact")]))
+        self.assertEqual([n for n in cs.notes if "approv" in n], ["the metric 'Shape' of the objective 'Walls' is changed after it was approved or not; approvals to look at again: 1",
+                                                                  "the objective 'Walls' has no metric 'Parts' any more, so its approvals are tied to no requirement now: 1"])
+        self.assertEqual([len(r["requirements"]) for r in self.read(model).values()], [1, 0])
+        self.assertEqual(len(model.by_type("IfcMetric")), 1)
+        self.clean(model)
+        cs = run(model, op("remove_objective", objective="Walls", confirm=True))
+        self.assertTrue([n for n in cs.notes if "stay with their objects" in n], cs.notes)
+        self.assertEqual((len(model.by_type("IfcConstraint")), len(model.by_type("IfcResourceApprovalRelationship")), [r["objects"] for r in self.read(model).values()]), (0, 0, [[one]] * 2))
+        self.clean(model)
+
+    def test_a_judged_object_deleted(self):
+        """What approves nothing any more goes with the last of its objects, with the person named only there."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                old = schema == "IFC2X3"
+                model = house(schema)
+                run(model, *ObjectiveTest.WALLS, op("create_objective", name="Walls"))
+                one, two = (w.GlobalId for w in model.by_type("IfcWall"))
+                people = len(model.by_type("IfcPerson"))
+                run(model, self.judge("1", [one], given_by_person={"family_name": "Made Up"}, **({} if old else {"objective": "Walls"})), self.judge("2", [one, two]))
+                run(model, op("delete_elements", ids=[one], confirm=True))
+                self.assertEqual({k: r["objects"] for k, r in self.read(model).items()}, {"2": [two]})
+                self.assertEqual((len(model.by_type("IfcPerson")), len([] if old else model.by_type("IfcResourceApprovalRelationship"))), (people, 0))
+                self.clean(model)
+
+    def test_refusals(self):
+        model, (one, _) = self.model()
+        run(model, op("create_objective", name="Twice", metrics=[self.ASPECTS[0]] * 2))
+        ids = [m.id() for m in next(o for o in model.by_type("IfcObjective") if o.Name == "Twice").BenchmarkValues]
+        for words, more in (("no metric 'Colour'", {"objective": "Walls", "metric": "Colour"}), ("give the objective too", {"metric": "Shape"}), ("no objective named", {"objective": "Doors"}),
+                            ("by its id (%d, %d)" % tuple(ids), {"objective": "Twice", "metric": "Shape"}), ("at most 200", {"identifier": "k" * 201})):
+            refused(self, model, words, self.judge("1", [one], **more))
+        self.assertFalse(model.by_type("IfcApproval"))
+        old = house("IFC2X3")
+        run(old, *ObjectiveTest.WALLS, op("create_objective", name="Walls"))
+        refused(self, old, "cannot tie an approval", self.judge("1", [old.by_type("IfcWall")[0].GlobalId], objective="Walls"))
+        run(old, self.judge("1", [old.by_type("IfcWall")[0].GlobalId]))
+        self.assertEqual({k: self.read(old)["1"][k] for k in ("status", "date", "requirements")}, {"status": "Approved", "date": "2026-12-25", "requirements": []})

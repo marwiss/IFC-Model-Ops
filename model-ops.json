@@ -4987,7 +4987,7 @@
       "ref": "none",
       "server": true,
       "summary": "Approve or release objects under a name, such as a control area released for construction, with a status, level and date.",
-      "description": "Relate objects (ids or refs: elements, spaces, zones, storeys) to an approval (IfcApproval) by an IfcRelAssociatesApproval: name is the approval's name, such as Release of control area B2; identifier its identifier, such as a number in the project's register, or null; status its status in the project's words, such as Released, Approved or Not approved, or null; level its level, such as a maturity level (MMI 400) or the purpose it is approved for, or null; description a longer text, or null; date the day of the approval as YYYY-MM-DD, or null. IFC2X3 needs a date, and takes the name as the identifier when none is given. The model's approval of the identifier, or without one of the name, is changed in place, so a second call adds objects and changes the status, level, description or date given. With remove true the objects given leave the approval, and an approval that approves nothing is removed with its relations. requested_by and given_by (catalogue 1.74.0) are the organisations that ask for the approval and give it (RequestingApproval and GivingApproval; in IFC2X3 an IfcApprovalActorRelationship with that role), by name, the model's or new ones; null keeps, and an empty text takes one off. requested_by_person and given_by_person (catalogue 1.83.0), each {given_name, family_name} with at least one of them, are the person at that organisation (IfcPersonAndOrganization) or, without one, the person alone (IfcPerson); null keeps the one there unless the organisation becomes another, and {} takes the person off. A person is written only when the user typed one in a form of their own, never by an AI: who approved is the server's journal and signature. A control area is best a zone (set_group) whose GlobalId the approval names.",
+      "description": "Relate objects (ids or refs: elements, spaces, zones, storeys) to an approval (IfcApproval) by an IfcRelAssociatesApproval: name is the approval's name, such as Release of control area B2; identifier its identifier, such as a number in the project's register, or null; status its status in the project's words, such as Released, Approved or Not approved, or null; level its level, such as a maturity level (MMI 400) or the purpose it is approved for, or null; description a longer text, or null; date the day of the approval as YYYY-MM-DD, or null. IFC2X3 needs a date, and takes the name as the identifier when none is given. The model's approval of the identifier, or without one of the name, is changed in place, so a second call adds objects and changes the status, level, description or date given. With remove true the objects given leave the approval, and an approval that approves nothing is removed with its relations. requested_by and given_by (catalogue 1.74.0) are the organisations that ask for the approval and give it (RequestingApproval and GivingApproval; in IFC2X3 an IfcApprovalActorRelationship with that role), by name, the model's or new ones; null keeps, and an empty text takes one off. requested_by_person and given_by_person (catalogue 1.83.0), each {given_name, family_name} with at least one of them, are the person at that organisation (IfcPersonAndOrganization) or, without one, the person alone (IfcPerson); null keeps the one there unless the organisation becomes another, and {} takes the person off. A person is written only when the user typed one in a form of their own, never by an AI: who approved is the server's journal and signature. A control area is best a zone (set_group) whose GlobalId the approval names. objective (its name, id or ref) ties the approval to the requirement it answers, by an IfcResourceApprovalRelationship, and metric (its name, or its id where several have the name) to one of its metrics, so that each aspect of a requirement can be judged by itself: give each requirement, aspect and object an approval of its own, with an identifier of its own. null keeps what it is tied to and an empty objective unties it. IFC2X3 has no such relationship and refuses them.",
       "operation": {
         "type": "object",
         "properties": {
@@ -5037,6 +5037,8 @@
             },
             "additionalProperties": false
           },
+          "objective": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200},
+          "metric": {"type": ["integer", "string", "null"], "minimum": 1, "maxLength": 200},
           "ids": {
             "type": "array",
             "items": {
@@ -5077,6 +5079,8 @@
           },
           "requested_by": {"type": ["string", "null"]},
           "given_by": {"type": ["string", "null"]},
+          "objective": {"type": ["integer", "string", "null"]},
+          "metric": {"type": ["integer", "string", "null"]},
           "ids": {
             "type": "array",
             "items": {

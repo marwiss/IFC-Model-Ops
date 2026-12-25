@@ -1166,7 +1166,7 @@ OPERATION_FIELDS = {
     "set_responsible_party": "organization role user_role designation contact_role contact_person",
     "set_document": "ids name identification location description revision created revised valid_from valid_until purpose remove",
     "set_group": "kind name ids predefined_type long_name:200 remove id",
-    "set_approval": "name identifier status:200 level:200 description:2000 date requested_by given_by requested_by_person(given_name family_name) given_by_person(given_name family_name) ids remove",
+    "set_approval": "name identifier status:200 level:200 description:2000 date requested_by given_by requested_by_person(given_name family_name) given_by_person(given_name family_name) objective metric ids remove",
     "append_type": "library type",
     "update_type": "id library",
     "change_type": "ids type",
@@ -15679,8 +15679,109 @@ class _Objectives:
             old = (old,) if old is not None else ()
         else:
             o.BenchmarkValues = made or None
+            self.answers_follow(o, old or (), made)
         for x in old or ():
             self.drop(x)
+
+    # -- approvals of a requirement (1.137.0, P-2688): IfcResourceApprovalRelationship, from IFC4 on
+    def ties(self, x):
+        """The relationships that tie approvals to an objective or a metric, or an approval to those it answers."""
+        return sorted((r for r in self.m.get_inverse(x) if r.is_a("IfcResourceApprovalRelationship")), key=lambda r: r.id())
+
+    def untie(self, rel, x):
+        """An objective or a metric taken off an approval, whose relationship goes when it names nothing else."""
+        rest = [y for y in rel.RelatedResourceObjects if y != x]
+        if rest:
+            rel.RelatedResourceObjects = rest
+        else:
+            self.m.remove(rel)
+
+    def answered(self, approval):
+        """What an approval is tied to: [(the relationship, the objective or metric)]."""
+        return [(r, x) for r in self.ties(approval) if r.RelatingApproval == approval for x in r.RelatedResourceObjects if x.is_a("IfcConstraint")]
+
+    def requirement_given(self, op):
+        """What an approval answers: None keeps, "" is nothing, else the objective, or the metric of it that is named or whose id is given."""
+        given, metric = op.get("objective"), op.get("metric")
+        text = "" if metric is None else str(metric).strip()
+        if given is None or str(given).strip() == "":
+            if text:
+                raise DataspatiumError("metric names one of an objective's metrics: give the objective too")
+            return None if given is None else ""
+        if self.m.schema == "IFC2X3":
+            raise DataspatiumError("IFC2X3 cannot tie an approval to an objective (IfcResourceApprovalRelationship): leave objective out, or upgrade the model")
+        o = self.objective_named(given)
+        if not text:
+            return o
+        every = o.BenchmarkValues or ()
+        found = [m for m in every if not isinstance(metric, int) and _ifc_text(m.Name) == text] or [m for m in every if str(m.id()) == text]
+        if len(found) != 1:
+            raise DataspatiumError("metric: %d are named %r in the objective %r; name the one meant by its id (%s)" % (len(found), text, _ifc_text(o.Name) or "", _ifc_list([str(m.id()) for m in found], 5)) if found
+                                   else "metric: the objective %r has no metric %r; it has %s" % (_ifc_text(o.Name) or "", text, _ifc_list([repr(_ifc_text(m.Name) or "") for m in every]) or "none"))
+        return found[0]
+
+    def tie(self, approval, requirement):
+        """An approval tied to the one objective or metric it answers, in place of what it was tied to; "" ties it to none."""
+        have = self.answered(approval)
+        if [x for _, x in have] == [requirement]:
+            return
+        for r in {r.id(): r for r, _ in have}.values():
+            rest = [x for x in r.RelatedResourceObjects if not x.is_a("IfcConstraint")]
+            if rest:
+                r.RelatedResourceObjects = rest
+            else:
+                self.m.remove(r)
+        if requirement != "":
+            self.m.create_entity("IfcResourceApprovalRelationship", RelatedResourceObjects=[requirement], RelatingApproval=approval)
+
+    def answers_follow(self, o, old, new):
+        """An objective's metrics made anew: the approvals of each go to the one of its name, and those of a name that is gone are untied."""
+        text = lambda x: _ifc_text(x.Name) or ""  # noqa: E731
+        for i, m in enumerate(old):
+            rels = self.ties(m)
+            if not rels:
+                continue
+            before, same = sum(text(x) == text(m) for x in old[:i]), [x for x in new if text(x) == text(m)]
+            to = same[before] if before < len(same) else None
+            for r in rels:
+                if to is None:
+                    self.untie(r, m)
+                else:
+                    r.RelatedResourceObjects = [to if x == m else x for x in r.RelatedResourceObjects]
+            if to is None:
+                self.note_once("the objective %r has no metric %r any more, so its approvals are tied to no requirement now: %d" % (text(o), text(m), len(rels)))
+            elif self.metric_told(m) != self.metric_told(to):
+                self.note_once("the metric %r of the objective %r is changed after it was approved or not; approvals to look at again: %d" % (text(m), text(o), len(rels)))
+
+    def approval_facts(self, people=False):
+        """The approvals as set_approval takes them (1.137.0): [{id: the STEP id, name, identifier, status, level, description, date,
+        requested_by, given_by: organisations' names, person: whether one is named, objects: GlobalIds, requirements: [{objective, objective_id,
+        metric, metric_id: null for the objective as a whole}]}]. A person's name is told only when asked for, with people true:
+        requested_by_person and given_by_person, {given_name, family_name} or null."""
+        out, x2, owner = [], self.m.schema == "IFC2X3", {}
+        for o in () if x2 else self.m.by_type("IfcObjective"):
+            owner[o.id()] = (o, None)
+            for m in o.BenchmarkValues or ():
+                owner.setdefault(m.id(), (o, m))
+        for a in self.m.by_type("IfcApproval"):
+            day = a.ApprovalDateTime if x2 else a.TimeOfApproval
+            if x2 and day is not None:
+                day = day.DateComponent if day.is_a("IfcDateAndTime") else day
+                day = "%04d-%02d-%02d" % (day.YearComponent, day.MonthComponent, day.DayComponent) if day.is_a("IfcCalendarDate") else None
+            row = {"id": a.id(), "name": _ifc_text(a.Name), "identifier": _ifc_text(a.Identifier), "status": _ifc_text(a.ApprovalStatus if x2 else a.Status),
+                   "level": _ifc_text(a.ApprovalLevel if x2 else a.Level), "description": _ifc_text(a.Description), "date": str(day)[:10] if day else None, "person": False}
+            for key in self.APPROVERS:
+                who = self.approver(a, key)[0]
+                at, one = self.party_of(who), who if who is not None and who.is_a("IfcPerson") else getattr(who, "ThePerson", None)
+                row[key] = _ifc_text(at.Name) if at is not None else None
+                row["person"] = row["person"] or one is not None
+                if people:
+                    row[key + "_person"] = {"given_name": _ifc_text(one.GivenName), "family_name": _ifc_text(one.FamilyName)} if one is not None else None
+            row["objects"] = [x.GlobalId for r in sorted(self.m.get_inverse(a), key=lambda r: r.id()) if r.is_a("IfcRelAssociatesApproval") for x in r.RelatedObjects]
+            told = [owner[x.id()] for _, x in (() if x2 else self.answered(a)) if x.id() in owner]
+            row["requirements"] = [{"objective": _ifc_text(o.Name), "objective_id": o.id(), "metric": m and _ifc_text(m.Name), "metric_id": m and m.id()} for o, m in told]
+            out.append(row)
+        return out
 
     def constrained(self, ids):
         found = []
@@ -15925,33 +16026,42 @@ class _Objectives:
             self.remove_relation(r)
         for r in list(getattr(o, "HasExternalReferences", None) or ()):
             self.leave_reference(o, r)
+        untied = [(r, x) for x in (() if self.m.schema == "IFC2X3" else (o, *(o.BenchmarkValues or ()))) for r in self.ties(x)]
+        for r, x in untied:
+            self.untie(r, x)
+        if untied:
+            self.note_once("the approvals of the objective %r stay with their objects, tied to no requirement now: %d" % (_ifc_text(o.Name) or "", len(untied)))
         self.deleted.append(self.record(o))
         self.changed.pop(o.id(), None)
         self.drop(o)
+
+    def metric_told(self, m):
+        """An IfcMetric as metrics takes it."""
+        v, unit, ref, names = m.DataValue, None, getattr(m, "ReferencePath", None), {}
+        if hasattr(v, "is_a") and v.is_a("IfcMeasureWithUnit"):
+            size, sizes = self.unit_size(None, v.UnitComponent), {k: (self.COST_KINDS[x[0]][0], x[1]) for k, x in self.COST_UNITS.items()}
+            unit = next((k for k, (w, s) in sizes.items() if w == getattr(v.UnitComponent, "UnitType", None) and math.isclose(s, size, rel_tol=1e-9)), None)
+            v = v.ValueComponent if unit else None
+        elif hasattr(v, "is_a") and v.is_a("IfcCountMeasure"):
+            unit = "pcs"
+        while ref is not None:
+            names[ref.TypeIdentifier] = _ifc_text(ref.InstanceName)
+            ref = ref.InnerReference
+        return {"name": _ifc_text(m.Name), "benchmark": m.Benchmark, "value": getattr(v, "wrappedValue", None), "unit": unit, "source": _ifc_text(m.ValueSource),
+                "property": {"set": names["IfcRelDefinesByProperties"], "name": names["IfcPropertySet"]} if names.get("IfcRelDefinesByProperties") and names.get("IfcPropertySet") else None}
 
     def objective_facts(self):
         """The objectives as the operations take them (1.63.0): [{id: the STEP id, name, description, source, grade, qualifier, aggregator,
         intent, creating_actor: an organisation's name, standard: {identification, name, edition, location, status} (1.135.0),
         metrics: [{name, benchmark, value, unit, source, property: {set, name}}], objects: GlobalIds, empty for the whole project}]. A value
         of a form the operations do not make is null, and a note says where the model has several intents or documents and one is told."""
-        out, sizes = [], {k: (self.COST_KINDS[v[0]][0], v[1]) for k, v in self.COST_UNITS.items()}
+        out = []
         for o in self.m.by_type("IfcObjective"):
             held, metrics = o.BenchmarkValues or (), []
             for m in (held,) if hasattr(held, "is_a") else held:
                 if not m.is_a("IfcMetric"):
                     continue
-                v, unit, ref, names = m.DataValue, None, getattr(m, "ReferencePath", None), {}
-                if hasattr(v, "is_a") and v.is_a("IfcMeasureWithUnit"):
-                    size = self.unit_size(None, v.UnitComponent)
-                    unit = next((k for k, (w, s) in sizes.items() if w == getattr(v.UnitComponent, "UnitType", None) and math.isclose(s, size, rel_tol=1e-9)), None)
-                    v = v.ValueComponent if unit else None
-                elif hasattr(v, "is_a") and v.is_a("IfcCountMeasure"):
-                    unit = "pcs"
-                while ref is not None:
-                    names[ref.TypeIdentifier] = _ifc_text(ref.InstanceName)
-                    ref = ref.InnerReference
-                metrics.append({"name": _ifc_text(m.Name), "benchmark": m.Benchmark, "value": getattr(v, "wrappedValue", None), "unit": unit, "source": _ifc_text(m.ValueSource),
-                                "property": {"set": names["IfcRelDefinesByProperties"], "name": names["IfcPropertySet"]} if names.get("IfcRelDefinesByProperties") and names.get("IfcPropertySet") else None})
+                metrics.append(self.metric_told(m))
             out.append({"id": o.id(), "name": _ifc_text(o.Name), "description": _ifc_text(o.Description), "source": _ifc_text(o.ConstraintSource), "grade": o.ConstraintGrade, "qualifier": o.ObjectiveQualifier,
                         "aggregator": getattr(o, "LogicalAggregator", None), "intent": self.intent_of(o), "creating_actor": self.actor_told(o), "standard": self.standard_told(o), "metrics": metrics,
                         "objects": [x.GlobalId for r in self.objective_rels(o) for x in r.RelatedObjects if not x.is_a("IfcProject")]})
@@ -25713,6 +25823,9 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
     Since 1.136.0 (catalogue 1.115.0):
         update_type_from_element {id}: a type made of parts made as one of its occurrences is, and the others follow but for what is their own;
             type_update_facts tells a form what it would do.
+
+    Since 1.137.0 (catalogue 1.116.0):
+        set_approval {objective, metric}: the requirement, or the one metric of it, that an approval answers; approval_facts reads them.
     """
 
     CREATES = ("create_wall", "fill_wall_opening", "create_line", "create_annotation", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "create_surface_layer", "array_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification", "create_action_request", "create_project_order")
@@ -34442,6 +34555,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         self.leave_histories(gone)
         away = {x.id() for x in gone}
         aims = [(o, self.intent_of(o)) for o in self.m.by_type("IfcObjective") if any(x.id() in away for r in self.objective_rels(o) for x in r.RelatedObjects)]
+        judged = self.approvals_of(gone)
         self.leave_lists(gone)
         faces = self.take_faces(gone)
         for fid in going:
@@ -34464,6 +34578,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 self.remove_object(holder)
         self.sweep_left([i for i in left if i])
         self.drop_loose(loose)
+        self.keep_approvals(judged)
         self.keep_objectives(aims)
         self.recount(costs)
 
@@ -40966,13 +41081,17 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
         IFC2X3 has an IfcApprovalActorRelationship with the role instead, put_approver); null keeps, an empty text takes it off.
         Since 1.95.0 requested_by_person and given_by_person, {given_name, family_name}, name the person at the organisation
         (IfcPersonAndOrganization), or alone (IfcPerson): optional personal data, there only when the user typed it. null keeps the one the
-        role has unless its organisation becomes another, and {} takes the person off."""
+        role has unless its organisation becomes another, and {} takes the person off.
+        Since 1.137.0 objective, and metric by its name or id, tie it to the requirement it answers (tie): null keeps, "" unties. One
+        approval for each requirement, aspect and object, told apart by the identifier, is a person's judgement of each by itself."""
         import ifcopenshell.guid
         text = lambda key, n=200: str(op.get(key) or "").strip()[:n] or None  # noqa: E731
         name = text("name")
         if not name:
             raise DataspatiumError("name is required: the approval's name, such as Release of control area B2")
-        identifier = text("identifier")
+        identifier = text("identifier", None)
+        if len(identifier or "") > 200:
+            raise DataspatiumError("identifier has at most 200 characters, as the approval is found by it")
         status, level, description = text("status"), text("level"), text("description", LIMITS["description_length"])
         date = text("date", 10)
         if date is not None and not re.match(r"^\d{4}-\d{2}-\d{2}$", date):
@@ -40982,6 +41101,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             if not e.is_a("IfcObjectDefinition"):
                 raise DataspatiumError("#%d is an %s, not an object an approval can name" % (e.id(), e.is_a()))
         x2 = self.m.schema == "IFC2X3"
+        requirement = None if op.get("remove") else self.requirement_given(op)
         key = identifier if identifier is not None else name
         found = [a for a in self.m.by_type("IfcApproval")
                  if (_ifc_text(a.Identifier) == key if identifier is not None else _ifc_text(a.Name) == name)]
@@ -41005,12 +41125,7 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
             if any(getattr(approval, "ApprovedObjects", None) or ()):
                 self.touch(approval)
                 return
-            self.deleted.append(self.record(approval))
-            old = getattr(approval, "ApprovalDateTime", None) if x2 else None
-            for key in self.APPROVERS:
-                self.put_approver(approval, key, "", {})
-            self.m.remove(approval)
-            self.drop_date(old)
+            self.remove_approval(approval)
             return
         if approval is None:
             if x2:
@@ -41040,6 +41155,8 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                     approval.TimeOfApproval = date + "T00:00:00"
         for key, (asked, person) in parties.items():
             self.put_approver(approval, key, asked, person)
+        if requirement is not None and not x2:
+            self.tie(approval, requirement)
         on = {o.id() for r in rels for o in r.RelatedObjects}
         new = [e for e in objects if e.id() not in on]
         if new:
@@ -41051,6 +41168,34 @@ class _ChangeSet(_Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules
                 self.register(rel, ref=False)
         for e in objects:
             self.touch(e)
+
+    def approvals_of(self, objects):
+        """The approvals of objects, for keep_approvals after they are removed."""
+        rels = [r for x in objects for r in getattr(x, "HasAssociations", None) or () if r.is_a("IfcRelAssociatesApproval")]
+        return list({r.RelatingApproval.id(): r.RelatingApproval for r in rels}.values())
+
+    def keep_approvals(self, approvals):
+        """Of approvals, those that approve nothing any more removed (1.137.0), as set_approval's remove does; one that something else names stays."""
+        for a in approvals:
+            others = [r for r in self.m.get_inverse(a) if not r.is_a("IfcRelAssociatesApproval") and not r.is_a("IfcResourceApprovalRelationship") and not r.is_a("IfcApprovalActorRelationship")]
+            rels = [r for r in self.m.get_inverse(a) if r.is_a("IfcRelAssociatesApproval")]
+            if not others and not any(r.RelatedObjects for r in rels):
+                for r in rels:
+                    self.remove_relation(r)
+                self.remove_approval(a)
+
+    def remove_approval(self, approval):
+        """An approval removed with who asked and approved, its date and what it was tied to."""
+        x2 = self.m.schema == "IFC2X3"
+        self.deleted.append(self.record(approval))
+        old = getattr(approval, "ApprovalDateTime", None) if x2 else None
+        for key in self.APPROVERS:
+            self.put_approver(approval, key, "", {})
+        if not x2:
+            self.tie(approval, "")
+        self.changed.pop(approval.id(), None)
+        self.m.remove(approval)
+        self.drop_date(old)
 
     # set_approval's parties: the attribute, and the role that says it in IFC2X3, whose IfcApproval has neither
     APPROVERS = {"requested_by": ("RequestingApproval", "Requesting approval"), "given_by": ("GivingApproval", "Giving approval")}
