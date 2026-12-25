@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# ifc-model-ops, https://github.com/marwiss/ifc-model-ops: the MCP server. Licensed under AGPL-3.0-or-later with the additional
+# ifc-model-ops, https://github.com/marwiss/IFC-Model-Ops: the MCP server. Licensed under AGPL-3.0-or-later with the additional
 # terms of section 7 in README.md.
 """The operations of ifc-model-ops as an MCP server over standard input and output (since 1.40.0), for local AI agents.
 

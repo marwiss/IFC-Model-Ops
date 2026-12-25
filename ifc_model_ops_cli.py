@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# ifc-model-ops, https://github.com/marwiss/ifc-model-ops: the command line. Licensed under AGPL-3.0-or-later with the additional
+# ifc-model-ops, https://github.com/marwiss/IFC-Model-Ops: the command line. Licensed under AGPL-3.0-or-later with the additional
 # terms of section 7 in README.md.
 """The operations of ifc-model-ops without a browser, for scripts and local AI agents (since 1.40.0).
 
@@ -38,7 +38,7 @@ import sys
 import ifc_model_ops as core
 
 SURFACE_VERSION = "1.40.0"  # the version of ifc-model-ops the command line and the MCP server came with
-ATTRIBUTION = "Uses ifc-model-ops, https://github.com/marwiss/ifc-model-ops, licensed under AGPL-3.0-or-later."
+ATTRIBUTION = "Uses ifc-model-ops, https://github.com/marwiss/IFC-Model-Ops, licensed under AGPL-3.0-or-later."
 
 # The JSON Schema keywords whose failure is a limit of the catalogue when the schema's value is the value of one of its limits.
 LIMIT_KEYWORDS = ("maxItems", "maxLength", "maximum")

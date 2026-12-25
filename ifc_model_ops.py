@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# ifc-model-ops, https://github.com/marwiss/ifc-model-ops: the core. Licensed under AGPL-3.0-or-later with the additional terms of
+# ifc-model-ops, https://github.com/marwiss/IFC-Model-Ops: the core. Licensed under AGPL-3.0-or-later with the additional terms of
 # section 7 in README.md (the attribution every work that contains this file shows its users); Dataspatium uses its copy under its
 # own licence (README.md, "Dataspatium").
 """The core of ifc-model-ops: the operations of the catalogue (model-ops.json, form ``dataspatium-tools/1``) on an IFC model with
@@ -43,7 +43,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.145.0"
+__version__ = "1.145.1"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -55547,10 +55547,10 @@ class _Suspects:
             opening = self.fills.get(b.e.id())
             host = self.bodies.get(self.host[opening.id()].id()) if opening is not None and opening.id() in self.host else None
             sill = self.sill(b, host)
-            if host is not None and sill is not None and min(sill, b.lo - host.lo) > 0.5 and b.height < 1.7:
+            if host is not None and sill is not None and min(sill, b.lo - host.lo) > 0.5 and b.height < 1.9:
                 self.say("door_or_window", b.e, "a door that sits high in the wall and is low", "likely", "IfcWindow", height=b.height, sill=sill)
         for b in self.of["IfcWindow"]:
-            if not (0.6 <= b.length <= 1.3 and 1.9 <= b.height <= 2.5) or b.steep < 0.5:
+            if not (0.6 <= b.length <= 2.1 and 1.9 <= b.height <= 2.8) or b.steep < 0.5:
                 continue
             sill = self.sill(b)
             if sill is None or sill > 0.1:

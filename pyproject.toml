@@ -27,8 +27,8 @@ ifc-model-ops = "ifc_model_ops_cli:main"
 ifc-model-ops-mcp = "ifc_model_ops_mcp:main"
 
 [project.urls]
-Homepage = "https://github.com/marwiss/ifc-model-ops"
-Source = "https://github.com/marwiss/ifc-model-ops"
+Homepage = "https://github.com/marwiss/IFC-Model-Ops"
+Source = "https://github.com/marwiss/IFC-Model-Ops"
 
 [tool.hatch.version]
 path = "ifc_model_ops.py"

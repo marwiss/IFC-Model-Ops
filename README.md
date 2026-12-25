@@ -6,7 +6,7 @@ Build and change IFC models (building information models in the open standard IF
 the rooms. One catalogue names the operations, and one Python core carries them out with
 [IfcOpenShell](https://ifcopenshell.org/). Use it from Python, from the command line, or let an AI agent use it through MCP.
 
-Version 1.145.0 has 198 operations (catalogue 1.121.0). The core uses no network, and writes what the IFC standard prescribes.
+Version 1.145.1 has 198 operations (catalogue 1.121.0). The core uses no network, and writes what the IFC standard prescribes.
 
 ## Install
 
@@ -28,10 +28,10 @@ Then, on all three:
 
 ```sh
 python -m pip install ifcopenshell
-python -m pip install "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.145.0"
+python -m pip install "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.145.1"
 ```
 
-In a project that uses uv: `uv add ifcopenshell "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.145.0"`.
+In a project that uses uv: `uv add ifcopenshell "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.145.1"`.
 
 ## A small house in Python
 
@@ -112,7 +112,7 @@ The exit code is 0 when all went well, 1 when a step or a model was refused, and
 [uv](https://docs.astral.sh/uv/) nothing has to be installed first:
 
 ```sh
-uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/ifc-model-ops@v1.145.0" ifc-model-ops-mcp
+uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.145.1" ifc-model-ops-mcp
 ```
 
 | Tool | What it does |
@@ -174,8 +174,8 @@ files. Beside the operations the module has these functions; `help()` on each sa
 
 ## Latest changes
 
-Notes of earlier versions are in the [releases](https://github.com/marwiss/ifc-model-ops/releases); the full notes of every version
-up to 1.137.0 are in [that version's README](https://github.com/marwiss/ifc-model-ops/blob/v1.137.0/README.md).
+Notes of earlier versions are in the [releases](https://github.com/marwiss/IFC-Model-Ops/releases); the full notes of every version
+up to 1.137.0 are in [that version's README](https://github.com/marwiss/IFC-Model-Ops/blob/v1.137.0/README.md).
 
 - **A library's types with their form and their parts** (1.139.0, catalogue 1.118.0): `append_type` and `lift_type` take a type made of parts with its parts and the types they are
   of; a type that is here already, by GlobalId, is used as it is, with a note of what is otherwise in the library. `update_type` gives a type the library's form, profile and parts
@@ -205,10 +205,12 @@ up to 1.137.0 are in [that version's README](https://github.com/marwiss/ifc-mode
 - **A type drawn freely** (1.145.0, catalogue 1.121.0): `set_type_solids` makes a type's form of extruded outlines, with arcs and holes, each on a plane of its own, and changes, keeps or
   takes away those it has; its elements follow. A type without a form gets its first one so. `ChangeSet.type_solids` tells the solids a type has, for a form to draw on. Cuts, revolved
   forms and rounded edges are not drawn so.
+- **Doors and windows of the wrong class** (1.145.1): `suspect_classes` finds double doors and doors up to 2.8 m high that were written as windows, and windows up to 1.9 m high
+  that were written as doors. A window that reaches the floor is still taken for a door only between two rooms.
 
 ## Contributing
 
-Faults, suggestions, wishes and IFC files are welcome in [the form](https://github.com/marwiss/ifc-model-ops/issues/new/choose), also when
+Faults, suggestions, wishes and IFC files are welcome in [the form](https://github.com/marwiss/IFC-Model-Ops/issues/new/choose), also when
 written by AI; pull requests are not accepted.
 
 The repository holds the core (`ifc_model_ops.py`), the catalogue (`model-ops.json`), the command line, the MCP server, `tests/`,
@@ -264,7 +266,7 @@ below, given under section 7 of that licence. They are part of the licence of ev
 Every work that contains ifc-model-ops or a part of it, modified or not, must show its users this attribution
 ([NOTICE](NOTICE)):
 
-> Uses ifc-model-ops, https://github.com/marwiss/ifc-model-ops, licensed under AGPL-3.0-or-later.
+> Uses ifc-model-ops, https://github.com/marwiss/IFC-Model-Ops, licensed under AGPL-3.0-or-later.
 
 - The link must be one that the user can follow or copy.
 - The attribution must be shown where the users of the work read about it: in an About or credits view, on a licence page, in the

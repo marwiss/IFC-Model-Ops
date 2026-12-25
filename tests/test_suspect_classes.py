@@ -224,6 +224,19 @@ class SuspectTest(unittest.TestCase):
                     change(h)
                     self.assertEqual(self.found(h)[0], expected)
 
+    def test_large_doors_and_windows(self):
+        """A double door as high as the storey allows written as a window, and a tall window over a low parapet written as a door."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                h = House(schema)
+                h.drop("Inner B 2")
+                h.fill("IfcDoor", "Double", 1, "Middle", (5.4, 4, 3.0), (1.9, 0.1, 2.7))
+                h.fill("IfcWindow", "Tall", 1, "South", (8, 0, 3.7), (1.0, 0.3, 1.8))
+                self.assertEqual(self.found(h)[0], [])
+                h.become("Double", "IfcWindow")
+                h.become("Tall", "IfcDoor")
+                self.assertEqual(sorted(self.found(h)[0]), [("door_or_window", "Double", "IfcDoor"), ("door_or_window", "Tall", "IfcWindow")])
+
     def test_floors_in_another_file(self):
         """An architect's model without its floors, which are in the structural one: a missing room is still seen, and is less certain."""
         for schema in SCHEMAS:

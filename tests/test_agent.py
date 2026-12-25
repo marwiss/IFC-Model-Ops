@@ -147,7 +147,7 @@ class CheckTest(unittest.TestCase):
             self.assertEqual((code, out["errors"][0]["code"]), (2, "file_error"))
         code, text = run("--version")
         self.assertEqual(code, 0)
-        self.assertIn("https://github.com/marwiss/ifc-model-ops", text)
+        self.assertIn("https://github.com/marwiss/IFC-Model-Ops", text)
 
 
 @unittest.skipUnless(HAS_IFCOPENSHELL, "needs IfcOpenShell")
@@ -350,7 +350,7 @@ class McpTest(unittest.TestCase):
         self.assertEqual(result["protocolVersion"], "2025-06-18")
         self.assertIn("tools", result["capabilities"])
         self.assertEqual(result["serverInfo"]["name"], "ifc-model-ops")
-        self.assertIn("https://github.com/marwiss/ifc-model-ops", result["instructions"])
+        self.assertIn("https://github.com/marwiss/IFC-Model-Ops", result["instructions"])
         self.mcp.send({"jsonrpc": "2.0", "method": "notifications/initialized"})  # no answer
         self.assertEqual(self.mcp.request("ping")["result"], {})
         names = [t["name"] for t in self.mcp.request("tools/list")["result"]["tools"]]

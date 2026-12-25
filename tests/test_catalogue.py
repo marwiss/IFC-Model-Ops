@@ -153,7 +153,7 @@ class PackageTest(unittest.TestCase):
 
     def test_the_readme_installs_this_version(self):
         """The README's lines to install the core name the version it has."""
-        named = re.findall(r"ifc-model-ops(?:\.git)?@v([0-9.]+[0-9])", (ROOT / "README.md").read_text(encoding="utf-8"))
+        named = re.findall(r"(?i:ifc-model-ops)(?:\.git)?@v([0-9.]+[0-9])", (ROOT / "README.md").read_text(encoding="utf-8"))
         version = re.search(r'^__version__ = "(.+)"', (ROOT / "ifc_model_ops.py").read_text(encoding="utf-8"), re.M).group(1)
         self.assertGreaterEqual(len(named), 3)
         self.assertEqual(set(named), {version})
