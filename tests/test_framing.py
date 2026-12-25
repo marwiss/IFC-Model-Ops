@@ -214,7 +214,8 @@ class FramingTest(unittest.TestCase):
                     self.assertEqual((rel.RelatedElement, rel.ImpliedOrder), (f, True))
                     self.assertAlmostEqual(quantity(w, "NetVolume"), solid - parts, 2)
                     self.assertEqual(rule_errors(model), [])
-                    run(model, {"tool": "compute_quantities", "ids": None})  # measured on the bodies, the frame is still the wall's to leave out
+                    if importlib.util.find_spec("ifc5d"):  # what measures needs it, the rest does not
+                        run(model, {"tool": "compute_quantities", "ids": None})  # measured on the bodies, the frame is still the wall's to leave out
                     self.assertAlmostEqual(quantity(w, "NetVolume"), solid - parts, 2)
                     stud = next(p for p in f.IsDecomposedBy[0].RelatedObjects if p.Name == "Stud")
                     less = measure(stud)[0]
