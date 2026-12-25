@@ -2,6 +2,7 @@
 """The measures of columns, beams, plates and footings, a wall's base and copied dimensions (edit_element, copy_elements), 1.59.0,
 catalogue 1.50.0."""
 import importlib.util
+import math
 import os
 import sys
 import unittest
@@ -117,7 +118,87 @@ class HolesTest(unittest.TestCase):
                 self.assertEqual((p["thickness"], p["outline"][1]), (0.3, [8, 0]))
                 self.holds(model, e, solid, p, (32 - 1 - 3.14159265 * 0.25) * 0.3, self.SQUARE)
                 self.refuses(model, e, "would come outside", outline=[[1.5, 0], [8, 0], [8, 4], [1.5, 4]])
-                self.refuses(model, e, "its body is not one outline", slope={"direction": 0, "angle": 5, "rise": None, "at": None})
+
+    def slab(self, schema="IFC4X3_ADD2", thickness=0.2, outline=((0, 0), (6, 0), (6, 4), (0, 4))):
+        model = house(schema)
+        cs = run(model, {"tool": "create_slab", "storey": "Plan 1", "outline": [list(p) for p in outline], "thickness": thickness})
+        e = model.by_id(cs.refs["new-1"].id())
+        return model, e, with_holes(model, e, self.SQUARE, (3.5, 1.5, 0.5))
+
+    def round_area(self, p):
+        """The area of the round hole, drawn in straight pieces."""
+        ring = p["holes"][1]
+        return abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(ring, ring[1:] + ring[:1]))) / 2
+
+    def test_a_slab_with_holes_slopes(self):
+        """Its holes keep their places and stay plumb (1.128.0)."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, e, _ = self.slab(schema)
+                p = edit(model, e, slope={"direction": 0, "angle": 10, "rise": None, "at": None})
+                self.assertEqual((p["slope"]["angle"], sorted(p["holes"][0]), len(p["holes"])), (10, sorted(self.SQUARE), 2))
+                left = 24 - 1 - self.round_area(p)
+                self.assertAlmostEqual(left, 23 - 3.14159265 * 0.25, 1)
+                self.assertAlmostEqual(measure(e)[0], left * 0.2 / math.cos(math.radians(10)), 4)
+                self.assertEqual(rule_errors(model), [])
+                p = edit(model, e, outline=[[0.5, 0.5], [8, 0], [8, 4], [0, 4]], thickness=0.3)
+                self.assertEqual((p["thickness"], sorted(p["holes"][0]), len(p["holes"])), (0.3, sorted(self.SQUARE), 2))
+                self.refuses(model, e, "would come outside", outline=[[1.5, 0], [8, 0], [8, 4], [1.5, 4]])
+                p = edit(model, e, level=True)
+                self.assertNotIn("slope", p)
+                self.assertEqual((sorted(p["holes"][0]), len(p["holes"])), (sorted(self.SQUARE), 2))
+                self.assertEqual(rule_errors(model), [])
+
+    def test_falls_round_holes(self):
+        for schema in SCHEMAS:
+            for underside in ("level", "parallel"):
+                for drains in ([[3, 3]], [[1.5, 3], [5, 3]], [[2.5, 0.8], [4.7, 2.5]]):  # the second pair has its ridge through the round hole
+                    with self.subTest(schema=schema, underside=underside, drains=drains):
+                        model, e, _ = self.slab(schema)
+                        plain, f, _x = self.slab(schema)
+                        with_ = {"drains": drains, "fall": None, "depth": 0.05, "underside": underside}
+                        p = edit(model, e, falls=with_)
+                        self.assertEqual((p["falls"]["depth"], p["falls"]["underside"], sorted(p["falls"]["drains"]), p["thickness"]), (0.05, underside, drains, 0.2))
+                        self.assertEqual((sorted(p["holes"][0]) if len(p["holes"][0]) == 4 else sorted(p["holes"][1]), len(p["holes"])), (sorted(self.SQUARE), 2))
+                        whole, _pts = measure(e)
+                        self.assertAlmostEqual(whole, quantity(e, "NetVolume"), 5)
+                        self.assertAlmostEqual(quantity(e, "GrossArea"), 23 - 3.14159265 * 0.25, 1)
+                        if underside == "parallel":
+                            self.assertAlmostEqual(whole, 0.2 * quantity(e, "GrossArea"), 6)
+                        self.assertEqual(rule_errors(model), [])
+                        q = edit(model, e, thickness=0.3)
+                        self.assertEqual((q["thickness"], sorted(q["falls"]["drains"]), len(q["holes"])), (0.3, drains, 2))
+                        q = edit(model, e, level=True)
+                        self.assertNotIn("falls", q)
+                        self.assertAlmostEqual(measure(e)[0], 0.3 * quantity(e, "GrossArea"), 5)
+                        self.assertEqual(rule_errors(model), [])
+        model, e, _ = self.slab()
+        self.refuses(model, e, "drain 1 at .* lies in a hole of the slab", falls={"drains": [[1.5, 1.5]], "fall": None, "depth": 0.05, "underside": None})
+        self.refuses(model, e, "drain 1 at .* lies in a hole of the slab", falls={"drains": [[2.02, 1.5]], "fall": None, "depth": 0.05, "underside": None})
+
+    def test_mirrored_with_its_holes(self):
+        for schema in SCHEMAS:
+            for how in (None, {"slope": {"direction": 0, "angle": 10, "rise": None, "at": None}}, {"falls": {"drains": [[3, 3]], "fall": None, "depth": 0.05, "underside": None}}):
+                with self.subTest(schema=schema, how=how):
+                    model, e, _ = self.slab(schema)
+                    if how:
+                        edit(model, e, **how)
+                    was, now = measure(e)[0], None
+                    run(model, {"tool": "mirror_elements", "ids": [e.GlobalId], "start": [8, 0], "end": [8, 1]})
+                    now = core._ChangeSet(model).parameters(e)
+                    self.assertEqual({tuple(q) for q in now["outline"]}, {(10, 0), (10, 4), (16, 0), (16, 4)})
+                    square, circle = sorted(now["holes"], key=lambda h: -max(q[0] for q in h))
+                    self.assertEqual(sorted(square), [[14, 1], [14, 2], [15, 1], [15, 2]])
+                    self.assertAlmostEqual((min(q[0] for q in circle) + max(q[0] for q in circle)) / 2, 12.5, 6)
+                    self.assertAlmostEqual(measure(e)[0], was, 5)
+                    self.assertEqual(rule_errors(model), [])
+
+    def test_a_split_through_holes(self):
+        model, e, _ = self.slab()
+        before = model.to_string()
+        with self.assertRaisesRegex(core.ModelOpsError, "one outline with holes, which a cut would open"):
+            run(model, {"tool": "split_slab", "id": e.GlobalId, "line": [[3, -1], [3, 5]]})
+        self.assertEqual(model.to_string(), before)
 
     def test_a_hole_that_cannot_be_read(self):
         model, e = element("IFC4X3_ADD2", "IfcPlate", {"profile": "polygon", "outline": [[0, 0], [6, 0], [6, 4], [0, 4]], "depth": 0.1})

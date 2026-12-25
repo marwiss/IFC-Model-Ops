@@ -53,6 +53,40 @@ class LineTest(Case):
         self.refused(cs, dict(LINE, name=" "), "needs a name")
         self.refused(cs, dict(LINE, element="project"), "the project holds no annotation")
 
+    def test_points_and_an_area(self):
+        """create_annotation (1.128.0): surveyed points, and the ground a vehicle sweeps, assigned to the vehicle."""
+        import ifcopenshell.util.element as el
+        import ifcopenshell.util.placement as place
+        points, faces = [[10, 3, 1.5], [16, 3, 1.2], [16, 3, 1.2], [16, 11, 1]], [[[0, 0, 0], [8, 0, 0], [8, 3, 0], [0, 3, 0]], [[8, 0, 0], [12, 2, 0.5], [8, 3, 0]]]
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, cs = self.start(schema, [WALL])
+                vehicle = "IfcVehicle" if schema == "IFC4X3_ADD2" else "IfcBuildingElementProxy"
+                cs.apply([{"tool": "create_element", "ifc_class": vehicle, "name": "Lorry", "at": [20, 20], "shape": {"profile": "rectangle", "x": 10, "y": 2.55, "depth": 4}},
+                          {"tool": "create_annotation", "name": "Heights", "kind": "survey", "points": points, "description": "Before the work"},
+                          {"tool": "create_annotation", "name": "Turn", "faces": faces, "object_type": "Swept path", "element": "new-2"}])
+                a, b = cs.refs["new-3"], cs.refs["new-4"]
+                shapes = [e.Representation.Representations[0] for e in (a, b)]
+                self.assertEqual([(s.RepresentationIdentifier, s.RepresentationType) for s in shapes], [("Annotation", "GeometricSet"), ("Annotation", "SurfaceModel")])
+                at = place.get_local_placement(a.ObjectPlacement)[:3, 3]
+                self.assertEqual([[round((at[i] + p.Coordinates[i]) * cs.scale, 6) for i in range(3)] for p in shapes[0].Items[0].Elements], points)
+                if schema == "IFC4X3_ADD2":
+                    self.assertEqual((a.PredefinedType, a.ObjectType, b.PredefinedType), ("SURVEY", None, "USERDEFINED"))
+                    cs.apply([{"tool": "set_properties", "ids": ["new-3"], "pset": "Pset_AnnotationSurveyArea", "properties": {"AcquisitionMethod": "GPS"}},
+                              dict(LINE, name="Sight", object_type="Line of sight", points=[[0, 0, 1.1], [80, 5, 0.6]]),
+                              {"tool": "set_properties", "ids": ["new-5"], "pset": "Pset_AnnotationLineOfSight", "properties": {"SetbackDistance": 5, "RoadVisibleDistanceLeft": 80}}])
+                    self.assertEqual(el.get_psets(cs.refs["new-5"])["Pset_AnnotationLineOfSight"]["SetbackDistance"], 5 / cs.scale)
+                else:
+                    self.assertEqual(a.ObjectType, "SURVEY")
+                self.assertEqual((a.Description, b.ObjectType, b.HasAssignments[0].RelatingProduct), ("Before the work", "Swept path", cs.refs["new-2"]))
+                self.assertIn("'Heights' has 4 points", " ".join(cs.notes))
+                self.assertIn("'Turn' has an area of 30.", " ".join(cs.notes))
+                self.assertEqual((cs.findings()[1], rule_errors(model)), (0, []))
+                for more, words in (({}, "give points or faces"), ({"points": points, "faces": faces}, "give points or faces"), ({"points": []}, "1 to 5000 points"),
+                                    ({"points": [[0, 0]]}, "must be \\[x, y, z\\]"), ({"points": points, "kind": "other"}, "kind"), ({"faces": [[[0, 0, 0], [1, 0, 0]]]}, "face 1 must be 3 to"),
+                                    ({"points": points, "element": "project"}, "the project holds no annotation")):
+                    self.refused(cs, dict({"tool": "create_annotation", "name": "X"}, **more), words.replace("\\", ""))
+
     def test_a_zone_of_a_site_or_a_road(self):
         """The zone lies under the project and is referenced in what it belongs to; it may belong to more, and lets go again."""
         import ifcopenshell.util.element as el

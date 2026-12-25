@@ -61,6 +61,15 @@ class FallsTest(unittest.TestCase):
                 self.assertEqual(p["slope"]["direction"], 90)
                 self.assertEqual(rule_errors(model), [])
 
+    def test_two_drains_that_part_a_slab_aslant(self):
+        """The line midway between them meets the outline between its corners, which a later step does not take for a corner that hides the drain (1.128.0)."""
+        model = house("IFC4")
+        cs = run(model, {"tool": "create_slab", "outline": [[0, 0], [6, 0], [6, 4], [0, 4]], "thickness": 0.3,
+                         "falls": {"drains": [[2.5, 0.8], [4.7, 2.5]], "fall": None, "depth": 0.05, "underside": "level"}})
+        p = edit(model, cs.refs["new-1"], thickness=0.4)
+        self.assertEqual((p["thickness"], p["falls"]["drains"]), (0.4, [[2.5, 0.8], [4.7, 2.5]]))
+        self.assertEqual(rule_errors(model), [])
+
     def test_a_typed_slab(self):
         model = house("IFC4")
         cs = run(model, {"tool": "define_type", "kind": "slab", "name": "S", "layers": [{"material": "Concrete", "thickness": 0.2}]},
