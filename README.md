@@ -1245,6 +1245,10 @@ for every program that models through them: buttons and the mouse, code and AI, 
   in a room (IfcActionRequest), and `create_project_order` the order that answers it (IfcProjectOrder), with what each is about and the tasks that
   carry it out (IfcRelAssignsToControl). `create_task` takes `procedures`, the points of the task (IfcProcedure), which go with it. Neither has a
   field for who asked, since that is personal data. A copy of an element is not reported with its original, but each piece of one that is divided is.
+- **Walls built up in parts, and back** (1.134.0, catalogue 1.113.0): `layers_to_parts` makes studs with insulation between them, sheets, claddings and
+  what else each layer is of an upright straight wall, by a rule per layer. The parts are the wall's (IfcRelAggregates) and its body; the wall keeps its
+  GlobalId, openings, joints and rooms, its type the layers, and a FootPrint and a Box its outline. `parts_to_layers` takes it back to the same body, and
+  first names what the layers cannot say. Meanwhile what changes the wall's form or openings is refused. Walls that curve, lean or are cut by a roof are not taken.
 - **Next:** the AI tools, constants and the operation reference generated from the catalogue.
 
 Check the catalogue and the core from the repository's root (Python 3.11 or later; the tests that apply operations need
