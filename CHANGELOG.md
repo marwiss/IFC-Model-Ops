@@ -100,5 +100,6 @@ What each version of ifc-model-ops brought, the latest last. Notes of earlier ve
 - **A schedule keeps the finish it was given** (1.161.0, catalogue 1.135.0): as with the start in 1.160.0, a finish after the last task stays when tasks are made, moved, given other days or removed. A finish that came from
   the tasks still follows them, and a task that ends after the finish still moves it.
 - **What a library's file says of itself** (1.163.0, catalogue 1.137.0): `set_library_information` writes the library's name, description, version, date, publisher, address and license in one step, in IFC's own
-  entities, so that the file can be shared as it stands. `library_facts` reads them, in Python, on the command line and in the MCP server, and says what is missing. `append_type` and `update_type` take them for
-  a type's origin when the program that opened the library does not say them.
+  entities, so that the file can be shared as it stands. `read_library_information` reads them, in Python, on the command line and in the MCP server, and says what is missing. `append_type` and `update_type` take them for
+  a type's origin when the program that opened the library does not say them. The same step twice changes nothing. What types have too is left to them, a library that says
+  something more than once is refused with a list of it, and an address must begin with https:// and have no user name or password in it.

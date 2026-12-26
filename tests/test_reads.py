@@ -47,7 +47,7 @@ def provhuset(folder):
 
 class CatalogueTest(unittest.TestCase):
     def test_one_name_and_the_same_arguments_everywhere(self):
-        self.assertEqual(list(READS), ["find_elements", "read_element", "list_rooms", "suspect_classes", "library_facts", "compare_versions"])
+        self.assertEqual(list(READS), ["find_elements", "read_element", "list_rooms", "suspect_classes", "read_library_information", "compare_versions"])
         tools = {t["name"]: t for t in mcp.TOOLS}
         commands = cli.parser()._subparsers._group_actions[0].choices
         for name, read in READS.items():

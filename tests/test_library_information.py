@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""What a library's file says of itself (set_library_information, library_facts; Dataspatium's P-3058, 1.163.0), in the three schemas, on the
+"""What a library's file says of itself (set_library_information, read_library_information; Dataspatium's P-3058, 1.163.0), in the three schemas, on the
 command line and through the MCP server, and what a type taken from the library says of it."""
 import importlib.util
 import json
@@ -34,8 +34,8 @@ def say(model, **more):
 
 
 def row(model):
-    got = core.library_facts(model)
-    assert wrong("library_facts", got) == [], wrong("library_facts", got)
+    got = core.read_library_information(model)
+    assert wrong("read_library_information", got) == [], wrong("read_library_information", got)
     assert got["count"] == 1, got
     return got["libraries"][0]
 
@@ -148,21 +148,92 @@ class LibraryInformationTest(unittest.TestCase):
         self.valid(m)
 
     def test_several(self):
+        """More than one of either on the library itself is refused with a list of them, and nothing is changed."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                m = base(schema)
+                say(m, **ALL)
+                carrier = m.by_type("IfcProject" if schema == "IFC2X3" else "IfcProjectLibrary")[0]
+                history = m.by_type("IfcProject")[0].OwnerHistory
+                two = m.create_entity("IfcLibraryInformation", Name="Upstream", Version="7")
+                rel = m.create_entity("IfcRelAssociatesLibrary", GlobalId=ifcopenshell.guid.new(), OwnerHistory=history, RelatedObjects=[carrier], RelatingLibrary=two)
+                got = row(m)
+                self.assertEqual((got["version"], [x["version"] for x in got["information"]], got["missing"]), (None, ["2026-B", "7"], []))
+                self.refused(m, "'Wall types' (2026-B), #%d 'Upstream' (7)" % two.id(), version="1")
+                self.refused(m, "more than once", license=CC)
+                m.remove(rel)
+                other = m.create_entity("IfcDocumentInformation", "MIT", "MIT License", Purpose="License")
+                m.create_entity("IfcRelAssociatesDocument", GlobalId=ifcopenshell.guid.new(), OwnerHistory=history, RelatedObjects=[carrier], RelatingDocument=other)
+                self.assertEqual((row(m)["license"], [x["id"] for x in row(m)["licenses"]]), (None, ["CC-BY-4.0", "MIT"]))
+                self.refused(m, "(CC-BY-4.0), #%d 'MIT License' (MIT)" % other.id(), license={})
         m = base("IFC4X3")
         say(m, **ALL)
-        first = m.by_type("IfcProjectLibrary")[0]
-        two = m.create_entity("IfcLibraryInformation", Name="Upstream", Version="7")
-        m.create_entity("IfcRelAssociatesLibrary", GlobalId=ifcopenshell.guid.new(), RelatedObjects=[first], RelatingLibrary=two)
-        got = row(m)
-        self.assertEqual((got["version"], [x["version"] for x in got["information"]], got["missing"]), (None, ["2026-B", "7"], []))
-        say(m, version="2027-A")  # the one of the library's name
-        self.assertEqual([x["version"] for x in row(m)["information"]], ["2027-A", "7"])
         more = m.create_entity("IfcProjectLibrary", GlobalId=ifcopenshell.guid.new(), Name="Second")
-        self.assertEqual(core.library_facts(m)["count"], 2)
+        self.assertEqual(core.read_library_information(m)["count"], 2)
         self.refused(m, "has 2 project libraries", version="3")
         say(m, project_library=more.GlobalId, version="3")
-        self.assertEqual([x["version"] for x in core.library_facts(m)["libraries"]], [None, "3"])
+        self.assertEqual([x["version"] for x in core.read_library_information(m)["libraries"]], ["2026-B", "3"])
         self.refused(m, "must name an IfcProjectLibrary", project_library=m.by_type("IfcProject")[0].GlobalId, version="3")
+
+    def test_what_is_shared_is_left(self):
+        """An information or a license that types have too stays theirs, and the library gets its own; {} only unties it."""
+        for schema in SCHEMAS:
+            for with_type in (True, False):  # in one relationship, or in one each
+                with self.subTest(schema, together=with_type):
+                    m, lt = bench(schema)
+                    say(m, **ALL)
+                    history = m.by_type("IfcProject")[0].OwnerHistory
+                    info, doc = m.by_type("IfcLibraryInformation")[0], m.by_type("IfcDocumentInformation")[0]
+                    for kind, attribute, thing in (("IfcRelAssociatesLibrary", "RelatingLibrary", info), ("IfcRelAssociatesDocument", "RelatingDocument", doc)):
+                        if with_type:
+                            rel = m.by_type(kind)[0]
+                            rel.RelatedObjects = list(rel.RelatedObjects) + [lt]
+                        else:
+                            m.create_entity(kind, GlobalId=ifcopenshell.guid.new(), OwnerHistory=history, RelatedObjects=[lt], **{attribute: thing})
+                    before = [str(info), str(doc)]
+                    say(m, version="9", license={"id": "MIT", "name": "MIT License"})
+                    self.assertEqual((row(m)["version"], row(m)["publisher"], row(m)["location"], row(m)["license"]["id"]), ("9", "Example Ltd", ALL["location"], "MIT"))
+                    self.assertEqual([str(info), str(doc)], before)
+                    self.assertEqual({getattr(r, "RelatingLibrary", None) or r.RelatingDocument for r in lt.HasAssociations if not r.is_a("IfcRelAssociatesMaterial")}, {info, doc})
+                    self.valid(m)
+                    own = next(r for r in m.by_type("IfcRelAssociatesDocument") if r.RelatingDocument != doc)
+                    own.RelatingDocument, mine = doc, own.RelatingDocument
+                    m.remove(mine)
+                    say(m, license={})
+                    self.assertEqual((row(m)["license"], str(doc), m.by_type("IfcDocumentInformation")), (None, before[1], (doc,) if isinstance(m.by_type("IfcWall"), tuple) else [doc]))
+
+    def test_another_name(self):
+        for schema in SCHEMAS[1:]:
+            with self.subTest(schema):
+                m = base(schema)
+                say(m, **ALL)
+                self.assertNotIn("information", row(m))
+                m.by_type("IfcLibraryInformation")[0].Name = "Other name"
+                self.assertEqual((row(m)["name"], row(m)["version"], [x["name"] for x in row(m)["information"]]), ("Wall types", "2026-B", ["Other name"]))
+                say(m, name="Wall types")
+                self.assertEqual((m.by_type("IfcLibraryInformation")[0].Name, row(m).get("information")), ("Wall types", None))
+
+    def test_the_same_twice_changes_nothing(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                m = base(schema)
+                say(m, description="Walls", **ALL)
+                before = m.to_string()
+                for more in (dict(ALL, description="Walls"), {"version": ALL["version"]}, {"license": CC}, {"publisher": ALL["publisher"], "date": ALL["date"]}):
+                    cs = say(m, **more)
+                    self.assertEqual(m.to_string(), before)
+                    self.assertFalse(cs.changed or cs.created.of(1) or cs.deleted)
+                say(m, version="", license={})
+                before = m.to_string()
+                say(m, version="", license={})
+                self.assertEqual(m.to_string(), before)
+
+    def test_only_the_word_agreed_on_is_a_license(self):
+        m = base("IFC4")
+        say(m, **ALL)
+        for word in ("license", "Licence", "License terms", None):
+            m.by_type("IfcDocumentInformation")[0].Purpose = word
+            self.assertIsNone(row(m)["license"], word)
 
     def test_refused(self):
         for schema in SCHEMAS:
@@ -172,8 +243,9 @@ class LibraryInformationTest(unittest.TestCase):
                 self.refused(m, "a library has a name", name=" ")
                 for date in ("2026-02-30", "26-12-2026", "2026-12-26T00:00:00"):
                     self.refused(m, "date must be a day", name="A", date=date)
-                self.refused(m, "location must be an address", name="A", location="here")
-                self.refused(m, "license location must be an address", name="A", license=dict(CC, location="here"))
+                for bad in ("here", "http://example.org/a", "ftp://example.org", "https://", "https:///a", "https://me@example.org/a", "https://me:word@example.org", "https://example.org\\\\@a.example/", "https://example.org/a b", "urn:x:y"):
+                    self.refused(m, "location must be a web address", name="A", location=bad)
+                    self.refused(m, "license location must be a web address", name="A", license=dict(CC, location=bad))
                 self.refused(m, "has an id", name="A", license={"name": "Free"})
                 self.refused(m, "must be an SPDX id", name="A", license={"id": "CC BY", "name": "Free"})
         self.refused(base("IFC2X3"), "has room for 255", name="A", location="https://example.org/" + "a" * 250)
@@ -207,18 +279,29 @@ class LibraryInformationTest(unittest.TestCase):
                 info = core._ChangeSet.library_info(m.by_type("IfcLibraryReference")[0])
                 self.assertEqual((info.Version, info.VersionDate, getattr(info, "Description", "Ask us")), ("12", None, "Ask us"))
 
+    def test_an_address_in_the_file_is_told_as_it_is(self):
+        """One that this would not write is read as text, and does not become a type's origin."""
+        lib, _lt = bench("IFC4")
+        say(lib, **ALL)
+        for odd in ("javascript:alert(1)", "http://me:word@example.org/", "somewhere"):
+            lib.by_type("IfcLibraryInformation")[0].Location = odd
+            self.assertEqual(row(lib)["location"], odd)
+            m = base("IFC4")
+            change(m, {"Lib": {"file": lib, "name": "Wall types"}}, {"tool": "append_type", "library": "Lib", "type": "Bench"})
+            self.assertIsNone(m.by_type("IfcLibraryReference")[0].Location)
+
     def test_the_command_line_and_the_server(self):
         with tempfile.TemporaryDirectory() as folder:
             m = base("IFC4")
             say(m, **ALL)
             path = os.path.join(folder, "lib.ifc")
             m.write(path)
-            out = subprocess.run([sys.executable, os.path.join(os.path.dirname(HERE), "ifc_model_ops_cli.py"), "library_facts", path], capture_output=True, encoding="utf-8")
+            out = subprocess.run([sys.executable, os.path.join(os.path.dirname(HERE), "ifc_model_ops_cli.py"), "read_library_information", path], capture_output=True, encoding="utf-8")
             said = json.loads(out.stdout)
-            self.assertEqual((out.returncode, said.pop("ok"), said), (0, True, core.library_facts(m)))
+            self.assertEqual((out.returncode, said.pop("ok"), said), (0, True, core.read_library_information(m)))
             server = mcp.Server()
             session = server.call_tool({"name": "open_model", "arguments": {"path": path}})["structuredContent"]["session"]
-            self.assertEqual(server.call_tool({"name": "library_facts", "arguments": {"session": session}})["structuredContent"], core.library_facts(m))
+            self.assertEqual(server.call_tool({"name": "read_library_information", "arguments": {"session": session}})["structuredContent"], core.read_library_information(m))
 
 
 if __name__ == "__main__":

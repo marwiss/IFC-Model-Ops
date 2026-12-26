@@ -357,7 +357,7 @@ class McpTest(unittest.TestCase):
         self.assertEqual(self.mcp.request("ping")["result"], {})
         names = [t["name"] for t in self.mcp.request("tools/list")["result"]["tools"]]
         self.assertEqual(names, ["list_operations", "describe_operation", "open_model", "preview_changeset", "apply_changeset",
-                                 "save_model", "model_facts", "find_elements", "read_element", "list_rooms", "suspect_classes", "library_facts", "compare_versions", "close_model"])
+                                 "save_model", "model_facts", "find_elements", "read_element", "list_rooms", "suspect_classes", "read_library_information", "compare_versions", "close_model"])
         self.assertEqual(self.mcp.request("no/such")["error"]["code"], -32601)
         bad = self.mcp.request("tools/call", {"name": "no_such_tool", "arguments": {}})["error"]
         self.assertEqual((bad["code"], bad["data"]["code"]), (-32602, "unknown_tool"))

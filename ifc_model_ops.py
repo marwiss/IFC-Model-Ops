@@ -26,7 +26,7 @@ and writes it. The one file the module reads is the catalogue, and only when ``c
   write and read the file's header (1.58.0).
 - ``volumes_along(model)`` finds the volumes a file states wrongly for what is swept along an alignment (1.99.0).
 - ``suspect_classes(model)`` lists what seems to have the wrong class, with why, how sure it is and the steps that would change it (1.142.0).
-- ``library_facts(model)`` says what a library's file says of itself: its version, date, publisher, address and licence (1.163.0).
+- ``read_library_information(model)`` says what a library's file says of itself: its version, date, publisher, address and licence (1.163.0).
 - ``merge_models(base, others)`` makes one model of a model and its linked models (B-199): identity by GlobalId, the base's
   project, units and contexts kept. It is not an operation of the catalogue.
 
@@ -28662,7 +28662,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
 
     Since 1.163.0 (catalogue 1.137.0):
         set_library_information {name, description, version, date, publisher, location, license: {id, name, location}, project_library}: what a library's file says of itself,
-            which library_facts reads, and which append_type and update_type take for a type's origin when the host does not say it.
+            which read_library_information reads, and which append_type and update_type take for a type's origin when the host does not say it.
 
     Since 1.161.0 (catalogue 1.135.0):
         A work schedule keeps a finish somebody gave it too, when that is after its last task.
@@ -42061,7 +42061,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
 
     def op_set_library_information(self, op):
         """The name, version, date, publisher, address and licence of the library this file is, in one step, so that the file can be
-        shared as it stands (library_facts reads them): an IfcLibraryInformation, and for the licence an IfcDocumentInformation of
+        shared as it stands (read_library_information reads them): an IfcLibraryInformation, and for the licence an IfcDocumentInformation of
         Purpose License, both related to the file's IfcProjectLibrary, which is made when there is none, or in IFC2X3 to its
         IfcProject. What the library says already is changed in place; a field left out or null keeps what it has, and an empty text takes it off.
         What only a type's origin says, and every other document, is left alone."""
@@ -42093,9 +42093,26 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             libs = sorted(self.m.by_type("IfcProjectLibrary"), key=lambda x: x.id())
             if len(libs) > 1:
                 raise DataspatiumError("the file has %d project libraries; say which in project_library: %s" % (len(libs), ", ".join("%s %r" % (x.GlobalId, _ifc_text(x.Name) or "") for x in libs[:10])))
-            carrier = libs[0] if libs else self.new_library()
+            carrier = libs[0] if libs else None
+        self.library_said_once(carrier if carrier is not None else self.m.by_type("IfcProject")[0])
         if x2 and description:
             self.note_once("IFC2X3 has no place for a library's description, so it is left out")
+        if x2:
+            description = None
+        if carrier is not None:  # what it says already is not written again, so that the same step twice leaves the file as it is
+            now = _library_row(carrier)
+            same = lambda key, value: value is None or (value or None) == now[key]  # noqa: E731
+            if same("name", name) and "information" not in now and (x2 or not name or _ifc_text(carrier.Name) == name):
+                name = None
+            description, version, date, location = (None if same(k, v) else v for k, v in (("description", description), ("version", version), ("date", date), ("location", location)))
+            if same("publisher", publisher) and not now["publisher_is_person"]:
+                publisher = None
+            if license is not None and {k: license.get(k) or None for k in ("id", "name", "location")} == (now["license"] or {"id": None, "name": None, "location": None}):
+                license = None
+            if all(v is None for v in (name, description, version, date, publisher, location, license)):
+                return
+        else:
+            carrier = self.new_library()
         if not x2:
             if name:
                 carrier.Name = name
@@ -42120,6 +42137,16 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             self.library_licensed(carrier, license)
         self.touch(carrier)
 
+    def library_said_once(self, carrier):
+        """A refusal, with the list of them, when a library has more than one IfcLibraryInformation or license of its own: which one a step means
+        cannot be known."""
+        said = _library_said(carrier)
+        for things, what, code in ((said["information"], "says more than once what it is (IfcLibraryInformation)", lambda x: x.Version),
+                                   (said["licenses"], "has several licenses (IfcDocumentInformation)", lambda x: getattr(x, "Identification", None) or getattr(x, "DocumentId", None))):
+            if len(things) > 1:
+                raise DataspatiumError("the library %s, and which one to change cannot be known: %s" % (
+                    what, ", ".join("#%d %r%s" % (x.id(), _ifc_text(x.Name) or "", " (%s)" % _ifc_text(code(x)) if code(x) else "") for x, _rel in things[:10])))
+
     @staticmethod
     def library_day(date):
         """A date as YYYY-MM-DD that is in the calendar, or a refusal."""
@@ -42132,9 +42159,9 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             raise DataspatiumError("date must be a day as YYYY-MM-DD, not %r" % date)
 
     def library_address(self, location, what):
-        """An address as set_library takes it, and in IFC2X3 one that its IfcLabel has room for, or a refusal."""
-        if location and not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:\S+$", location):
-            raise DataspatiumError("%s must be an address (a URI such as https://...), or null" % what)
+        """An address others can open: https, without a user's name or password in it, and in IFC2X3 one that its IfcLabel has room for; or a refusal."""
+        if location and not _LIBRARY_ADDRESS.match(location):
+            raise DataspatiumError("%s must be a web address that begins with https://, without a user name or password in it, or null" % what)
         if location and self.m.schema == "IFC2X3" and len(location) > self.IFC_TEXT:
             raise DataspatiumError("%s is %d characters, and IFC2X3 has room for %d" % (what, len(location), self.IFC_TEXT))
 
@@ -42153,7 +42180,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         return dict(out, name=out["name"][:self.IFC_TEXT])
 
     def new_library(self):
-        """The IfcProjectLibrary of a file that had none. What the project said as the library, before there was one (library_facts reads it
+        """The IfcProjectLibrary of a file that had none. What the project said as the library, before there was one (read_library_information reads it
         there), is the library's from now on."""
         project = self.m.by_type("IfcProject")[0]
         said = _library_said(project)
@@ -42179,14 +42206,9 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             self.remove_relation(rel)
 
     def library_own_info(self, carrier, name):
-        """The IfcLibraryInformation that says what the library is, to be changed: the one the library has, of several the one of its name, or a new one. One
-        that also says where a type came from is left to that, and the library gets a copy."""
+        """The IfcLibraryInformation that says what the library is, to be changed: the one the library has, or a new one. One that also says where a type
+        came from, or is related to anything else, is left to that, and the library gets a copy."""
         said = _library_said(carrier)["information"]
-        if len(said) > 1:
-            called = {name, _ifc_text(carrier.Name) if carrier.is_a("IfcProjectLibrary") else None} - {None}
-            said = [x for x in said if _ifc_text(x[0].Name) in called]
-            if len(said) != 1:
-                raise DataspatiumError("the library says of itself more than once what it is (IfcLibraryInformation), and none alone has its name: give the name of the one to change")
         if not said:
             title = name or _ifc_text(carrier.Name)
             if not title:
@@ -42228,15 +42250,13 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             ifcopenshell.util.element.remove_deep2(self.m, old)
 
     def library_licensed(self, carrier, license):
-        """The library's one licence, in place of those it had, or none."""
+        """The library's one licence, in place of the one it had, or none. One that is related to anything else too is left to that."""
         x2 = self.m.schema == "IFC2X3"
         said = _library_said(carrier)["licenses"]
         doc = None
         if license and len(said) == 1 and len(said[0][1].RelatedObjects) == 1 and all(x == said[0][1] for x in self.m.get_inverse(said[0][0])):
             doc = said[0][0]
         else:
-            if len(said) > 1:
-                self.note_once("the library had %d licenses, and has the one given now" % len(said) if license else "the library had %d licenses, and has none now" % len(said))
             for old, rel in said:
                 self.library_let_go(rel, carrier)
                 if not self.m.get_total_inverses(old):
@@ -46001,7 +46021,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         """The library a step names (op["library"]), as the host opened it: {file (an ifcopenshell.file), uri (its address, with its
         version when the address names it), name, version, date (YYYY-MM-DD), terms (its licence, as the reader is to see it)}; only file is
         required, and name is the one given. Since 1.163.0 what the host does not say of the address, the terms, and the version and its date is
-        what the file says of itself (library_facts), when it says it once."""
+        what the file says of itself (read_library_information), when it says it once."""
         given = op.get("library")
         if not isinstance(given, str) or not given.strip() or len(given) > self.LIBRARY_TEXT:
             raise DataspatiumError("library must name a library that is open here, a text of 1 to %d characters" % self.LIBRARY_TEXT)
@@ -46022,10 +46042,10 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         if terms is not None and len(terms) > LIMITS["description_length"]:
             raise DataspatiumError("the terms of library %r are %d characters, over %d: give the licence's name and address, so that nothing of it is cut off" % (name, len(terms), LIMITS["description_length"]))
         uri, version = text("uri", self.LIBRARY_TEXT), text("version")
-        said = library_facts(lib["file"])["libraries"]
+        said = read_library_information(lib["file"])["libraries"]
         if len(said) == 1:
             own = said[0]
-            uri = uri or own["location"]
+            uri = uri or (own["location"] if _LIBRARY_ADDRESS.match(own["location"] or "") else None)
             if version is None and date is None:
                 version, date = own["version"], own["date"] if re.match(r"^\d{4}-\d{2}-\d{2}$", own["date"] or "") else None
             if terms is None and own["license"]:
@@ -57628,6 +57648,9 @@ def suspect_classes(model, limit=200, rules=None):
 
 
 # ---- what a library's file says of itself (1.163.0; Dataspatium's P-3058) -------------------------------------------------------------
+_LIBRARY_ADDRESS = re.compile(r"^https://[^\s/?#@\\]+(?:[/?#]\S*)?$")  # an address to open: https, and no user name or password before the host
+
+
 def _library_address_only(ref):
     """Whether an IFC2X3 library reference is the library's own address: one that names no entry."""
     return ref.is_a("IfcLibraryReference") and not getattr(ref, "ItemReference", None) and not ref.Name and bool(ref.Location)
@@ -57648,20 +57671,15 @@ def _library_said(carrier):
         if rel.is_a("IfcRelAssociatesLibrary") and rel.RelatingLibrary is not None and rel.RelatingLibrary.is_a("IfcLibraryInformation"):
             out["information"].append((rel.RelatingLibrary, rel))
         elif rel.is_a("IfcRelAssociatesDocument") and rel.RelatingDocument is not None and rel.RelatingDocument.is_a("IfcDocumentInformation") \
-                and str(rel.RelatingDocument.Purpose or "").strip().lower() in ("license", "licence"):
+                and rel.RelatingDocument.Purpose == "License":
             out["licenses"].append((rel.RelatingDocument, rel))
     return out
 
 
-def library_facts(model):
-    """What a file that is a library says of itself (1.163.0), as set_library_information writes it: {"schema", "count", "libraries": one for each
-    IfcProjectLibrary, or for the IfcProject when there is none (always so in IFC2X3)}, each {"global_id", "ifc_class", "name", "description", "version",
-    "date", "publisher", "publisher_is_person", "location", "license": {"id", "name", "location"} or None, "missing": which of name, version, date,
-    publisher and license it does not say}. Only what is related to the library itself counts, not where a type in it came from. When a library says
-    it more than once nothing is chosen: the fields are None, and "information" and "licenses" list what it says. All of it is the file's own
-    claim. Nothing is changed."""
+def _library_row(carrier):
+    """What one library says of itself (read_library_information)."""
     text = lambda v: _ifc_text(v) or None  # noqa: E731
-    x2 = model.schema == "IFC2X3"
+    x2 = carrier.file.schema == "IFC2X3"
 
     def day(v):
         if v is None or isinstance(v, str):
@@ -57683,35 +57701,45 @@ def library_facts(model):
         named = " ".join(x for x in (_ifc_text(person.GivenName), _ifc_text(person.FamilyName)) if x) or text(getattr(person, "Identification", None) or getattr(person, "Id", None))
         return ", ".join(x for x in (named, text(p.TheOrganization.Name) if p.is_a("IfcPersonAndOrganization") else None) if x) or None, True
 
-    rows = []
-    for carrier in sorted([] if x2 else model.by_type("IfcProjectLibrary"), key=lambda x: x.id()) or model.by_type("IfcProject")[:1]:
-        said, own = _library_said(carrier), carrier.is_a("IfcProjectLibrary")
-        information = []
-        for info, _rel in said["information"]:
-            publisher, person = who(info.Publisher)
-            information.append({"name": text(info.Name), "version": text(info.Version), "date": day(info.VersionDate), "publisher": publisher,
-                                "publisher_is_person": person, "location": _library_location(info)})
-        licenses = []
-        for doc, _rel in said["licenses"]:
-            where = _ifc_text(doc.Location) if not x2 else next((_ifc_text(r.Location) for r in doc.DocumentReferences or () if r.Location), None)
-            licenses.append({"id": text(doc.DocumentId if x2 else doc.Identification), "name": text(doc.Name), "location": where or None})
-        one = information[0] if len(information) == 1 else {"name": None, "version": None, "date": None, "publisher": None, "publisher_is_person": False, "location": None}
-        row = {"global_id": carrier.GlobalId, "ifc_class": carrier.is_a(), "name": (text(carrier.Name) if own else None) or one["name"],
-               "description": text(carrier.Description) if own else None, **{k: one[k] for k in ("version", "date", "publisher", "publisher_is_person", "location")},
-               "license": licenses[0] if len(licenses) == 1 else None}
-        row["missing"] = [k for k in ("name", "version", "date", "publisher", "license") if not row[k] and not (licenses if k == "license" else [x for x in information if x[k]])]
-        if len(information) > 1:
-            row["information"] = information
-        if len(licenses) > 1:
-            row["licenses"] = licenses
-        rows.append(row)
+    said, own = _library_said(carrier), carrier.is_a("IfcProjectLibrary")
+    information = []
+    for info, _rel in said["information"]:
+        publisher, person = who(info.Publisher)
+        information.append({"name": text(info.Name), "version": text(info.Version), "date": day(info.VersionDate), "publisher": publisher,
+                            "publisher_is_person": person, "location": _library_location(info)})
+    licenses = []
+    for doc, _rel in said["licenses"]:
+        where = _ifc_text(doc.Location) if not x2 else next((_ifc_text(r.Location) for r in doc.DocumentReferences or () if r.Location), None)
+        licenses.append({"id": text(doc.DocumentId if x2 else doc.Identification), "name": text(doc.Name), "location": where or None})
+    one = information[0] if len(information) == 1 else {"name": None, "version": None, "date": None, "publisher": None, "publisher_is_person": False, "location": None}
+    row = {"global_id": carrier.GlobalId, "ifc_class": carrier.is_a(), "name": (text(carrier.Name) if own else None) or one["name"],
+           "description": text(carrier.Description) if own else None, **{k: one[k] for k in ("version", "date", "publisher", "publisher_is_person", "location")},
+           "license": licenses[0] if len(licenses) == 1 else None}
+    row["missing"] = [k for k in ("name", "version", "date", "publisher", "license") if not row[k] and not (licenses if k == "license" else [x for x in information if x[k]])]
+    if len(information) > 1 or (information and own and row["name"] != information[0]["name"]):
+        row["information"] = information
+    if len(licenses) > 1:
+        row["licenses"] = licenses
+    return row
+
+
+def read_library_information(model):
+    """What a file that is a library says of itself (1.163.0), as set_library_information writes it: {"schema", "count", "libraries": one for each
+    IfcProjectLibrary, or for the IfcProject when there is none (always so in IFC2X3)}, each {"global_id", "ifc_class", "name", "description", "version",
+    "date", "publisher", "publisher_is_person", "location", "license": {"id", "name", "location"} or None, "missing": which of name, version, date,
+    publisher and license it does not say}. Only what is related to the library itself counts, not where a type in it came from. When a library says
+    it more than once nothing is chosen: the fields are None, and "information" and "licenses" list what it says; "information" also when the
+    IfcLibraryInformation has another name than the IfcProjectLibrary, whose name is the one given. All of it is the file's own
+    claim. Nothing is changed."""
+    carriers = sorted([] if model.schema == "IFC2X3" else model.by_type("IfcProjectLibrary"), key=lambda x: x.id()) or model.by_type("IfcProject")[:1]
+    rows = [_library_row(x) for x in carriers]
     return {"schema": model.schema, "count": len(rows), "libraries": rows}
 
 
 def catalogue():
     """The catalogue (model-ops.json) as a dict, for a host that generates its tools or checks steps from it (1.7.1). Since 1.146.0 (catalogue
     1.122.0) its ``reads`` are what the module answers without changing anything (find_elements, read_element, list_rooms, suspect_classes,
-    library_facts and compare_versions), each with its arguments and the form of its answer; ``operations`` are still only what changes a model. It lies beside
+    read_library_information and compare_versions), each with its arguments and the form of its answer; ``operations`` are still only what changes a model. It lies beside
     the module: as ``model-ops.json`` in the repository and in a copy of it, as ``ifc_model_ops.json`` where the package is
     installed (pyproject.toml). Raises FileNotFoundError when a copy of the module was taken without it."""
     import json
@@ -62919,4 +62947,4 @@ ChangeSet = _ChangeSet
 topology = _ifc_topology
 __all__ = ["FORM", "__version__", "ModelOpsError", "DataspatiumError", "ChangeSet", "named_in", "service_lives", "topology", "new_model", "facts", "read_properties", "FACT_CLASSES",
            "derived_global_id", "meridian_convergence", "catalogue", "entity_attributes", "merge_models", "convert_units", "MERGE_CHOICES", "MERGE_PLACEMENTS", "MERGE_NAMED", "MERGE_UNIT_CHOICES", "georeference_report", "migrate_schema", "MIGRATE_SCHEMAS",
-           "compare_versions", "check_changes", "broken_rules", "set_header", "header_facts", "library_facts", "to_view", "VIEWS", "volumes_along"]
+           "compare_versions", "check_changes", "broken_rules", "set_header", "header_facts", "read_library_information", "to_view", "VIEWS", "volumes_along"]
