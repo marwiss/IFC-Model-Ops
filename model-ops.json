@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.137.0",
+  "catalogue": "1.140.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -64,7 +64,7 @@
       "value": 500,
       "unit": "count",
       "applies": "both",
-      "where": "ids of set_properties, set_classification, assign, transform_elements, rotate_elements, mirror_elements, copy_elements, delete_elements, set_document, set_group, set_approval, change_type, set_reference_designation (its designations), align_walls, extend_walls, create_footings, change_class, set_attributes (its items), create_assembly, remove_assembly, array_elements (its ids, and the copies of one step), create_coverings, assign_layer, create_plan_symbols, set_constituents, flip_fill, update_coverings, set_status, assign_phase, add_to_assembly and create_group (its ids); the distances of split_along; the items of create_elements; materials and profiles of set_properties, materials of set_classification and remove_classification, remove_psets, remove_properties and set_quantities; storeys of create_grid"
+      "where": "ids of set_properties, set_classification, assign, transform_elements, rotate_elements, mirror_elements, copy_elements, delete_elements, set_document, set_group, set_approval, change_type, set_reference_designation (its designations), align_walls, extend_walls, create_footings, change_class, set_attributes (its items), create_assembly, remove_assembly, array_elements (its ids, and the copies of one step), create_coverings, assign_layer, create_plan_symbols, set_constituents, flip_fill, update_coverings, fit_spaces, set_status, assign_phase, add_to_assembly and create_group (its ids); the distances of split_along; the items of create_elements; materials and profiles of set_properties, materials of set_classification and remove_classification, remove_psets, remove_properties and set_quantities; storeys of create_grid"
     },
     "max_parents": {
       "value": 16,
@@ -863,10 +863,10 @@
       "ref": "one",
       "server": true,
       "summary": "Define a wall, slab, roof, covering, column, beam, footing, railing, door, window or curtain wall type.",
-      "description": "Define a type before the elements that use it. kind is wall (an IfcWallType), slab (an IfcSlabType), roof (an IfcSlabType ROOF for the roof slabs of create_roof) or covering (an IfcCoveringType), each with its material layers; or column, beam, footing, railing, door, window or curtain_wall (an IfcColumnType, IfcBeamType, IfcFootingType, IfcRailingType, IfcDoorType, IfcWindowType or IfcCurtainWallType; IfcDoorStyle and IfcWindowStyle in IFC2X3) with layers null and, when known, its material as material and material_category. name is the type's name, such as YV1. layers are its material layers, each {material, thickness in metres, category, role}: for a wall from its right side to its left as seen from its start toward its end (so the outside first when the outer walls run counter-clockwise), for a slab, a roof or a covering from the top down (a cladding from its outer face in). category (and material_category) is the material's IFC category (concrete, steel, aluminium, block, brick, stone, wood, glass, gypsum, plastic or earth) and role the layer's (load_bearing, insulation, inner_finish or outer_finish); give them only when known, else null. predefined_type is the type's PredefinedType from its class's list, such as SOLIDWALL or PARTITIONING for a wall, FLOOR or BASESLAB for a slab, FLOORING, CEILING or CLADDING for a covering, PAD_FOOTING or STRIP_FOOTING for a footing and HANDRAIL or GUARDRAIL for a railing (null: FLOOR for a slab, COLUMN, BEAM, DOOR and WINDOW, NOTDEFINED for the others; a roof type is ROOF). A door type has operation, its OperationType: SINGLE_SWING_LEFT (the default), SINGLE_SWING_RIGHT, DOUBLE_SWING_LEFT, DOUBLE_SWING_RIGHT, DOUBLE_DOOR_SINGLE_SWING, DOUBLE_DOOR_DOUBLE_SWING, SLIDING_TO_LEFT, SLIDING_TO_RIGHT, DOUBLE_DOOR_SLIDING or, since catalogue 1.58.0, NOTDEFINED when it is not known how the leaf moves, LEFT with the hinges on the left as seen in the direction it opens. A window type has partitioning, its PartitioningType: SINGLE_PANEL (the default), DOUBLE_PANEL_VERTICAL, DOUBLE_PANEL_HORIZONTAL, TRIPLE_PANEL_VERTICAL, TRIPLE_PANEL_HORIZONTAL, TRIPLE_PANEL_BOTTOM, TRIPLE_PANEL_TOP, TRIPLE_PANEL_LEFT or TRIPLE_PANEL_RIGHT. Both have width and height in metres (null: 0.9 × 2.1 for a door, 1.2 × 1.2 for a window) and lining_depth, the depth of the lining across the wall (at least 0.05 m, the default; the wall's thickness fills the reveal), and get their geometry from these. A curtain wall type's material and material_category are its frame's, the mullions' and transoms' (null: Aluminium), panel_material is its panels' glass (null: Glass), member_width and member_depth the members' width in the façade and depth across it (null: 0.05 and 0.15 m), transom_width and transom_depth the transoms' when they differ from the mullions' (null: member_width and member_depth) and panel_thickness the panels' (null: 0.03 m, less than both depths); predefined_type stays null, and the app gives its panels an IfcPlateType CURTAIN_PANEL and its mullions and transoms an IfcMemberType MULLION of its name, with a second one of ElementType TRANSOM for transoms of their own size. A column or beam type can carry its profile as profile, a rectangle, a circle or a section with the fields of create_element's shape (IFC4 and later; null otherwise); its elements then take it with create_element's shape {profile: type, depth, along}. Answers the ref of the type, which create_wall, create_slab, create_roof, create_element and create_opening take as type; put shared properties on the type with set_properties and its ref. A layer's role may also be a text of the person's own, and a membrane's thickness 0 (IFC4 and later; at least one layer has a thickness) (catalogue 1.48.0). Since catalogue 1.52.0 profile takes outer_fillet, the outer corners' radius of rectangle_hollow, and edge_radius, that of the ends of an l's legs. Since catalogue 1.53.0 kind is also member (an IfcMemberType), pipe_segment, pipe_fitting, duct_segment, duct_fitting, cable_carrier_segment, cable_carrier_fitting, cable_segment or cable_fitting (IfcPipeSegmentType, IfcPipeFittingType ...), each with its material and, in IFC4 and later, a profile, which its elements take with create_element's shape {profile: type}, along a depth or a path; predefined_type is such as RIGIDSEGMENT or FLEXIBLESEGMENT for a segment and BEND, JUNCTION or TRANSITION for a fitting. Since catalogue 1.63.0 a door type takes a light above the leaf, a threshold and casings, in metres: transom_offset is the height of the underside of a transom above the floor (at least 1.1 m), with a light above it in the same lining, and transom_thickness the transom's height (null: the lining's thickness; 0: no transom); threshold_depth is the threshold's depth across the wall (null: the lining's) and threshold_thickness its height (null: 0.025; 0: no threshold); casing_thickness is the casings' width along the wall, on both faces of the lining (null or 0: no casings), and casing_depth how far they stand out from it (null: 0.02). Since catalogue 1.69.0 a sliding door takes them too, its transom_thickness at most twice lining_thickness and its casings on the face its leaf does not run along alone, and in a wall thicker than the lining the casing on the other side stands on the wall's own face, when all doors of the type stand in walls of one thickness. They are written as TransomOffset, TransomThickness, ThresholdDepth, ThresholdThickness, CasingDepth and CasingThickness of the door's lining properties. Since catalogue 1.86.0 kind junction_box makes an IfcJunctionBoxType, for a box in a cable: IFC2X3 has no class for the box itself, which there is an IfcFlowFitting (create_element) with this type and is known by it.",
+      "description": "Define a type before the elements that use it. kind is wall (an IfcWallType), slab (an IfcSlabType), roof (an IfcSlabType ROOF for the roof slabs of create_roof) or covering (an IfcCoveringType), each with its material layers; or column, beam, footing, railing, door, window or curtain_wall (an IfcColumnType, IfcBeamType, IfcFootingType, IfcRailingType, IfcDoorType, IfcWindowType or IfcCurtainWallType; IfcDoorStyle and IfcWindowStyle in IFC2X3) with layers null and, when known, its material as material and material_category. name is the type's name, such as YV1. layers are its material layers, each {material, thickness in metres, category, role}: for a wall from its right side to its left as seen from its start toward its end (so the outside first when the outer walls run counter-clockwise), for a slab, a roof or a covering from the top down (a cladding from its outer face in). category (and material_category) is the material's IFC category (concrete, steel, aluminium, block, brick, stone, wood, glass, gypsum, plastic or earth) and role the layer's (load_bearing, insulation, inner_finish or outer_finish); give them only when known, else null. predefined_type is the type's PredefinedType from its class's list, such as SOLIDWALL or PARTITIONING for a wall, FLOOR or BASESLAB for a slab, FLOORING, CEILING or CLADDING for a covering, PAD_FOOTING or STRIP_FOOTING for a footing and HANDRAIL or GUARDRAIL for a railing (null: FLOOR for a slab, COLUMN, BEAM, DOOR and WINDOW, NOTDEFINED for the others; a roof type is ROOF). A door type has operation, its OperationType: SINGLE_SWING_LEFT (the default), SINGLE_SWING_RIGHT, DOUBLE_SWING_LEFT, DOUBLE_SWING_RIGHT, DOUBLE_DOOR_SINGLE_SWING, DOUBLE_DOOR_DOUBLE_SWING, SLIDING_TO_LEFT, SLIDING_TO_RIGHT, DOUBLE_DOOR_SLIDING or, since catalogue 1.58.0, NOTDEFINED when it is not known how the leaf moves, LEFT with the hinges on the left as seen in the direction it opens. A window type has partitioning, its PartitioningType: SINGLE_PANEL (the default), DOUBLE_PANEL_VERTICAL, DOUBLE_PANEL_HORIZONTAL, TRIPLE_PANEL_VERTICAL, TRIPLE_PANEL_HORIZONTAL, TRIPLE_PANEL_BOTTOM, TRIPLE_PANEL_TOP, TRIPLE_PANEL_LEFT or TRIPLE_PANEL_RIGHT. Both have width and height in metres (null: 0.9 × 2.1 for a door, 1.2 × 1.2 for a window) and lining_depth, the depth of the lining across the wall (at least 0.05 m, the default; the wall's thickness fills the reveal), and get their geometry from these. A curtain wall type's material and material_category are its frame's, the mullions' and transoms' (null: Aluminium), panel_material is its panels' glass (null: Glass), member_width and member_depth the members' width in the façade and depth across it (null: 0.05 and 0.15 m), transom_width and transom_depth the transoms' when they differ from the mullions' (null: member_width and member_depth) and panel_thickness the panels' (null: 0.03 m, less than both depths); predefined_type stays null, and the app gives its panels an IfcPlateType CURTAIN_PANEL and its mullions and transoms an IfcMemberType MULLION of its name, with a second one of ElementType TRANSOM for transoms of their own size. A column or beam type can carry its profile as profile, a rectangle, a circle or a section with the fields of create_element's shape (IFC4 and later; null otherwise); its elements then take it with create_element's shape {profile: type, depth, along}. Answers the ref of the type, which create_wall, create_slab, create_roof, create_element and create_opening take as type; put shared properties on the type with set_properties and its ref. A layer's role may also be a text of the person's own, and a membrane's thickness 0 (IFC4 and later; at least one layer has a thickness) (catalogue 1.48.0). Since catalogue 1.52.0 profile takes outer_fillet, the outer corners' radius of rectangle_hollow, and edge_radius, that of the ends of an l's legs. Since catalogue 1.53.0 kind is also member (an IfcMemberType), pipe_segment, pipe_fitting, duct_segment, duct_fitting, cable_carrier_segment, cable_carrier_fitting, cable_segment or cable_fitting (IfcPipeSegmentType, IfcPipeFittingType ...), each with its material and, in IFC4 and later, a profile, which its elements take with create_element's shape {profile: type}, along a depth or a path; predefined_type is such as RIGIDSEGMENT or FLEXIBLESEGMENT for a segment and BEND, JUNCTION or TRANSITION for a fitting. Since catalogue 1.63.0 a door type takes a light above the leaf, a threshold and casings, in metres: transom_offset is the height of the underside of a transom above the floor (at least 1.1 m), with a light above it in the same lining, and transom_thickness the transom's height (null: the lining's thickness; 0: no transom); threshold_depth is the threshold's depth across the wall (null: the lining's) and threshold_thickness its height (null: 0.025; 0: no threshold); casing_thickness is the casings' width along the wall, on both faces of the lining (null or 0: no casings), and casing_depth how far they stand out from it (null: 0.02). Since catalogue 1.69.0 a sliding door takes them too, its transom_thickness at most twice lining_thickness and its casings on the face its leaf does not run along alone, and in a wall thicker than the lining the casing on the other side stands on the wall's own face, when all doors of the type stand in walls of one thickness. They are written as TransomOffset, TransomThickness, ThresholdDepth, ThresholdThickness, CasingDepth and CasingThickness of the door's lining properties. Since catalogue 1.86.0 kind junction_box makes an IfcJunctionBoxType, for a box in a cable: IFC2X3 has no class for the box itself, which there is an IfcFlowFitting (create_element) with this type and is known by it. Since catalogue 1.139.0 leaf_gap is the gap under a door's leaf in metres (0 to 0.1; null: none), from the top of the threshold, or from the floor without one: the leaf's underside is raised and its top stays. IFC has no property for it, so it is in the type's form alone and is read from there.",
       "operation": {
         "type": "object",
-        "description": "wall, slab, roof and covering have layers and the rest layers null; a roof type's predefined_type is ROOF or null and a curtain wall type's NOTDEFINED or null. material_category comes with material. A door has operation, width, height and lining_depth and, since catalogue 1.63.0, may have transom_offset, transom_thickness, threshold_depth, threshold_thickness, casing_depth and casing_thickness, a window partitioning, width, height and lining_depth, and a curtain wall member_width, member_depth, transom_width, transom_depth and panel_thickness (less than member_depth and transom_depth) and may have panel_material; no other kind has these.",
+        "description": "wall, slab, roof and covering have layers and the rest layers null; a roof type's predefined_type is ROOF or null and a curtain wall type's NOTDEFINED or null. material_category comes with material. A door has operation, width, height and lining_depth and, since catalogue 1.63.0, may have transom_offset, transom_thickness, threshold_depth, threshold_thickness, casing_depth and casing_thickness and, since catalogue 1.139.0, leaf_gap, a window partitioning, width, height and lining_depth, and a curtain wall member_width, member_depth, transom_width, transom_depth and panel_thickness (less than member_depth and transom_depth) and may have panel_material; no other kind has these.",
         "properties": {
           "tool": {"const": "define_type"},
           "kind": {"type": "string", "enum": ["wall", "slab", "roof", "covering", "column", "beam", "footing", "railing", "door", "window", "curtain_wall", "member", "pipe_segment", "pipe_fitting", "duct_segment", "duct_fitting", "cable_carrier_segment", "cable_carrier_fitting", "cable_segment", "cable_fitting", "junction_box"], "x-enum": "type_kinds"},
@@ -967,6 +967,7 @@
           "threshold_thickness": {"type": "number", "minimum": 0, "maximum": 0.2},
           "casing_depth": {"type": "number", "minimum": 0.001, "maximum": 0.2},
           "casing_thickness": {"type": "number", "minimum": 0, "maximum": 0.5},
+          "leaf_gap": {"type": "number", "minimum": 0, "maximum": 0.1},
           "panel_material": {"type": "string", "maxLength": 200, "pattern": "\\S"},
           "member_width": {"type": "number", "minimum": 0.02, "maximum": 0.5},
           "member_depth": {"type": "number", "minimum": 0.02, "maximum": 1},
@@ -1048,6 +1049,7 @@
           "threshold_thickness": {"type": ["number", "null"]},
           "casing_depth": {"type": ["number", "null"]},
           "casing_thickness": {"type": ["number", "null"]},
+          "leaf_gap": {"type": ["number", "null"], "description": "Metres, 0 to 0.1: the gap under a door's leaf, from the top of the threshold or the floor without one. 0 or null is no gap."},
           "lining_depth": {
             "type": ["number", "null"]
           },
@@ -1976,7 +1978,8 @@
             "maxItems": 2
           },
           "z": {
-            "type": ["number", "null"]
+            "type": ["number", "null"],
+            "description": "Metres above the storey, of the element's underside when its shape stands (along z or null, a covering too): a washbasin whose rim is to be at 0.85 and that is 0.15 high has z 0.7. When its shape lies (along x) z is the middle of its profile, or the top or the bottom that shape.line says. With a type it is where the type's origin comes, mostly its underside. null is 0, the floor of the storey."
           },
           "rotation": {
             "type": ["number", "null"]
@@ -2261,7 +2264,8 @@
             "items": {"type": "number"}
           },
           "z": {
-            "type": ["number", "null"]
+            "type": ["number", "null"],
+            "description": "Metres above the storey, of the element's underside when its shape stands (along z or null, a covering too): a washbasin whose rim is to be at 0.85 and that is 0.15 high has z 0.7. When its shape lies (along x) z is the middle of its profile, or the top or the bottom that shape.line says. With a type it is where the type's origin comes, mostly its underside. null is 0, the floor of the storey."
           },
           "rotation": {
             "type": ["number", "null"]
@@ -3436,6 +3440,42 @@
         {
           "tool": {"ids": ["2Pz5Yd8vR3tQw0Ks6Lm1Xa", "1Hn4Uc7wT9sPe2Jr5Gb8Vo"]},
           "operation": {"tool": "join_spaces", "ids": ["2Pz5Yd8vR3tQw0Ks6Lm1Xa", "1Hn4Uc7wT9sPe2Jr5Gb8Vo"]}
+        }
+      ]
+    },
+    {
+      "name": "fit_spaces",
+      "since": "1.140.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Fit rooms to the walls round them as they stand now.",
+      "description": "Draw spaces (IfcSpace) anew to the walls round them as they stand now, as after a merge in which both sides moved walls of the same room, or in a file from another program whose rooms did not follow its walls. ids names the spaces. Each gets the outline inside the walls' faces that create_spaces would give it, between its own floor and top, and keeps its GlobalId, name, number, properties, classes, zones, height and what it contains; Qto_SpaceBaseQuantities is measured on the new outline and the space boundaries are made anew. A note says the new area, the old one and the difference. Floorings, ceilings and wall finishes keep their outline, which a note says; update_coverings with the same ids fits them. Nothing is guessed: refused, with why, is a space whose walls do not close a room (with the open wall ends near it), one that lies in one room with another space (join_spaces, or draw the wall between them), one that walls now part into several rooms (split_space), one that is a storey's gross area (GFA), and one whose body is not one outline extruded straight up. When one of ids is refused none is changed. A space that fits already is left alone, which a note says. Walls moved with edit_element or transform_elements take their rooms along by themselves, so this is not needed after them.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "fit_spaces"},
+          "ids": {
+            "type": "array",
+            "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+            "minItems": 1,
+            "maxItems": 500
+          }
+        },
+        "required": ["tool", "ids"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}}
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {"ids": ["2Pz5Yd8vR3tQw0Ks6Lm1Xa"]},
+          "operation": {"tool": "fit_spaces", "ids": ["2Pz5Yd8vR3tQw0Ks6Lm1Xa"]}
         }
       ]
     },
@@ -5414,8 +5454,8 @@
       "effect": "change",
       "ref": "none",
       "server": true,
-      "summary": "Change a door or window type's lining and panels, and a door's transom, threshold and casings.",
-      "description": "Change a door or window type (type, an id or ref) in place, keeping its GlobalId: a door's operation (OperationType; NOTDEFINED since catalogue 1.58.0 when it is not known) or a window's partitioning (PartitioningType), the lining's depth and thickness (lining_depth, lining_thickness, metres) and the depth of its panels or frames (frame_depth, metres, less than the lining's depth, or equal to it when the lining is at most 0.025 m thick); what is not given stays as the type has it. The type's geometry is made anew in its Body representation map, so all its doors or windows change with it, its lining and panel properties are written anew, and the doors and windows stay flush with the face of their wall. width and height (metres) only for a type without doors or windows whose size the change set does not know; a door's or window's size is changed with edit_element on it. Since catalogue 1.63.0 a door type's light above the leaf, threshold and casings change too, in metres: transom_offset is the height of the underside of a transom above the floor (at least 1.1 m), with a light above it in the same lining, and transom_thickness the transom's height (null: the lining's thickness; 0: no transom); threshold_depth is the threshold's depth across the wall (null: the lining's) and threshold_thickness its height (null: 0.025; 0: no threshold); casing_thickness is the casings' width along the wall, on both faces of the lining (null or 0: no casings), and casing_depth how far they stand out from it (null: 0.02). Since catalogue 1.69.0 a sliding door takes them too, its transom_thickness at most twice lining_thickness and its casings on the face its leaf does not run along alone, and in a wall thicker than the lining the casing on the other side stands on the wall's own face, when all doors of the type stand in walls of one thickness. They are written as TransomOffset, TransomThickness, ThresholdDepth, ThresholdThickness, CasingDepth and CasingThickness of the door's lining properties. What is not given stays, and a threshold as deep as the lining follows it.",
+      "summary": "Change a door or window type's lining and panels, and a door's transom, threshold, casings and the gap under its leaf.",
+      "description": "Change a door or window type (type, an id or ref) in place, keeping its GlobalId: a door's operation (OperationType; NOTDEFINED since catalogue 1.58.0 when it is not known) or a window's partitioning (PartitioningType), the lining's depth and thickness (lining_depth, lining_thickness, metres) and the depth of its panels or frames (frame_depth, metres, less than the lining's depth, or equal to it when the lining is at most 0.025 m thick); what is not given stays as the type has it. The type's geometry is made anew in its Body representation map, so all its doors or windows change with it, its lining and panel properties are written anew, and the doors and windows stay flush with the face of their wall. width and height (metres) only for a type without doors or windows whose size the change set does not know; a door's or window's size is changed with edit_element on it. Since catalogue 1.63.0 a door type's light above the leaf, threshold and casings change too, in metres: transom_offset is the height of the underside of a transom above the floor (at least 1.1 m), with a light above it in the same lining, and transom_thickness the transom's height (null: the lining's thickness; 0: no transom); threshold_depth is the threshold's depth across the wall (null: the lining's) and threshold_thickness its height (null: 0.025; 0: no threshold); casing_thickness is the casings' width along the wall, on both faces of the lining (null or 0: no casings), and casing_depth how far they stand out from it (null: 0.02). Since catalogue 1.69.0 a sliding door takes them too, its transom_thickness at most twice lining_thickness and its casings on the face its leaf does not run along alone, and in a wall thicker than the lining the casing on the other side stands on the wall's own face, when all doors of the type stand in walls of one thickness. They are written as TransomOffset, TransomThickness, ThresholdDepth, ThresholdThickness, CasingDepth and CasingThickness of the door's lining properties. What is not given stays, and a threshold as deep as the lining follows it. Since catalogue 1.139.0 leaf_gap is the gap under a door's leaf in metres (0 to 0.1; null: as it is; a type whose form does not say it is drawn with none, and a note says so), from the top of the threshold, or from the floor without one: the leaf's underside is raised and its top stays. IFC has no property for it, so it is in the type's form alone and is read from there.",
       "operation": {
         "type": "object",
         "properties": {
@@ -5432,6 +5472,7 @@
           "threshold_thickness": {"type": "number", "minimum": 0, "maximum": 0.2},
           "casing_depth": {"type": "number", "minimum": 0.001, "maximum": 0.2},
           "casing_thickness": {"type": "number", "minimum": 0, "maximum": 0.5},
+          "leaf_gap": {"type": "number", "minimum": 0, "maximum": 0.1},
           "width": {"type": "number", "minimum": 0.3, "maximum": 20},
           "height": {"type": "number", "minimum": 0.3, "maximum": 20}
         },
@@ -5454,6 +5495,7 @@
           "threshold_thickness": {"type": ["number", "null"]},
           "casing_depth": {"type": ["number", "null"]},
           "casing_thickness": {"type": ["number", "null"]},
+          "leaf_gap": {"type": ["number", "null"], "description": "Metres, 0 to 0.1: the gap under a door's leaf, from the top of the threshold or the floor without one. null keeps the gap the type has, as it is read from its form; 0 is no gap."},
           "width": {"type": ["number", "null"]},
           "height": {"type": ["number", "null"]}
         }
@@ -5465,8 +5507,8 @@
           "operation": {"tool": "edit_fill_type", "type": "new-2", "operation": "DOUBLE_DOOR_SINGLE_SWING", "lining_depth": 0.12, "lining_thickness": 0.06, "frame_depth": 0.05}
         },
         {
-          "tool": {"type": "new-2", "operation": null, "lining_depth": null, "lining_thickness": null, "frame_depth": null, "transom_offset": 1.8, "transom_thickness": 0.06, "threshold_thickness": 0, "casing_depth": 0.015, "casing_thickness": 0.07, "threshold_depth": null, "partitioning": null, "width": null, "height": null},
-          "operation": {"tool": "edit_fill_type", "type": "new-2", "transom_offset": 1.8, "transom_thickness": 0.06, "threshold_thickness": 0, "casing_depth": 0.015, "casing_thickness": 0.07}
+          "tool": {"type": "new-2", "operation": null, "lining_depth": null, "lining_thickness": null, "frame_depth": null, "transom_offset": 1.8, "transom_thickness": 0.06, "threshold_thickness": 0, "casing_depth": 0.015, "casing_thickness": 0.07, "leaf_gap": 0.01, "threshold_depth": null, "partitioning": null, "width": null, "height": null},
+          "operation": {"tool": "edit_fill_type", "type": "new-2", "transom_offset": 1.8, "transom_thickness": 0.06, "threshold_thickness": 0, "casing_depth": 0.015, "casing_thickness": 0.07, "leaf_gap": 0.01}
         }
       ]
     },
@@ -17930,7 +17972,7 @@
       "effect": "read",
       "takes": "model",
       "summary": "Read what the file says of one element.",
-      "description": "Read one element, type, room, storey or other object with a GlobalId: its attributes in the file's units, its storey, type, materials and classifications, its own and its type's property sets and its quantities in metres, its relationships, the documents tied to it, and the tasks and logbook entries about it. Of a task or a logbook entry: its days, how much is done, its schedule and what it is about. Long texts and lists are cut, and at most 40 sets with 40 values each are given; cut says so. Nothing is changed.",
+      "description": "Read one element, type, room, storey or other object with a GlobalId: its attributes in the file's units, its storey, type, materials and classifications, its own and its type's property sets and its quantities in metres, its relationships, the documents tied to it, the tasks and logbook entries about it, and in place where it stands: its origin (at [x, y], z above the storey, rotation) and the lowest and highest of its shape, in metres in its storey's plane as a step takes them. Of a task or a logbook entry: its days, how much is done, its schedule and what it is about. Long texts and lists are cut, and at most 40 sets with 40 values each are given; cut says so. Nothing is changed.",
       "tool": {
         "type": "object",
         "properties": {"id": {"type": ["integer", "string"], "description": "Its STEP id or GlobalId."}},
@@ -18273,6 +18315,7 @@
             "required": [],
             "additionalProperties": false
           },
+          "place": {"type": "object", "properties": {"storey": {"type": ["string", "null"]}, "at": {"type": "array", "items": {"type": "number"}}, "z": {"type": "number", "description": "Of its origin, above the storey; box says where its shape begins and ends."}, "rotation": {"type": ["number", "null"], "description": "Degrees counter-clockwise from x; null when it does not stand upright."}, "box": {"type": ["object", "null"], "properties": {"min": {"type": "array", "items": {"type": "number"}}, "max": {"type": "array", "items": {"type": "number"}}}, "required": ["min", "max"], "additionalProperties": false}}, "required": ["storey", "at", "z", "rotation", "box"], "additionalProperties": false, "description": "Where it stands; not there for a type or what stands nowhere."},
           "documents": {"type": "object", "description": "The documents tied to it, such as a certificate: how many, and the first 20.", "properties": {"count": {"type": "integer"}, "documents": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": ["string", "null"]}, "identification": {"type": ["string", "null"]}, "location": {"type": ["string", "null"]}, "description": {"type": ["string", "null"]}, "revision": {"type": ["string", "null"]}, "valid_until": {"type": ["string", "null"]}}, "required": ["name", "identification", "location", "description", "revision", "valid_until"], "additionalProperties": false}, "maxItems": 20}}, "required": ["count", "documents"], "additionalProperties": false},
           "tasks": {"type": "object", "description": "The tasks and logbook entries about it: how many, and the 20 latest.", "properties": {"count": {"type": "integer"}, "tasks": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "integer"}, "global_id": {"type": ["string", "null"]}, "ifc_class": {"type": "string"}, "name": {"type": ["string", "null"]}, "kind": {"type": ["string", "null"], "description": "its PredefinedType, or its own word for it"}, "schedule": {"type": ["string", "null"], "description": "the work schedule or logbook it stands in"}, "status": {"type": ["string", "null"]}, "completion": {"type": ["number", "null"], "description": "how much is done, 0 to 1"}, "start": {"type": ["string", "null"]}, "finish": {"type": ["string", "null"]}, "actual_start": {"type": ["string", "null"]}, "actual_finish": {"type": ["string", "null"]}}, "required": ["id", "global_id", "ifc_class", "name", "kind", "schedule", "status", "completion", "start", "finish", "actual_start", "actual_finish"], "additionalProperties": false}, "maxItems": 20}}, "required": ["count", "tasks"], "additionalProperties": false},
           "task": {"type": "object", "description": "Of a task, such as an entry of a logbook: the same, and what it is about.", "properties": {"id": {"type": "integer"}, "global_id": {"type": ["string", "null"]}, "ifc_class": {"type": "string"}, "name": {"type": ["string", "null"]}, "kind": {"type": ["string", "null"], "description": "its PredefinedType, or its own word for it"}, "schedule": {"type": ["string", "null"], "description": "the work schedule or logbook it stands in"}, "status": {"type": ["string", "null"]}, "completion": {"type": ["number", "null"], "description": "how much is done, 0 to 1"}, "start": {"type": ["string", "null"]}, "finish": {"type": ["string", "null"]}, "actual_start": {"type": ["string", "null"]}, "actual_finish": {"type": ["string", "null"]}, "elements": {"type": "object", "properties": {"count": {"type": "integer"}, "elements": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "integer"}, "global_id": {"type": ["string", "null"]}, "ifc_class": {"type": "string"}, "name": {"type": ["string", "null"]}}, "required": ["id", "global_id", "ifc_class", "name"], "additionalProperties": false}, "maxItems": 20}}, "required": ["count", "elements"], "additionalProperties": false}}, "required": ["id", "global_id", "ifc_class", "name", "kind", "schedule", "status", "completion", "start", "finish", "actual_start", "actual_finish", "elements"], "additionalProperties": false}
@@ -18306,7 +18349,7 @@
       "effect": "read",
       "takes": "model",
       "summary": "List the rooms with their area and height, and what lies in them.",
-      "description": "List the rooms (IfcSpace) of a model or of one storey, by storey and name: name, long name, area in square metres (the quantity, else measured on the shape) and height in metres. contents true also reads the shapes, which takes longer, and says by class what lies in each room: what the file places there, and what else has the middle of its shape there; what bounds the rooms is only among it when the file places it in the room. Nothing is changed.",
+      "description": "List the rooms (IfcSpace) of a model or of one storey, by storey and name: name, long name, area in square metres (the quantity, else measured on the shape) and height in metres. Where it lies: outline, its corners, and floor, how high it begins, in metres in its storey's plane as a step takes them. contents true says by class what lies in each room: what the file places there, what else has the middle of its shape there, and the doors and windows in its walls; the walls, slabs and other parts that bound the rooms only when the file places them in the room. Nothing is changed.",
       "tool": {
         "type": "object",
         "properties": {
@@ -18336,6 +18379,8 @@
                 "storey": {"type": ["string", "null"]},
                 "area": {"type": ["number", "null"], "description": "In square metres."},
                 "height": {"type": ["number", "null"], "description": "In metres."},
+                "outline": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}, "description": "Its corners [x, y] in metres in its storey's plane, at most 60; null when its shape cannot be read."},
+                "floor": {"type": ["number", "null"], "description": "Its lowest point in metres above the storey."},
                 "contents": {
                   "type": "object",
                   "additionalProperties": {
@@ -18364,7 +18409,7 @@
                   "description": "By class; only there when contents was asked for."
                 }
               },
-              "required": ["id", "global_id", "ifc_class", "name", "long_name", "predefined_type", "storey", "area", "height"],
+              "required": ["id", "global_id", "ifc_class", "name", "long_name", "predefined_type", "storey", "area", "height", "outline", "floor"],
               "additionalProperties": false
             },
             "maxItems": 200

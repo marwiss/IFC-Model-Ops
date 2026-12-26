@@ -130,9 +130,78 @@ class ReadingTest(unittest.TestCase):
                 self.assertEqual((got["count"], got["more"], got["unread"], list(rooms)), (6, 0, 0, ["Bedroom 1", "Hall 1", "Living 1", "Shaft", "Stairwell", "Store 1"]))
                 self.assertEqual((rooms["Living 1"]["area"], rooms["Living 1"]["height"]), (17.0, 2.5))  # the quantity goes before the shape's 17.39
                 self.assertAlmostEqual(rooms["Bedroom 1"]["area"], 17.02, delta=0.2)
-                self.assertEqual({n: [e["name"] for e in r["contents"][chair]["elements"]] for n, r in rooms.items() if r["contents"]}, {"Living 1": ["Chair"], "Bedroom 1": ["Lamp"]})
+                self.assertEqual({n: [e["name"] for e in r["contents"][chair]["elements"]] for n, r in rooms.items() if chair in r["contents"]}, {"Living 1": ["Chair"], "Bedroom 1": ["Lamp"]})
                 plain = core.list_rooms(h.f, limit=2, offset=1)
                 self.assertEqual((plain["count"], len(plain["rooms"]), plain["more"], "contents" in plain["rooms"][0]), (11, 2, 8, False))
+
+    def test_where_rooms_stand(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                h, chair = house(schema)
+                rooms = {r["name"]: r for r in core.list_rooms(h.f)["rooms"]}
+                self.assertEqual((sorted(rooms["Living 2"]["outline"]), rooms["Living 2"]["floor"]), ([[0.3, 0.3], [0.3, 4.0], [5.0, 0.3], [5.0, 4.0]], 0.0), "from the storey, which lies 3 m up")
+                h.storeys[1].ObjectPlacement.RelativePlacement.Location.Coordinates = (1.0, 0.0, 2.5)
+                moved = {r["name"]: r for r in core.list_rooms(h.f, storey="Plan 2")["rooms"]}["Living 2"]
+                self.assertEqual((sorted(moved["outline"])[0], moved["floor"]), ([-0.7, 0.3], 0.5))
+                h.f.create_entity("IfcSpace", GlobalId=h.guid(), OwnerHistory=h.history, Name="Bare", CompositionType="ELEMENT", **({"InteriorOrExteriorSpace": "INTERNAL"} if schema == "IFC2X3" else {}))
+                got = core.list_rooms(h.f, contents=True)
+                self.assertEqual(wrong("list_rooms", got), [])
+                self.assertEqual([(r["outline"], r["floor"]) for r in got["rooms"] if r["name"] == "Bare"], [(None, None)], "a room without a shape")
+
+    def test_doors_and_windows_of_rooms(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                h, _ = house(schema)
+
+                def fills(**given):
+                    return {r["name"]: [e["name"] for c in ("IfcDoor", "IfcWindow") for e in r["contents"].get(c, {"elements": []})["elements"]] for r in core.list_rooms(h.f, contents=True, **given)["rooms"]}
+                own = {"Living 1": ["Inner A 1", "Pane A 1"], "Bedroom 1": ["Entrance 1", "Inner B 1"], "Hall 1": ["Inner A 1", "Inner B 1", "Pane B 1"], "Store 1": [], "Shaft": [], "Stairwell": []}
+                self.assertEqual(fills(storey="Plan 1"), own, "no room has boundaries: by where they are")
+                h.f.create_entity("IfcRelSpaceBoundary", GlobalId=h.guid(), OwnerHistory=h.history, RelatingSpace=h.by["Store 1"], RelatedBuildingElement=h.by["Inner B 1"], PhysicalOrVirtualBoundary="PHYSICAL", InternalOrExternalBoundary="INTERNAL")
+                own.update({"Bedroom 1": ["Entrance 1"], "Hall 1": ["Inner A 1", "Pane B 1"], "Store 1": ["Inner B 1"]})
+                self.assertEqual(fills(storey="Plan 1"), own, "what the boundaries name goes before")
+                self.assertEqual({n: x for k in range(6) for n, x in fills(storey="Plan 1", limit=1, offset=k).items()}, own, "the same a room at a time")
+                h.f.createIfcRelContainedInSpatialStructure(h.guid(), h.history, None, None, [h.by["Pane A 1"]], h.by["Living 1"])
+                self.assertEqual(fills(storey="Plan 1")["Living 1"], ["Inner A 1", "Pane A 1"], "each once")
+
+    def test_a_window_drawn_in_the_models_coordinates(self):
+        h, _ = house("IFC4")
+        pane = h.by["Pane A 2"]
+        solid = pane.Representation.Representations[0].Items[0]
+        at = pane.ObjectPlacement.RelativePlacement.Location.Coordinates
+        solid.Position = h.axes(*at)
+        pane.ObjectPlacement = h.place()
+        self.assertIn("Pane A 2", [e["name"] for r in core.list_rooms(h.f, storey="Plan 2", contents=True)["rooms"] if r["name"] == "Living 2" for e in r["contents"]["IfcWindow"]["elements"]])
+
+    def test_place(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                h, _ = house(schema)
+                self.assertEqual(core.read_element(h.f, h.by["Inner A 2"].id())["place"], {"storey": "Plan 2", "at": [3.0, 4.02], "z": 0.0, "rotation": 0.0, "box": {"min": [3.0, 4.02, 0.0], "max": [3.9, 4.08, 2.1]}})
+                self.assertEqual(core.read_element(h.f, h.by["Pane A 1"].id())["place"]["z"], 0.9)
+                self.assertEqual(core.read_element(h.f, h.by["Built up"].id())["place"]["box"], {"min": [20.0, 0.0, 0.0], "max": [23.0, 2.3, 2.6]}, "its parts'")
+                self.assertIsNone(core.read_element(h.f, h.building.id())["place"]["box"])
+                h.by["Living 2"].ObjectPlacement.RelativePlacement.RefDirection = h.f.createIfcDirection((0.0, -1.0, 0.0))
+                h.by["Living 2"].ObjectPlacement.RelativePlacement.Axis = h.f.createIfcDirection((0.0, 0.0, 1.0))
+                self.assertEqual(core.read_element(h.f, h.by["Living 2"].id())["place"]["rotation"], 270.0)
+                h.by["Post 1"].ObjectPlacement.RelativePlacement.Axis = h.f.createIfcDirection((1.0, 0.0, 0.0))
+                h.by["Post 1"].ObjectPlacement.RelativePlacement.RefDirection = h.f.createIfcDirection((0.0, 0.0, 1.0))
+                self.assertIsNone(core.read_element(h.f, h.by["Post 1"].id())["place"]["rotation"], "its x axis stands")
+                for nowhere in (h.storeys[0], h.f.by_type("IfcTypeObject")[0], h.f.by_type("IfcProject")[0]):
+                    self.assertNotIn("place", core.read_element(h.f, nowhere.id()))
+                for name in ("Inner A 2", "Built up", "Living 2", "Post 1"):
+                    self.assertEqual(wrong("read_element", core.read_element(h.f, h.by[name].id())), [])
+
+    def test_where_the_steps_put_things(self):
+        """What is read of a place goes back into the steps (create_element), also in a model in millimetres."""
+        model = core.new_model("IFC4")
+        core.ChangeSet(model).apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}, {"name": "Plan 2", "elevation": 3}], "grid": None}])
+        basin = {"tool": "create_element", "storey": "Plan 2", "ifc_class": "IfcSanitaryTerminal", "predefined_type": "WASHHANDBASIN", "name": "Basin", "at": [2, 1], "z": 0.7, "rotation": 90, "shape": {"profile": "rectangle", "x": 0.6, "y": 0.4, "depth": 0.15, "along": "z"}}
+        beam = {"tool": "create_element", "storey": "Plan 2", "ifc_class": "IfcBeam", "predefined_type": "BEAM", "name": "Beam", "at": [0, 0], "z": 2.5, "rotation": 0, "shape": {"profile": "rectangle", "x": 0.1, "y": 0.3, "depth": 4, "along": "x"}}
+        core.ChangeSet(model).apply([basin, beam])
+        got = {e.Name: core.read_element(model, e.id())["place"] for c in ("IfcSanitaryTerminal", "IfcBeam") for e in model.by_type(c)}
+        self.assertEqual((got["Basin"]["at"], got["Basin"]["z"], got["Basin"]["rotation"], got["Basin"]["box"]), ([2.0, 1.0], 0.7, 90.0, {"min": [1.8, 0.7, 0.7], "max": [2.2, 1.3, 0.85]}), "z is the underside of what stands")
+        self.assertEqual([got["Beam"]["box"][k][2] for k in ("min", "max")], [2.35, 2.65], "and the middle of what lies")
 
     def test_command_line_and_server(self):
         h, _ = house("IFC4")

@@ -44,7 +44,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.163.0"
+__version__ = "1.166.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1148,7 +1148,7 @@ LIMITS = {
 }
 OPERATION_FIELDS = {
     "create_storeys_and_grid": "storeys(name:200 elevation description:2000 long_name:200) building grid(x_spacing x_count y_spacing y_count)",
-    "define_type": "kind name:200 layers(material thickness category role:200) predefined_type material material_category operation partitioning width height lining_depth transom_offset transom_thickness threshold_depth threshold_thickness casing_depth casing_thickness panel_material member_width member_depth transom_width transom_depth panel_thickness profile(profile x y radius wall flange fillet section outer_fillet edge_radius)",
+    "define_type": "kind name:200 layers(material thickness category role:200) predefined_type material material_category operation partitioning width height lining_depth transom_offset transom_thickness threshold_depth threshold_thickness casing_depth casing_thickness leaf_gap panel_material member_width member_depth transom_width transom_depth panel_thickness profile(profile x y radius wall flange fillet section outer_fillet edge_radius)",
     "create_wall": "storey start end thickness height name:200 type base partition load_bearing status slant through like",
     "create_slab": "storey outline thickness name:200 type load_bearing status part_of slope(direction angle rise at) falls(drains fall depth underside) top",
     "create_roof": "storey shape outline pitch overhang thickness ridge base name:200 type status lower_pitch break direction pitches",
@@ -1157,6 +1157,7 @@ OPERATION_FIELDS = {
     "create_spaces": "storey rooms(at index name:200 long_name:200 number:60 room_type:200 external outline) height default_name",
     "split_space": "id rooms(number:60 name:200)",
     "join_spaces": "ids",
+    "fit_spaces": "ids",
     "set_properties": "ids materials profiles pset properties",
     "set_classification": "ids materials profiles system code name:200 uri edition:200 source:200 dictionary_uri parents(code name:200 uri) system_description:2000 description:2000",
     "remove_classification": "ids materials profiles system code name",
@@ -1178,7 +1179,7 @@ OPERATION_FIELDS = {
     "mirror_elements": "ids start end",
     "copy_elements": "ids dx dy dz angle about storeys",
     "lift_type": "library type",
-    "edit_fill_type": "type operation partitioning lining_depth lining_thickness frame_depth transom_offset transom_thickness threshold_depth threshold_thickness casing_depth casing_thickness width height",
+    "edit_fill_type": "type operation partitioning lining_depth lining_thickness frame_depth transom_offset transom_thickness threshold_depth threshold_thickness casing_depth casing_thickness leaf_gap width height",
     "create_dormer": "roof_id side center shape width height setback pitch overhang thickness wall_thickness window_width window_height sill name:200 part_names(front cheek opening window) status",
     "set_reference_designation": "designations(id designation:200)",
     "split_wall": "id at",
@@ -21992,15 +21993,24 @@ class _FillParts:
         return [(role, n + 1 if len(some) > 1 else 0, solids) for role, some in found.items() for n, solids in enumerate(some)]
 
     @staticmethod
+    def polygon_of(c):
+        """The points of a curve of straight lines, as define_type draws it or as a drawn form has it (IfcPolyline); None for another."""
+        if c.is_a("IfcPolyline"):
+            return [tuple(float(v) for v in q.Coordinates[:2]) for q in c.Points]
+        if not c.is_a("IfcIndexedPolyCurve") or any(x.is_a("IfcArcIndex") for x in c.Segments or ()):
+            return None
+        return [(float(q[0]), float(q[1])) for q in c.Points.CoordList]
+
+    @staticmethod
     def solid_numbers(item):
         """([how many points each curve has], every number of it) of a straight extrusion of a polygon, with holes or without; None for another item."""
         if not item.is_a("IfcExtrudedAreaSolid") or item.SweptArea.is_a() not in ("IfcArbitraryClosedProfileDef", "IfcArbitraryProfileDefWithVoids"):
             return None
         curves, counts, out = [item.SweptArea.OuterCurve] + list(getattr(item.SweptArea, "InnerCurves", None) or ()), [], []
         for c in curves:
-            if not c.is_a("IfcIndexedPolyCurve") or any(x.is_a("IfcArcIndex") for x in c.Segments or ()):
+            pts = _ChangeSet.polygon_of(c)
+            if pts is None:
                 return None
-            pts = [(float(q[0]), float(q[1])) for q in c.Points.CoordList]
             pts = pts[:-1] if len(pts) > 1 and pts[0] == pts[-1] else pts
             counts.append(len(pts))
             out += [v for q in pts for v in q]
@@ -22011,14 +22021,16 @@ class _FillParts:
         pts = []
         for i in items:
             (_, numbers), m = self.solid_numbers(i), _cs_axes(i.Position)
-            outer = [(float(q[0]), float(q[1])) for q in i.SweptArea.OuterCurve.Points.CoordList]
+            outer = self.polygon_of(i.SweptArea.OuterCurve)
             along = [float(v) * numbers[-1] for v in i.ExtrudedDirection.DirectionRatios]
             pts += [_cs_at(m, [x + k * along[0], y + k * along[1], k * along[2]]) for x, y in outer for k in (0.0, 1.0)]
         return [min(c) for c in zip(*pts)], [max(c) for c in zip(*pts)]
 
-    def solids_alike(self, a, b):
-        """Whether two lists of items are the same extrusions, one by one, within a hundredth of a millimetre."""
+    def solids_alike(self, a, b, less=None):
+        """Whether two lists of items are the same extrusions, one by one, within a hundredth of a millimetre; those of a less a vector when one is given."""
         a, b = [self.solid_numbers(x) for x in a], [self.solid_numbers(x) for x in b]
+        if less is not None and None not in a:
+            a = [(n, v[:-7] + [p - q for p, q in zip(v[-7:-4], less)] + v[-4:]) for n, v in a]
         return None not in a and None not in b and len(a) == len(b) and all(x[0] == y[0] and max(abs(p - q) for p, q in zip(x[1], y[1])) <= self.u(1e-5) for x, y in zip(a, b))
 
     def move_solid(self, item, by):
@@ -22038,7 +22050,9 @@ class _FillParts:
         d, lt, fd = facts["lining_depth"], facts["lining_thickness"], facts["frame_depth"]
         if facts["kind"] == "door":
             given = {k: facts[k] for k in self.DOOR_EXTRAS if facts[k] is not None and not (k == "threshold_depth" and not facts[k])}
-            rep = self.door_body(facts["operation"], width, height, d, lt, fd, self.door_extras(given, facts["operation"], height, d, lt, fd), context, into)
+            more = self.door_extras(dict(given, leaf_gap=facts["leaf_gap"]), facts["operation"], height, d, lt, fd)
+            rep = self.door_body(facts["operation"], width, height, d, lt, fd, more, context, into)
+            self.raise_leaves(rep, facts["operation"], width, height, d, lt, fd, more, into)
         else:
             rep = self.window_body(facts["partitioning"], width, height, d, lt, fd, context, into)
         return rep, self.fill_roles(facts, rep.Items), into
@@ -22122,7 +22136,10 @@ class _FillParts:
         if not holders or any(not self.is_plan(m.MappedRepresentation) for m in t.RepresentationMaps or ()):
             raise DataspatiumError("%s is not made of parts" % label)
         items = lambda h: [i for m in (getattr(el.get_type(h), "RepresentationMaps", None) or ()) for i in m.MappedRepresentation.Items] if el.get_type(h) is not None else []  # noqa: E731
-        size = (facts["width"], facts["height"])
+        size, corners = (facts["width"], facts["height"]), {}
+        for h in holders:  # where a part's form begins, which is its own corner unless it was drawn anew (1.165.0: a leaf raised in its own type)
+            solids = items(h)
+            corners[h.id()] = self.solids_box(solids)[0] if solids and all(self.solid_numbers(i) is not None for i in solids) else [0.0, 0.0, 0.0]
         if None in size:  # no occurrence says it: the frame does
             frame = [i for h in holders if _ifc_text(h.Name) == "Frame" for i in items(h) if self.solid_numbers(i) is not None]
             if not frame:
@@ -22134,10 +22151,11 @@ class _FillParts:
             corner = self.solids_box(solids)[0]
             for i in solids:
                 i.Position.Location = drawn[2].create_entity("IfcCartesianPoint", [a - b for a, b in zip(_cs_axes(i.Position)[3], corner)])
-            stands = [(h, _cs_placement(h.ObjectPlacement)) for h in free if h.is_a() == cls and self.solids_alike(items(h), solids)]
+            stands = [(h, _cs_placement(h.ObjectPlacement)) for h in free if h.is_a() == cls and self.solids_alike(items(h), solids, corners[h.id()])]
+            stands = [(h, at[:3] + [[a + b for a, b in zip(at[3], corners[h.id()])]]) for h, at in stands]
             if role == "casing" and n == 1:  # on the wall's own face, wherever that is
                 h = next((h for h, at in stands if at[3][1] < -self.u(1e-5) and self.stands_as(at, _cs_axes(None)[:3] + [[corner[0], at[3][1], corner[2]]])), None)
-                near = _cs_placement(h.ObjectPlacement)[3][1] if h is not None else None
+                near = next((at[3][1] for x, at in stands if x == h), None)
             else:
                 h = next((h for h, at in stands if self.stands_as(at, _cs_axes(None)[:3] + [corner])), None)
             if h is None:
@@ -23508,10 +23526,17 @@ class _RoomFinishes:
         return [(round(p[0] * s, 6) + 0.0, round(p[1] * s, 6) + 0.0) for p in pts]
 
 
+def _is_gross_space(e):
+    """Whether a space is for a storey's whole area, or a ship's berth, which holds other spaces."""
+    return str(getattr(e, "PredefinedType", None) or "") in ("GFA", "BERTH") or "GROSS" in (_ifc_text(getattr(e, "Name", None)) or "").upper().split()
+
+
 class _RoomParts:
     """A room that walls divide, and rooms that no wall parts any more (1.69.0, catalogue 1.60.0)."""
 
     PART_FILL = 0.5  # the share of a space that lies in a room for the space to be that room's
+    ARC_NEAR = 0.01  # m: how far an outline with arcs may lie from the walls' faces, read in straight pieces, and still fit them
+    OPEN_NEAR = 2.0  # m: how near a room's outline an open wall end is told of when the room does not close
 
     def room_topology(self, storey):
         """The topology of one storey as it stands, with its shapes, or None."""
@@ -23773,6 +23798,92 @@ class _RoomParts:
                 self.touch(c)
             if theirs:
                 self.notes.append("the %s of the joined room are of different types or cover only parts of it: each keeps the part it covered, and where the wall stood there is none" % ("floorings" if kind == "FLOORING" else "ceilings"))
+
+    def op_fit_spaces(self, op):
+        """Spaces drawn anew to the walls round them as they stand (1.166.0), as after a merge in which both sides moved walls of the
+        same room: each gets the outline inside the walls' faces that create_spaces would give it, between the heights it has, with
+        Qto_SpaceBaseQuantities measured on it and its boundaries made anew, and keeps its GlobalId, name, properties and all else.
+        All are looked at before anything is drawn, and refused with why when the room cannot be told (standing_room)."""
+        spaces = list({s.id(): s for s in self.elements(op)}.values())
+        read = {s.id(): self.room_space(s, "fit_spaces fits a room to its walls") for s in spaces}
+        for s in spaces:
+            if _is_gross_space(s):
+                raise DataspatiumError("%s is a storey's gross area, which holds the rooms and is not one of them, so it keeps its outline" % self.full_label(s))
+        self.join_now()
+        ctx, storeys, plans = self.bound_context(), {}, []
+        for s in spaces:
+            storey, prism, m = read[s.id()]
+            if storey.id() not in storeys:
+                topo = self.room_topology(storey)
+                rooms = topo["rooms"] + topo["courtyards"] if topo is not None else []
+                storeys[storey.id()] = (topo, rooms, {o.id(): (o, self.most_of(outline, rooms)) for o, outline in self.storey_outlines(storey) if not _is_gross_space(o)})
+            room = self.standing_room(s, prism[0], storey, *storeys[storey.id()])
+            plans.append((s, m, prism, self.room_inside(room, storey, ctx, prism[1], prism[2])))
+        same = []
+        for s, m, prism, poly in plans:
+            label, was = self.element_label(s), prism[0].area
+            self.unbounded.add(s.id())  # its boundaries are made anew at the end of apply
+            if any(self.is_second(b) for b in s.BoundedBy or ()):
+                self.second_level.add(s.id())
+            arced = self.arced(s)
+            if poly.symmetric_difference(prism[0]).area <= 1e-4 or arced and poly.boundary.hausdorff_distance(prism[0].boundary) <= self.ARC_NEAR:
+                poly = prism[0] if arced else poly  # its arcs stay, which the walls' outline has in straight pieces
+                before = self.floor_quantities(s)
+                # measured along its arcs when it was made, a little more or less than the straight pieces give: so it stays
+                if not arced or not before or any(abs(v.get("NetFloorArea", 0.0) * self.unit_scale("AREAUNIT") - was) > 0.005 * was for v in before):
+                    self.measure_space(s, poly, prism[2] - prism[1])
+                if self.floor_quantities(s) == before:
+                    same.append(label)
+                else:
+                    self.touch(s)
+                    self.notes.append("space %s fitted its walls already, %.2f m²; its quantities were not those of its outline and are measured anew" % (label, was))
+                continue
+            self.note_costs(s)
+            self.draw_space(s, m, prism, poly)
+            more = poly.area - was
+            self.notes.append("space %s was fitted to the walls round it: %.2f m² where it had %.2f m²%s" % (
+                label, poly.area, was, ", %.2f m² %s" % (abs(more), "more" if more > 0 else "less") if abs(more) >= 0.005 else ", another outline of the same area"))
+            covers = [c for c in self.coverings_of(s) if c.is_a("IfcCovering") and self.whole_of(c) is None and self.covering_kind(c) in self.ROOM_COVERINGS + ("CLADDING",)]
+            if covers and not any(c.id() in self.fitted for c in covers):
+                self.notes.append("%s of space %s keep%s the old outline: update_coverings with the space fits %s to it" % (
+                    _ifc_list(["covering %s" % self.element_label(c) for c in covers]), label, "s" if len(covers) == 1 else "", "it" if len(covers) == 1 else "them"))
+        if same:
+            self.notes.append("%d space%s fitted the walls already: %s" % (len(same), "" if len(same) == 1 else "s", ", ".join(same[:10])))
+
+    def floor_quantities(self, space):
+        """The numbers of a space's Qto_SpaceBaseQuantities, rounded as far as a file written by another program rounds them."""
+        return [{q.Name: float("%.6g" % q[3]) for q in r.RelatingPropertyDefinition.Quantities or () if len(q) > 3 and isinstance(q[3], (int, float))} for r in self.qto_rels(space, "Qto_SpaceBaseQuantities")]
+
+    @staticmethod
+    def most_of(outline, rooms):
+        """The index of the room of the topology that shares the most with an outline; None when none does."""
+        best = max(((outline.intersection(r["polygon"]).area, -k) for k, r in enumerate(rooms)), default=(0.0, 0)) if outline is not None else (0.0, 0)
+        return -best[1] if best[0] > 1e-6 else None
+
+    def standing_room(self, space, outline, storey, topo, rooms, homes):
+        """The one room of the topology that is a space's: the one it shares the most with, where they share more than half of the smaller of
+        the two, when no other space lies most in it and no further free room does so. Else an error that says why: nothing is guessed."""
+        label = self.full_label(space)
+        share = [outline.intersection(r["polygon"]).area for r in rooms]
+        k = homes.get(space.id(), (space, None))[1]
+        mine = [i for i, r in enumerate(rooms) if share[i] > self.PART_FILL * min(outline.area, r["polygon"].area)]
+        if k is None or k not in mine:
+            open_ends = [p for p in (topo or {}).get("dangles") or () if outline.boundary.distance(_topo_point(p)) <= self.OPEN_NEAR]
+            back = _cs_invert(_cs_placement(storey.ObjectPlacement)) if open_ends else None
+            at = ["(%.2f, %.2f)" % tuple(c * self.scale for c in _cs_at(back, (p[0] / self.scale, p[1] / self.scale, 0.0))[:2]) for p in open_ends[:6]]
+            unread = (topo or {}).get("unread") or 0
+            raise DataspatiumError("%s keeps its outline: the walls round it do not close a room%s. Close the walls, or draw a room separation line (create_separation_line), first" % (
+                label, "; wall ends stand open at %s" % ", ".join(at) if at else "; the app cannot read %d of the storey's walls" % unread if unread else ""))
+        def others(i):
+            return [o for o, home in homes.values() if home == i and o.id() != space.id()]
+        if others(k):
+            raise DataspatiumError("%s keeps its outline: the walls make one room of it and %s. Draw the wall that parted them, or make them one with join_spaces, first" % (
+                label, ", ".join("space %s" % self.element_label(o) for o in others(k)[:10])))
+        free = [i for i in mine if i == k or not others(i)]
+        if len(free) > 1:
+            raise DataspatiumError("%s keeps its outline: the walls now part it into %d rooms (%s m²), and which of them it is cannot be told. split_space gives each its space" % (
+                label, len(free), ", ".join("%.2f" % rooms[i]["polygon"].area for i in sorted(free, key=lambda i: -share[i]))))
+        return rooms[k]
 
     def lies_in(self, outline, room):
         """Whether the larger part of a space's outline lies in a room of the topology."""
@@ -28659,6 +28770,16 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
     Since 1.156.0 (catalogue 1.130.0):
         layers_to_parts {ids, layers: [{..., taper}]}: a slab that falls toward drains over a level underside, whose layer with taper true takes up the fall; create_slab and
         edit_element give such a slab a type with layers, without a layer set usage.
+
+    Since 1.166.0 (catalogue 1.140.0):
+        fit_spaces {ids}: rooms drawn anew to the walls round them as they stand, with their quantities and boundaries; refused when the walls do not close.
+
+    Since 1.165.0 (catalogue 1.139.0):
+        define_type, edit_fill_type {..., leaf_gap}: the gap under a door type's leaf, which only its form says; fill_type_facts reads it from there.
+        parts_to_fill takes a leaf that was raised in its own type, and keeps its gap. In IFC2X3 edit_fill_type keeps a door's panel depth too.
+
+    Since 1.164.0 (catalogue 1.138.0):
+        list_rooms says where each room lies and which doors and windows it has, and read_element where an element stands; create_element takes what it says.
 
     Since 1.163.0 (catalogue 1.137.0):
         set_library_information {name, description, version, date, publisher, location, license: {id, name, location}, project_library}: what a library's file says of itself,
@@ -45629,6 +45750,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
     DOOR_EXTRAS = {"transom_offset": "TransomOffset", "transom_thickness": "TransomThickness", "threshold_depth": "ThresholdDepth",
                    "threshold_thickness": "ThresholdThickness", "casing_depth": "CasingDepth", "casing_thickness": "CasingThickness"}
     TRANSOM_LEAST = 1.1  # metres: the lowest transom, over the leaf's handle
+    GAP_MOST = 0.1  # metres: the greatest gap under a door's leaf (leaf_gap, 1.165.0), which IFC has no name for, so that the form alone says it
     CASING = 0.02  # the depth of a casing when only its width is given
 
     def door_extras(self, op, operation, h, d, lt, fd):
@@ -45636,7 +45758,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         underside transom_offset above the floor and as thick as the lining when not given, with a light above it; the threshold as
         deep as the lining and THRESHOLD high when not given, none with threshold_thickness 0; the casings casing_thickness wide on
         both faces of the lining and casing_depth out from it, a sliding door's (1.79.0) on the face its leaf does not run along alone
-        (slide_extras). 0 takes a transom or the casings away."""
+        (slide_extras). 0 takes a transom or the casings away. leaf_gap (1.165.0) is the gap under the leaf, 0 when not given."""
         got = {k: _cs_num(op, k, 0.0) if op.get(k) is not None else None for k in self.DOOR_EXTRAS}
         for k, v in got.items():
             if v is not None and v < 0:
@@ -45674,7 +45796,78 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             if not max(0.01, least) - 1e-9 <= wide <= self.LINING_MAX or deep > 0.2:
                 raise DataspatiumError("casing_thickness must be %.3g to %g m for this lining and casing_depth at most 0.2 m" % (max(0.01, least), self.LINING_MAX))
             out.update(casing_depth=deep, casing_thickness=wide)
-        return out
+        gap = _cs_num(op, "leaf_gap", 0.0) if op.get("leaf_gap") is not None else 0.0
+        if not 0.0 <= gap <= self.GAP_MOST + 1e-9:
+            raise DataspatiumError("leaf_gap must be 0 to %g m" % self.GAP_MOST)
+        if gap and self.leaf_boxes(operation, 1.0, h, d, lt, fd, out)[0][1][2] - thick - gap < 0.05:
+            raise DataspatiumError("leaf_gap %g m leaves nothing of the leaf of a door %g m high" % (gap, h))
+        return dict(out, leaf_gap=gap)
+
+    def leaf_boxes(self, operation, w, h, d, lt, fd, more):
+        """Where the leaves of a door stand that define_type draws, the one at x = 0 first: [(least, greatest) x, y and z in metres], from the threshold's top (more is
+        door_extras' answer, or what a type states of the same)."""
+        slides = "SLIDING" in operation
+        side, y = (lt, -fd) if slides else (self.PANEL_X, d - fd)
+        at, thick = (more["transom_offset"], more["transom_thickness"]) if more["transom_thickness"] else (None, None)
+        top = h - side if at is None else at if slides else at + thick / 2.0 - side
+        foot, wide = more["threshold_thickness"] or 0.0, w - 2.0 * side
+        spans = [(side, side + wide / 2.0 - 0.001), (w - side - wide / 2.0 + 0.001, w - side)] if "DOUBLE_DOOR" in operation else [(side, w - side)]
+        return [((a, y, foot), (b, y + fd, top)) for a, b in spans]
+
+    def raise_leaves(self, rep, operation, w, h, d, lt, fd, more, into=None):
+        """The leaves of a door's body raised by leaf_gap from the threshold, or from the floor without one, and as much lower (1.165.0). The handles and the leaves' tops stay."""
+        if not more["leaf_gap"]:
+            return
+        for low, high in self.leaf_boxes(operation, w, h, d, lt, fd, more):
+            for i in rep.Items:
+                if self.solid_numbers(i) is not None and self.box_is(self.solids_box([i]), low, high):
+                    x, y, z = _cs_axes(i.Position)[3]
+                    to = tuple(round(c, 9) for c in (x, y, z + self.u(more["leaf_gap"])))
+                    if into is None:
+                        self.set_point(self.own(i, "Position"), "Location", to)
+                    else:
+                        i.Position.Location = into.create_entity("IfcCartesianPoint", to)
+                    i.Depth = float(i.Depth) - self.u(more["leaf_gap"])
+                    break
+            else:
+                raise DataspatiumError("this version of IfcOpenShell draws no leaf where one is expected, so leaf_gap cannot be drawn")
+
+    def box_is(self, box, low, high):
+        """Whether a box in the model's unit is the one from low to high, in metres, within a tenth of a millimetre."""
+        return max(abs(a * self.scale - b) for p, q in zip(box, (low, high)) for a, b in zip(p, q)) <= 1e-4
+
+    def leaf_gap_of(self, t, facts):
+        """The gap under the leaves of a door type, in metres from the threshold's top, else from the opening's underside, read from its form (1.165.0), whether it is one
+        body or made of parts; None when the leaves do not stand where define_type draws them for what the type states, so that it is not known."""
+        foot = 0.0 if facts["threshold_thickness"] is None and self.m.schema == "IFC2X3" else facts["threshold_thickness"]
+        d, lt, fd = facts["lining_depth"], facts["lining_thickness"], facts["frame_depth"]
+        if None in (foot, d, lt, fd) or facts["operation"] not in self.DOOR_OPERATIONS:
+            return None
+        import ifcopenshell.util.element as el
+        boxes = []
+        for source, at in [(h, _cs_placement(h.ObjectPlacement)) for h in self.own_parts(t)] or [(None, None)]:
+            source = t if source is None else el.get_type(source)
+            for m in getattr(source, "RepresentationMaps", None) or ():
+                if self.is_plan(m.MappedRepresentation):
+                    continue
+                if not self.stands_as(_cs_axes(m.MappingOrigin), _cs_axes(None)) or at is not None and not self.stands_as(at[:3] + [[0.0, 0.0, 0.0]], _cs_axes(None)):
+                    return None
+                for i in m.MappedRepresentation.Items:
+                    if self.solid_numbers(i) is not None:
+                        boxes.append([[a + b for a, b in zip(p, at[3] if at is not None else (0.0, 0.0, 0.0))] for p in self.solids_box([i])])
+        w, h = facts["width"], facts["height"]
+        if w is None or h is None:  # no door of the type says it: the lining does
+            whole = [b for b in boxes if abs(b[0][0]) * self.scale < 1e-4 and abs(b[0][2]) * self.scale < 1e-4]
+            if not whole:
+                return None
+            w, h = (max(b[1][k] for b in whole) * self.scale for k in (0, 2))
+        if foot and not any(abs(b[0][2]) * self.scale < 1e-4 and abs(b[1][2] * self.scale - foot) < 1e-4 for b in boxes):
+            return None  # the threshold is not the one it states
+        gaps = set()
+        for low, high in self.leaf_boxes(facts["operation"], w, h, d, lt, fd, dict(facts, threshold_thickness=foot)):
+            got = [round(b[0][2] * self.scale - foot, 5) + 0.0 for b in boxes if self.box_is(b, (low[0], low[1], b[0][2] * self.scale), high)]
+            gaps.add(got[0] if len(got) == 1 and 0.0 <= got[0] <= self.GAP_MOST else None)
+        return gaps.pop() if len(gaps) == 1 else None
 
     def door_extra_facts(self, t):
         """A door type's transom, threshold and casings as it states them (DOOR_EXTRAS), in metres, None for what it does not state."""
@@ -45808,7 +46001,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         the type's coordinates: x across the opening from 0 to the width, z up from the floor, and the lining from y = 0 to the lining
         depth with the panel at its far side, flush with y = depth, so that the door opens toward +y; a *_LEFT door has its hinges at
         x = 0, on the left as seen in the direction it opens. The threshold fills the lining's depth, and a transom with a light above
-        it and casings come only when they are asked for (door_extras)."""
+        it and casings come only when they are asked for (door_extras). leaf_gap raises the leaves' undersides (raise_leaves)."""
         operation = str(op.get("operation") or "SINGLE_SWING_LEFT").strip().upper()
         unknown = operation == "NOTDEFINED"  # 1.67.0: how the leaf moves is not known, and the type says so; drawn closed, as a swinging one is
         if operation not in self.DOOR_OPERATIONS:
@@ -45828,6 +46021,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         rep = self.door_body(operation, w, h, d, lt, fd, more, self.body())
         if "SLIDING" in operation:
             self.slide_extras(rep, d, fd, more["transom_offset"] if more["transom_thickness"] else None)
+        self.raise_leaves(rep, operation, w, h, d, lt, fd, more)
         if not held["ThresholdThickness"]:  # IFC2X3 takes no threshold 0 high, so there none is stated
             held.update({"ThresholdDepth": None} if self.m.schema == "IFC2X3" else {"ThresholdThickness": 0.0})
         how = "NOTDEFINED" if unknown else "SLIDING" if "SLIDING" in operation else "DOUBLE_ACTING" if "DOUBLE_SWING" in operation else "SWINGING"
@@ -45879,7 +46073,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
 
     def fill_lining(self, t, kind):
         """A door or window type's lining as it states it: {depth, thickness, frame_depth} in metres, each None when not stated; the
-        frame's depth is the lining's depth less the panel's offset in it (LiningToPanelOffsetY), as define_type writes it."""
+        frame's depth is the lining's depth less the panel's offset in it (LiningToPanelOffsetY), as define_type writes it, and of a door in IFC2X3 the panel's own."""
         import ifcopenshell.util.element as el
         lining = next((p for p in (getattr(t, "HasPropertySets", None) or ()) if p.is_a() in ("IfcDoorLiningProperties", "IfcWindowLiningProperties")), None)
         if lining is not None:
@@ -45889,12 +46083,16 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         num = lambda v: float(v) * self.scale if isinstance(v, (int, float)) and not isinstance(v, bool) else None  # noqa: E731
         depth, thick, offset = num(values.get("LiningDepth")), num(values.get("LiningThickness")), num(values.get("LiningToPanelOffsetY"))
         frame = round(depth - offset, 9) if depth is not None and offset is not None and depth - offset > 1e-9 else None
+        if frame is None and kind == "door" and self.m.schema == "IFC2X3":  # which has no LiningToPanelOffsetY: the panel says it (1.165.0)
+            deep = [num(p.PanelDepth) for p in (getattr(t, "HasPropertySets", None) or ()) if p.is_a("IfcDoorPanelProperties")]
+            frame = round(deep[0], 9) if deep and deep[0] else None
         return {"depth": depth, "thickness": thick, "frame_depth": frame}
 
     def fill_type_facts(self, t):
         """What edit_fill_type reads of a door or window type, in metres: {kind, operation or partitioning, width, height (None when
         neither this change set nor an occurrence gives them), lining_depth, lining_thickness, frame_depth, occurrences}, and of a door
-        type DOOR_EXTRAS (1.72.0; None for what it has not); None for any other entity. A client shows it as the door's or window's lining and panels."""
+        type DOOR_EXTRAS (1.72.0; None for what it has not) and leaf_gap (1.165.0; read from the form, None when that is not one it can be read from); None for any other
+        entity. A client shows it as the door's or window's lining and panels."""
         kind = self.FILL_TYPES.get(t.is_a())
         if kind is None:
             return None
@@ -45908,13 +46106,14 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         out["operation" if kind == "door" else "partitioning"] = str(getattr(t, attribute, None) or "") or None
         if kind == "door":
             out.update(self.door_extra_facts(t))
+            out["leaf_gap"] = self.leaf_gap_of(t, out)
         return out
 
     def op_edit_fill_type(self, op):
         """A door or window type's lining and panels changed in place, keeping its GlobalId: a door's operation (OperationType) or a
         window's partitioning (PartitioningType; OperationType in IFC2X3), the lining's depth and thickness and the panels' or
-        frames' depth, and a door's transom, threshold and casings (DOOR_EXTRAS), each kept as the type states it when not given (else
-        define_type's). The type's geometry is made anew in its
+        frames' depth, and a door's transom, threshold and casings (DOOR_EXTRAS) and the gap under its leaf (leaf_gap, which its form says, 1.165.0), each kept as the type
+        has it when not given (else define_type's). The type's geometry is made anew in its
         Body map, which its doors or windows map, and its lining and panel properties are written anew; the doors and windows of the
         type stay flush with the face of the wall they stand at, so a deeper lining reaches further into the wall. width and height
         are only for a type without doors or windows whose size this change set does not know; otherwise they come from them."""
@@ -45928,8 +46127,8 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         other = "partitioning" if kind == "door" else "operation"
         if op.get(other) is not None:
             raise DataspatiumError("a %s type takes %s, not %s" % (kind, "operation" if kind == "door" else "partitioning", other))
-        keys = ("operation" if kind == "door" else "partitioning", "lining_depth", "lining_thickness", "frame_depth") + (tuple(self.DOOR_EXTRAS) if kind == "door" else ())
-        wrong = [k for k in self.DOOR_EXTRAS if op.get(k) is not None and k not in keys]
+        keys = ("operation" if kind == "door" else "partitioning", "lining_depth", "lining_thickness", "frame_depth") + ((*self.DOOR_EXTRAS, "leaf_gap") if kind == "door" else ())
+        wrong = [k for k in (*self.DOOR_EXTRAS, "leaf_gap") if op.get(k) is not None and k not in keys]
         if wrong:
             raise DataspatiumError("a window type has no %s; they are a door type's" % ", ".join(wrong))
         if not any(op.get(k) is not None for k in keys):
@@ -45949,6 +46148,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
                 merged["threshold_depth"] = None  # as deep as the lining, also when that changes
             if self.m.schema == "IFC2X3" and facts["lining_depth"] is not None and facts["threshold_thickness"] is None:
                 merged["threshold_thickness"] = 0.0  # IFC2X3 cannot say 0
+            merged["leaf_gap"] = facts["leaf_gap"]
         merged.update({k: v for k, v in given.items() if v is not None})
         merged = {k: v for k, v in merged.items() if v is not None}
         old_depth = facts["lining_depth"] or 0.0
@@ -45956,6 +46156,8 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         sizes = self.fill_parts(merged, w, d)
         if kind == "door":
             self.door_extras(merged, str(merged.get("operation") or "SINGLE_SWING_LEFT").strip().upper(), h, d, *sizes)
+        if kind == "door" and facts["leaf_gap"] is None and op.get("leaf_gap") is None and any(not self.is_plan(m.MappedRepresentation) for m in t.RepresentationMaps or ()):
+            self.notes.append("the form of type %s does not say how far its leaf is above the threshold or the floor, so it is drawn with no gap there; give leaf_gap when it has one" % _ifc_text(t.Name))
         # The old lining and panel properties go; the geometry functions write them anew.
         import ifcopenshell.util.element as el
         defs = [p for p in (getattr(t, "HasPropertySets", None) or ()) if p.is_a() in self.FILL_DEFINITIONS]
@@ -56782,6 +56984,7 @@ def facts(model, digits=3):
 # ---- reading a model (1.143.0) ------------------------------------------------------------------------------------------------
 READ_MOST = 200  # the most elements or rooms one answer lists
 READ_REFS = 20  # the most elements named of one relationship, and of one class in a room
+READ_CORNERS = 60  # the most corners given of a room
 READ_SETS = 40  # the most property sets, and the most values of one set, that read_element gives
 READ_TEXT = 300  # the longest text given whole
 
@@ -56967,6 +57170,8 @@ def read_element(model, id=None, ref=None):
         "documents" (1.160.0: {"count", "documents": the first 20, each with its name, identification, location, description, revision and
         valid_until}), "tasks" ({"count", "tasks": the 20 latest tasks and logbook entries about it, each with its kind, schedule, status,
         completion, 0 to 1, start, finish, actual_start and actual_finish}) and, of an IfcTask, "task" (the same, and the "elements" it is about)
+        "place" (1.164.0), of what stands somewhere: {"storey", "at" [x, y], "z" (above the storey), "rotation" (degrees counter-clockwise, None when it
+        does not stand upright), "box" {"min", "max"} (the lowest and highest [x, y, z] of its shape, None without one)}, in metres in the storey's plane, as the steps take them
 
     Long texts and lists are cut, and at most 40 sets with 40 values each are given; "cut" says so."""
     if (ref if id is None else id) is None:
@@ -57016,15 +57221,55 @@ def read_element(model, id=None, ref=None):
     out["tasks"] = {"count": len(tasks), "tasks": tasks[:READ_REFS]}
     if e.is_a("IfcTask"):
         out["task"] = _read_task(r, e, elements=True)
+    place = _read_place(model, e, box=True, reader=r)
+    if place is not None:
+        out["place"] = place
+    return out
+
+
+def _read_floor(model, storey):
+    """The way from the model's coordinates, in metres, into a storey's plane, where the steps count from; the model's own without a storey (1.164.0)."""
+    frame = _cs_placement(storey.ObjectPlacement) if storey is not None and storey.ObjectPlacement is not None else None
+    if frame is None:
+        return tuple
+    k, (x, y, z, o) = _read_unit(model), frame
+
+    def into(p):
+        d = [p[i] - o[i] * k for i in range(3)]
+        return tuple(sum(a[i] * d[i] for i in range(3)) for a in (x, y, z))
+    return into
+
+
+def _read_place(model, e, box=False, reader=None):
+    """Where an element or a room stands, as read_element says it, with `box` the bounds of its shape or of its parts' when it has none itself.
+    None for what stands nowhere, and for a storey, which the others are counted from (1.164.0)."""
+    if not e.is_a("IfcProduct") or getattr(e, "ObjectPlacement", None) is None or e.is_a("IfcBuildingStorey"):
+        return None
+    frame = _cs_placement(e.ObjectPlacement)
+    if frame is None:
+        return None
+    k, storey = _read_unit(model), (reader or _Reader(model)).storey(e)
+    into = _read_floor(model, storey)
+    o = into([v * k for v in frame[3]])
+    toward = into([frame[3][i] * k + frame[0][i] for i in range(3)])
+    level = math.hypot(toward[0] - o[0], toward[1] - o[1]) > 1e-6
+    out = {"storey": _read_text(_ifc_text(storey.Name)) if storey is not None else None, "at": [round(o[0], 3) + 0.0, round(o[1], 3) + 0.0], "z": round(o[2], 3) + 0.0,
+           "rotation": round(math.degrees(math.atan2(toward[1] - o[1], toward[0] - o[0])) % 360.0, 2) % 360.0 if level else None}
+    if box:
+        parts = [e] if getattr(e, "Representation", None) is not None else [x for r in getattr(e, "IsDecomposedBy", None) or () for x in r.RelatedObjects or () if getattr(x, "Representation", None) is not None][:50]
+        points = [into(p) for b in _read_bodies(model, parts)[0].values() for p in b.tri.reshape(-1, 3).tolist()]
+        out["box"] = {"min": [round(min(p[i] for p in points), 3) + 0.0 for i in range(3)], "max": [round(max(p[i] for p in points), 3) + 0.0 for i in range(3)]} if points else None
     return out
 
 
 def list_rooms(model, storey=None, contents=False, limit=50, offset=0):
     """The rooms (IfcSpace) of a model, or of one storey (1.143.0): {"count", "rooms": [{"id", "global_id", "name", "long_name",
-    "storey", "predefined_type", "area" (m²: the quantity, else measured on the shape), "height" (m), "contents"}], "more"}, at most `limit`
-    (200) from `offset`, by storey and name. With `contents`, the shapes are read, and "contents" says what lies in each room, by class:
-    {class: {"count", "elements": [{"id", "global_id", "ifc_class", "name"}] (20 at the most)}}: what the file places in the room, and what else has the middle of its shape there. What bounds the
-    rooms (walls, slabs, roofs, doors, windows, columns, beams, coverings) is only among it when the file places it in the room. "unread" counts the shapes that could not be read."""
+    "storey", "predefined_type", "area" (m²: the quantity, else measured on the shape), "height" (m), "outline", "floor", "contents"}], "more"}, at most `limit`
+    (200) from `offset`, by storey and name. "outline" is the room's corners [x, y] (60 at the most) and "floor" its lowest point above the storey, in metres in
+    the storey's plane as the steps take them, None when its shape cannot be read (1.164.0). With `contents`, "contents" says what lies in each room, by class:
+    {class: {"count", "elements": [{"id", "global_id", "ifc_class", "name"}] (20 at the most)}}: what the file places in the room, and what else has the middle of its shape there, and
+    the doors and windows in its walls (1.164.0): those the file's room boundaries name and, of a door or window that none names, those with the room in front of them or behind them. What else bounds
+    the rooms (walls, slabs, roofs, columns, beams, coverings) is only among it when the file places it in the room. "unread" counts the shapes that could not be read."""
     limit, offset = _read_window(limit, offset)
     r = _Reader(model)
     names = [_ifc_text(s.Name) or "" for s in model.by_type("IfcBuildingStorey")]
@@ -57045,8 +57290,7 @@ def list_rooms(model, storey=None, contents=False, limit=50, offset=0):
 
     def quantity(e, *keys):
         return next((quantities[e.id()][k] for k in keys if quantities[e.id()].get(k)), None)
-    measured = [e for _, e in shown if contents or quantity(e, "NetFloorArea", "GrossFloorArea") is None]
-    bodies, unread = _read_bodies(model, measured)
+    bodies, unread = _read_bodies(model, [e for _, e in shown])
     lying = {}
     if contents and bodies:
         bounding = ("IfcWall", "IfcSlab", "IfcRoof", "IfcDoor", "IfcWindow", "IfcColumn", "IfcBeam", "IfcCovering", "IfcCurtainWall", "IfcFeatureElement", "IfcFooting", "IfcPile", "IfcMember", "IfcPlate")
@@ -57061,7 +57305,13 @@ def list_rooms(model, storey=None, contents=False, limit=50, offset=0):
                 if room.lo <= z <= room.hi and room.box[0] <= b.at[0] <= room.box[2] and room.box[1] <= b.at[1] <= room.box[3] and room.cut(min(max(z, room.lo + 0.05), room.hi - 0.05)).covers(shapely.Point(b.at)):
                     lying.setdefault(i, []).append(b.e)
                     break
-    out = []
+    if contents and shown:
+        fills, missed = _read_room_fills(model, [e for _, e in shown], bodies)
+        unread += missed
+        for i, found in fills.items():
+            named = {x.id() for x in placed.get(i, [])}
+            lying.setdefault(i, []).extend(x for x in found if x.id() not in named)
+    out, planes = [], {}
     for s, e in shown:
         b = bodies.get(e.id())
         area, height = quantity(e, "NetFloorArea", "GrossFloorArea"), quantity(e, "Height", "FinishCeilingHeight", "NetHeight", "GrossHeight")
@@ -57070,7 +57320,16 @@ def list_rooms(model, storey=None, contents=False, limit=50, offset=0):
         if height is None and b is not None:
             height = b.height
         row = {**r.name(e), "long_name": _read_text(_ifc_text(getattr(e, "LongName", None))), "predefined_type": _ifc_text(getattr(e, "PredefinedType", None) or getattr(e, "InteriorOrExteriorSpace", None)),
-               "storey": _read_text(_ifc_text(s.Name)) if s is not None else None, "area": round(area, 2) if area is not None else None, "height": round(height, 3) if height is not None else None}
+               "storey": _read_text(_ifc_text(s.Name)) if s is not None else None, "area": round(area, 2) if area is not None else None, "height": round(height, 3) if height is not None else None,
+               "outline": None, "floor": None}
+        section = b.cut(b.lo + min(0.5, b.height / 2)) if b is not None else None
+        if section is not None and not section.is_empty:
+            on = s.id() if s is not None else 0
+            if on not in planes:
+                planes[on] = _read_floor(model, s)
+            into = planes[on]
+            row["outline"] = [[round(v, 2) + 0.0 for v in into((x, y, b.lo))[:2]] for x, y in _read_outline(section)[:READ_CORNERS]]
+            row["floor"] = round(into((b.at[0], b.at[1], b.lo))[2], 3) + 0.0
         if contents:
             by = {}
             for x in placed.get(e.id(), []) + lying.get(e.id(), []):
@@ -57078,6 +57337,55 @@ def list_rooms(model, storey=None, contents=False, limit=50, offset=0):
             row["contents"] = {k: r.many(by[k]) for k in sorted(by)}
         out.append(row)
     return {"count": len(rooms), "rooms": out, "more": max(0, len(rooms) - offset - limit), "unread": unread}
+
+
+def _read_outline(section):
+    """The corners of a body's section, of its largest part, without the hair's width that lies round it (_SuspectBody._cut) and without corners that turn nothing."""
+    whole = max(getattr(section, "geoms", [section]), key=lambda g: g.area)
+    less = whole.buffer(-0.01, join_style=2)
+    less = max(getattr(less, "geoms", [less]), key=lambda g: g.area)
+    return (whole if less.is_empty else less).simplify(0.002).exterior.coords[:-1]
+
+
+def _read_room_fills(model, rooms, bodies):
+    """The doors and windows in the walls of some rooms, by the room's id, and how many shapes could not be read: those that boundaries of rooms name, and of
+    the others those that have the room within 0.7 m of their middle, in front of them or behind them (1.164.0). Only the shapes of those placed near one of the
+    rooms are read, or at the origin of the model or of a storey, as a shape drawn in the model's coordinates is: in a large model that is most of the time."""
+    import shapely
+    found, named = {e.id(): {} for e in rooms}, set()
+    for r in model.by_type("IfcRelSpaceBoundary"):
+        e, room = r.RelatedBuildingElement, r.RelatingSpace
+        if e is not None and room is not None and room.is_a("IfcSpace") and (e.is_a("IfcDoor") or e.is_a("IfcWindow")):
+            named.add(e.id())
+            if room.id() in found:
+                found[room.id()][e.id()] = e
+    loose = [e for c in ("IfcDoor", "IfcWindow") for e in model.by_type(c) if e.id() not in named and getattr(e, "ObjectPlacement", None) is not None]
+    k = _read_unit(model) if loose and bodies else 1.0
+    origins = [(0.0, 0.0, 0.0)] + [tuple(f[3]) for f in (_cs_placement(s.ObjectPlacement) for s in model.by_type("IfcBuildingStorey") if s.ObjectPlacement is not None) if f is not None]
+    boxes = [(x.box[0] - 5, x.box[1] - 5, x.lo - 3, x.box[2] + 5, x.box[3] + 5, x.hi + 3) for x in bodies.values()]
+
+    def near_by(e):
+        frame = _cs_placement(e.ObjectPlacement)
+        if frame is None or any(math.dist(frame[3], o) * k < 1e-3 for o in origins):
+            return True
+        x, y, z = (v * k for v in frame[3])
+        return any(b[0] <= x <= b[3] and b[1] <= y <= b[4] and b[2] <= z <= b[5] for b in boxes)
+    fills, unread = _read_bodies(model, [e for e in loose if near_by(e)]) if loose and bodies else ({}, 0)
+    for b in fills.values():
+        frame = _cs_placement(b.e.ObjectPlacement)
+        n = frame[1] if frame is not None else None  # across the wall, as IFC lays a door and a window
+        if n is None or math.hypot(n[0], n[1]) < 0.5:
+            continue
+        z = (b.lo + b.hi) / 2
+        near = [(i, x) for i, x in bodies.items() if x.lo - 0.05 <= z <= x.hi + 0.05 and x.box[0] - 0.7 <= b.at[0] <= x.box[2] + 0.7 and x.box[1] - 0.7 <= b.at[1] <= x.box[3] + 0.7]
+        for side in (1.0, -1.0) if near else ():
+            for far in range(1, 15):  # out through the wall
+                p = shapely.Point(b.at[0] + side * n[0] * 0.05 * far, b.at[1] + side * n[1] * 0.05 * far)
+                room = next((i for i, x in near if x.box[0] <= p.x <= x.box[2] and x.box[1] <= p.y <= x.box[3] and x.cut(min(max(z, x.lo + 0.05), x.hi - 0.05)).covers(p)), None)
+                if room is not None:
+                    found[room][b.e.id()] = b.e
+                    break
+    return {i: sorted(x.values(), key=lambda e: e.id()) for i, x in found.items()}, unread
 
 
 def _read_bodies(model, elements):
@@ -57311,7 +57619,7 @@ class _Suspects:
 
     def _is_gross(self, e):
         """A space for a storey's whole area, which holds the others."""
-        return str(getattr(e, "PredefinedType", None) or "") in ("GFA", "BERTH") or "GROSS" in (_ifc_text(getattr(e, "Name", None)) or "").upper().split()
+        return _is_gross_space(e)
 
     def _outside(self, e):
         for a in ("PredefinedType", "InteriorOrExteriorSpace"):

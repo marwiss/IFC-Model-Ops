@@ -11,9 +11,9 @@
     ifc-model-ops ops --reads [--json]                 what only reads, under the names the catalogue gives it
     ifc-model-ops find_elements <in.ifc> [--class C] [--name TEXT] [--storey S] [--type TEXT] [--limit N] [--offset N]
                                                        the elements by class, name, storey and type
-    ifc-model-ops read_element <in.ifc> <id>           one element's attributes, properties, quantities and relationships
+    ifc-model-ops read_element <in.ifc> <id>           one element's attributes, properties, quantities, relationships and place
     ifc-model-ops list_rooms <in.ifc> [--storey S] [--contents] [--limit N] [--offset N]
-                                                       the rooms with their area and height, and what lies in them
+                                                       the rooms with area, height and outline, and what lies in them
     ifc-model-ops suspect_classes <in.ifc> [--rule R]... [--limit N]
                                                        what seems to have the wrong class
     ifc-model-ops read_library_information <in.ifc>               what a library's file says of itself: version, date, publisher, address, license
@@ -652,7 +652,7 @@ def parser():
     f.add_argument("--name", help="a part of the name")
     f.add_argument("--storey", help="the whole name of a storey")
     f.add_argument("--type", "--type-name", dest="type_name", help="a part of the type's name")
-    e = sub.add_parser("read_element", aliases=["read"], help="print what an IFC file says of one element: attributes, properties, quantities, relationships", epilog=ATTRIBUTION)
+    e = sub.add_parser("read_element", aliases=["read"], help="print what an IFC file says of one element: attributes, properties, quantities, relationships and place", epilog=ATTRIBUTION)
     e.add_argument("model", help="the IFC file to read")
     e.add_argument("id", help="the element's STEP id or GlobalId")
     r = sub.add_parser("list_rooms", aliases=["rooms"], help="list the rooms of an IFC file", epilog=ATTRIBUTION)
