@@ -215,7 +215,7 @@ class CompareTest(Versions):
                     core.compare_versions(a, a, whole=True)
             finally:
                 setattr(ue, name, kept)
-        with mock.patch("ifcopenshell.util.unit.calculate_unit_scale", side_effect=ValueError("no such unit")):
+        with mock.patch("ifcopenshell.util.unit.get_unit_scale", side_effect=ValueError("no such unit")):
             for read in (core.georeference_report, core.facts):
                 with self.subTest(read.__name__), self.assertRaisesRegex(core.ModelOpsError, "LENGTHUNIT cannot be read"):
                     read(arch)
