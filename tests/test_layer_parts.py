@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Walls of layers built up in parts and taken back to layers, 1.134.0; walls that lean, 1.151.0."""
+"""Walls of layers built up in parts and taken back to layers, 1.134.0; walls that lean or curve, 1.151.0."""
 import importlib.util
 import os
 import sys
@@ -35,7 +35,9 @@ def state(w):
     """What a wall is that has to come back: its body, usage, openings and quantities, in metres."""
     s = ifcopenshell.util.unit.calculate_unit_scale(w.file)
     form = core._cs_wall_body(w)
+    arc = [round(c * s, 6) for p in form["arc"]["parts"] for c in (*p[1], p[2])] if form["arc"] is not None else None
     form = {k: [round(c * s, 6) for c in (v if isinstance(v, tuple) else (v,))] for k, v in form.items() if k != "arc"}
+    form["arc"] = arc
     usage = el.get_material(w, should_inherit=False)
     usage = (usage.is_a(), usage.ForLayerSet.id(), usage.LayerSetDirection, usage.DirectionSense, round(usage.OffsetFromReferenceLine * s, 6)) if usage is not None else None
     reps = [(r.RepresentationIdentifier, r.RepresentationType, [i.is_a() for i in r.Items]) for r in w.Representation.Representations]
@@ -272,6 +274,71 @@ class LayerPartsTest(unittest.TestCase):
         going = parts(w)[0]
         run(model, {"tool": "transform_elements", "ids": [going.GlobalId], "dx": 0, "dy": 0.05})
         refused(self, model, "do not fill the layer as it was built", {"tool": "parts_to_layers", "ids": [w.GlobalId]})
+
+    def test_a_wall_that_curves(self):
+        """Its layers are rings of it, its sheets as wide along them as said, its window goes through them, and it comes back as it was, whichever way it runs."""
+        rules = [{"layer": n, "as": "sheet"} for n in (1, 3, 4, 5)] + [{"layer": 2, "as": "sheet", "width": 1.2}]
+        for schema, unit, bulge, face in (("IFC2X3", "METRE", 2, "left"), ("IFC4", "METRE", -2, "right"), ("IFC4", "MILLIMETRE", 2, "right"), ("IFC4X3", "METRE", -1, "left")):
+            with self.subTest(schema, unit=unit, bulge=bulge, face=face):
+                model = house(schema)
+                if unit == "MILLIMETRE":
+                    run(model, {"tool": "set_units", "length": "mm", "convert": True})
+                far = [4, 0] if face == "left" else [0, 0]
+                cs = run(model, TYPE, layered([4 - far[0], 0], far, name="W", through=[2, bulge]), WINDOW)
+                guid = cs.refs["new-2"].GlobalId
+                w = model.by_guid(guid)
+                run(model, {"tool": "compute_quantities", "ids": [guid]})
+                before, volume, net = state(w), measure(w)[0], quantity(w, "NetVolume")
+                long = quantity(w, "Length") * ifcopenshell.util.unit.calculate_unit_scale(model)
+                cs = run(model, dict(UP, ids=[guid], layers=rules))
+                w = model.by_guid(guid)
+                self.assertEqual({r.RepresentationIdentifier for r in w.Representation.Representations}, {"Axis", "FootPrint", "Reference"})
+                self.assertEqual((state(w)[1], state(w)[2]), (before[1], None))
+                self.assertEqual(rule_errors(model), [])
+                self.assertAlmostEqual(sum(measure(p)[0] for p in parts(w)) / volume, 1.0, 2)
+                run(model, {"tool": "compute_quantities", "ids": [guid] + [p.GlobalId for p in parts(w)]})
+                self.assertEqual({k: v for k, v in before[5].items() if "Volume" not in k}, state(w)[5])
+                self.assertAlmostEqual(sum(quantity(p, "NetVolume") for p in parts(w)), net, 5)
+                sheets = [p for p in parts(w) if material(p) == "Gypsum"]
+                self.assertIn(len(sheets), (int(long / 1.2), int(long / 1.2) + 1, int(long / 1.2) + 2))
+                widest = max(quantity(p, "GrossArea") for p in sheets)
+                self.assertAlmostEqual(widest, 1.2 * before[1]["height"][0], 5)
+                run(model, {"tool": "transform_elements", "ids": [guid], "dx": 2, "dy": 1}, {"tool": "rotate_elements", "ids": [guid], "angle": 90, "about": [3, 1]})
+                run(model, {"tool": "rotate_elements", "ids": [guid], "angle": -90, "about": [3, 1]}, {"tool": "transform_elements", "ids": [guid], "dx": -2, "dy": -1})
+                run(model, {"tool": "parts_to_layers", "ids": [guid]})
+                w = model.by_guid(guid)
+                self.assertEqual(parts(w), [])
+                self.assertAlmostEqual(measure(w)[0], volume, 6)
+                run(model, {"tool": "compute_quantities", "ids": [guid]})
+                self.assertEqual(state(w)[:5], before[:5])
+                self.assertEqual({k: round(v, 3) for k, v in state(w)[5].items()}, {k: round(v, 3) for k, v in before[5].items()})
+                self.assertEqual(rule_errors(model), [])
+
+    def test_a_curved_wall_in_a_corner(self):
+        """Joined to a straight wall in a mitre its layers end on the mitre; a frame, and a part that has been moved, are refused."""
+        model = house("IFC4")
+        cs = run(model, TYPE, layered([0, 0], [4, 0], through=[2, 1]), layered([4, 0], [4, 4]), {"tool": "join_walls", "ids": ["new-2", "new-3"], "join": "mitre"})
+        refused(self, model, "at a slant", dict(UP, ids=[cs.refs["new-2"].GlobalId], layers=[{"layer": 1, "as": "none"}]))  # its mitre is cut off by a plane
+        model = house("IFC4")
+        cs = run(model, TYPE, layered([0, 0], [4, 0], through=[2, 1]), layered([4, 0], [7, 0]), {"tool": "join_walls", "ids": ["new-2", "new-3"], "join": "mitre"})
+        w = cs.refs["new-2"]
+        guid, was = w.GlobalId, state(w)
+        form = core._ChangeSet(model).wall_form(w)
+        self.assertNotAlmostEqual(*form["arc"]["to"], 3)
+        run(model, {"tool": "compute_quantities", "ids": [guid]})
+        net = quantity(w, "NetVolume")
+        refused(self, model, "is curved, and the studs", dict(UP, ids=[guid]))
+        run(model, dict(UP, ids=[guid], layers=[{"layer": n, "as": "sheet", "width": 0.6} for n in range(1, 6)]))
+        run(model, {"tool": "compute_quantities", "ids": [p.GlobalId for p in parts(w)]})
+        self.assertAlmostEqual(sum(quantity(p, "NetVolume") for p in parts(w)), net, 5)
+        self.assertEqual(rule_errors(model), [])
+        kept = model.to_string()
+        run(model, {"tool": "parts_to_layers", "ids": [guid]})
+        self.assertEqual(state(model.by_guid(guid))[1:4], was[1:4])
+        model = ifcopenshell.file.from_string(kept)
+        w = model.by_guid(guid)
+        run(model, {"tool": "transform_elements", "ids": [parts(w)[2].GlobalId], "dx": 0, "dy": 0.002})
+        refused(self, model, "do not fill the layer", {"tool": "parts_to_layers", "ids": [guid]})
 
 
 def collections(items):
