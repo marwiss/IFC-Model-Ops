@@ -43,7 +43,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.150.0"
+__version__ = "1.151.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1901,11 +1901,15 @@ def _cs_wall_solid(item):
 
 def _cs_kept_form(element):
     """The form of an upright straight wall that layers_to_parts has built up in parts (1.134.0), as _cs_wall_solid gives a body's: from its FootPrint, one
-    closed IfcPolyline of four corners, and its Box, an IfcBoundingBox, which say it when the body is its parts'. None for a wall with a body or without parts."""
+    closed IfcPolyline of four corners, and its Box, an IfcBoundingBox, which say it when the body is its parts'. One that leans (1.151.0) has its solid in Reference
+    instead of a Box, as a slab does (_cs_kept_slab). None for a wall with a body or without parts."""
     if not any(r.is_a("IfcRelAggregates") for r in getattr(element, "IsDecomposedBy", None) or ()):
         return None
     reps = {r.RepresentationIdentifier: list(r.Items or ()) for r in (element.Representation.Representations if getattr(element, "Representation", None) is not None else ())}
     foot, box = reps.get("FootPrint") or (), reps.get("Box") or ()
+    if "Body" not in reps and len(foot) == 1 and len(reps.get("Reference") or ()) == 1:
+        form = _cs_wall_solid(reps["Reference"][0])
+        return form if form is not None and form["slant"] else None
     if "Body" in reps or len(foot) != 1 or len(box) != 1 or not foot[0].is_a("IfcPolyline") or not box[0].is_a("IfcBoundingBox"):
         return None
     pts = [tuple(float(c) for c in p.Coordinates[:2]) for p in foot[0].Points][:-1]
@@ -3197,16 +3201,16 @@ class _WallForms:
         foot = long * (form["y1"] - form["y0"]) * s * s
         values = {"Length": ("length", long * s), "Width": ("length", width), "Height": ("length", form["height"] * s),
                   "GrossFootprintArea": ("area", foot), "GrossSideArea": ("area", side), "GrossVolume": ("volume", side * width)}
-        net = middle
+        net, stands = middle, long
         for rel in getattr(wall, "HasOpenings", None) or ():
             o = rel.RelatedOpeningElement
             box = self.opening_box(o, wall)
             if box is None or self.is_recess(o):
                 return values
+            stands -= max(0.0, min(x1, box[1]) - max(x0, box[0])) if box[2] < z0 + self.u(1e-6) else 0.0  # a doorway takes of its foot too
             net = net.difference(self.hole_side(o, box[0], (box[2] - z0) / cos, box[1], (box[3] - z0) / cos, 720))
         values.update({"NetSideArea": ("area", net.area * s * s), "NetVolume": ("volume", net.area * s * s * width)})
-        if not (getattr(wall, "HasOpenings", None) or ()):
-            values["NetFootprintArea"] = ("area", foot)
+        values["NetFootprintArea"] = ("area", stands * (form["y1"] - form["y0"]) * s * s)
         return values
 
 
@@ -20433,9 +20437,10 @@ class _Framing:
 
 
 class _LayerParts:
-    """An upright straight wall of layers built up in parts, and taken back to layers (1.134.0). IFC has one Body per place: the wall's goes, and its parts
+    """A straight wall of layers built up in parts, and taken back to layers (1.134.0; one that leans since 1.151.0). IFC has one Body per place: the wall's goes, and its parts
     (IfcRelAggregates) are its body. It keeps its GlobalId, openings, doors, windows, joins and spaces, its type with the IfcMaterialLayerSet as the recipe,
-    and its form in an Axis, a FootPrint (the outline, from the side its layers start at) and a Box, which are no bodies (_cs_kept_form)."""
+    and its form in an Axis, a FootPrint (the outline, from the side its layers start at) and a Box, or for one that leans its solid as a Reference, which are no
+    bodies (_cs_kept_form)."""
     LAYER_PARTS = {"sheet": ("IfcPlate", "SHEET"), "insulation": ("IfcBuildingElementPart", "INSULATION"), "cladding": ("IfcCovering", "CLADDING"),
                    "membrane": ("IfcCovering", "MEMBRANE"), "solid": ("IfcBuildingElementPart", None)}
     LAYER_AS = ("frame",) + tuple(LAYER_PARTS) + ("none",)
@@ -20501,10 +20506,12 @@ class _LayerParts:
         if usage is None or usage.LayerSetDirection != "AXIS2":
             raise DataspatiumError("wall %s has no layers across it to build up: give it a type with layers first (define_type, then edit_element with type)" % label)
         form = self.wall_form(wall)
-        why = "is curved" if form is not None and form["arc"] is not None else "leans" if form is not None and form["slant"] else \
-            "is cut by a roof or at a slant" if form is not None and (form["roofs"] or form["ends"]) else None
+        why = "is curved" if form is not None and form["arc"] is not None else "is cut by a roof or at a slant" if form is not None and (form["roofs"] or form["ends"]) else None
         if why:
-            raise DataspatiumError("wall %s %s, and only upright straight walls with a level top are built up in parts so far" % (label, why))
+            raise DataspatiumError("wall %s %s, and only straight walls with a level top are built up in parts so far" % (label, why))
+        framed = [n for n, r in rules.items() if r["as"] == "frame"]
+        if form is not None and form["slant"] and framed:
+            raise DataspatiumError("layer %d: wall %s leans, and the studs of a frame are laid in upright walls only so far; give the layer as solid or insulation" % (framed[0], label))
         f, s = self.wall_frame(wall), self.scale
         if any(r.ImpliedOrder is True and r.RelatedElement.is_a("IfcElementAssembly") for r in (getattr(wall, "InterferesElements", None) or ())):
             raise DataspatiumError("wall %s has a frame drawn within it already: delete that frame first, and layers_to_parts makes one that is a part of the wall" % label)
@@ -20513,8 +20520,9 @@ class _LayerParts:
             raise DataspatiumError("layer %d: wall %s has %d layers" % (max(rules), label, len(layers)))
         total, back = sum(float(x.LayerThickness or 0.0) for x in layers), usage.DirectionSense == "NEGATIVE"
         start = form["y1"] if back else form["y0"]
-        if abs(total - (form["y1"] - form["y0"])) * s > 0.001 or abs(f["line"][0][1] + float(usage.OffsetFromReferenceLine) - start) * s > 0.001:
-            raise DataspatiumError("the layers of wall %s do not fill its body from side to side (%.4g m of %.4g m), so its parts would not be the wall" % (label, total * s, (form["y1"] - form["y0"]) * s))
+        k = 1.0 / math.cos(form["slant"])  # the layers and their offset are measured at right angles to the faces, which are farther apart in the plan of a wall that leans
+        if abs(total * k - (form["y1"] - form["y0"])) * s > 0.001 or abs(f["line"][0][1] + float(usage.OffsetFromReferenceLine) * k - start) * s > 0.001:
+            raise DataspatiumError("the layers of wall %s do not fill its body from side to side (%.4g m of %.4g m), so its parts would not be the wall" % (label, total * s, (form["y1"] - form["y0"]) / k * s))
         t = el.get_type(wall)
         own = next((r.RelatingMaterial for r in (getattr(t, "HasAssociations", None) or ()) if r.is_a("IfcRelAssociatesMaterial") and r.RelatingMaterial.is_a("IfcMaterialLayerSet")), None)
         alike = lambda a: [(x.Material, round(float(x.LayerThickness or 0.0), 9)) for x in a.MaterialLayers]  # noqa: E731
@@ -20524,10 +20532,10 @@ class _LayerParts:
 
     @staticmethod
     def layer_bands(layers, form, back):
-        """[(place from 1, layer, y from, y to)] of the layers across a wall, file units; back when the first lies at its left side."""
-        out, y = [], form["y1"] if back else form["y0"]
+        """[(place from 1, layer, y from, y to)] of the layers across a wall at its foot, file units; back when the first lies at its left side."""
+        out, y, lean = [], form["y1"] if back else form["y0"], math.cos(form["slant"])
         for n, x in enumerate(layers, 1):
-            to = y + (-1.0 if back else 1.0) * float(x.LayerThickness or 0.0)
+            to = y + (-1.0 if back else 1.0) * float(x.LayerThickness or 0.0) / lean
             out.append((n, x, min(y, to), max(y, to)))
             y = to
         return out
@@ -20583,7 +20591,9 @@ class _LayerParts:
                         count["insulation"] = count.get("insulation", 0) + 1
                 continue
             for i, piece in enumerate(self.layer_strips(low, high, ya, yb, rule.get("width"))):
-                if len(piece) == 2:
+                if form["slant"]:
+                    solid = self.leaning_layer(piece, ya, yb, form)
+                elif len(piece) == 2:
                     solid = self.across_solid([(piece[0], z0), (piece[1], z0), (piece[1], z1), (piece[0], z1)], ya, yb)
                 else:
                     solid = self.m.createIfcExtrudedAreaSolid(self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.closed(piece)), self.axis3(0, 0, z0), self.direction(0, 0, 1), form["height"])
@@ -20636,6 +20646,16 @@ class _LayerParts:
             profile = self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.closed(corners))
         position = self.m.createIfcAxis2Placement3D(self.point(0.0, round(yb, 9) + 0.0, 0.0), self.direction(0.0, -1.0, 0.0), self.direction(1.0, 0.0, 0.0))
         return self.m.createIfcExtrudedAreaSolid(profile, position, self.direction(0, 0, 1), round(yb - ya, 9))
+
+    def leaning_layer(self, piece, ya, yb, form):
+        """A strip of a layer (layer_strips) from a leaning wall's foot along its lean to its top, as the wall's own body is drawn (1.151.0)."""
+        if len(piece) == 2:
+            at = self.m.createIfcAxis2Placement2D(self.point(round((piece[0] + piece[1]) / 2.0, 9), round((ya + yb) / 2.0, 9)), None)
+            profile = self.m.createIfcRectangleProfileDef("AREA", None, at, round(piece[1] - piece[0], 9), round(yb - ya, 9))
+        else:
+            profile = self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.closed(piece))
+        sin, cos = math.sin(form["slant"]), math.cos(form["slant"])
+        return self.m.createIfcExtrudedAreaSolid(profile, self.axis3(0, 0, form["base"]), self.direction(0.0, round(sin, 12), round(cos, 12)), round(form["height"] / cos, 9))
 
     def frame_bays(self, wall, layout, ya, yb, z0, z1):
         """The outlines (x, z), file units, that the members of a frame (frame_wall's layout, metres) leave free in the layer they lie in, less the wall's openings."""
@@ -20712,7 +20732,7 @@ class _LayerParts:
             rel.RelatedObjects = list(rel.RelatedObjects or ()) + [wall]
 
     def keep_form(self, plan):
-        """The wall's Body and layer set usage gone, and its form kept in a FootPrint and a Box."""
+        """The wall's Body and layer set usage gone, and its form kept in a FootPrint and a Box, or for a wall that leans its solid in Reference."""
         import ifcopenshell.api.geometry
         import ifcopenshell.util.element as el
         wall, form, usage = plan["wall"], plan["form"], plan["usage"]
@@ -20721,15 +20741,25 @@ class _LayerParts:
         pts = [self.point(*[round(c, 9) + 0.0 for c in p]) for p in (high + low if plan["back"] else low + high)]
         foot = self.m.createIfcShapeRepresentation(self.footprint_context(), "FootPrint", "Curve2D", [self.m.createIfcPolyline(pts + pts[:1])])
         x0, x1 = min(form["lo"]), max(form["hi"])
-        box = self.m.createIfcBoundingBox(self.point(round(x0, 9) + 0.0, round(form["y0"], 9) + 0.0, round(form["base"], 9) + 0.0), round(x1 - x0, 9), round(form["y1"] - form["y0"], 9), round(form["height"], 9))
-        old = [r for r in shape.Representations if r.RepresentationIdentifier in ("Body", "FootPrint", "Box")]
+        if form["slant"]:
+            kept = form["rep"]
+            for i in kept.Items:
+                for x in [x for x in self.m.get_inverse(i) if x.is_a("IfcStyledItem")]:
+                    self.m.remove(x)
+                    self.notes.append("wall %s had a colour or a surface of its own, which went with its body; its parts are drawn after their materials" % self.element_label(wall))
+        else:
+            box = self.m.createIfcBoundingBox(self.point(round(x0, 9) + 0.0, round(form["y0"], 9) + 0.0, round(form["base"], 9) + 0.0), round(x1 - x0, 9), round(form["y1"] - form["y0"], 9), round(form["height"], 9))
+            kept = self.m.createIfcShapeRepresentation(self.sub_context("Model", "Box", "MODEL_VIEW"), "Box", "BoundingBox", [box])
+        old = [r for r in shape.Representations if r.RepresentationIdentifier in (("FootPrint", "Box", "Reference") if form["slant"] else ("Body", "FootPrint", "Box"))]
         if any(getattr(i, "StyledByItem", None) for r in old for i in r.Items):
             self.notes.append("wall %s had a colour or a surface of its own, which went with its body; its parts are drawn after their materials" % self.element_label(wall))
-        if len(old) > 1:
+        if any(r.RepresentationIdentifier != "Body" for r in old):
             self.notes.append("the %s that wall %s had is replaced" % (" and ".join(r.RepresentationIdentifier for r in old if r.RepresentationIdentifier != "Body"), self.element_label(wall)))
-        shape.Representations = [r for r in shape.Representations if r not in old] + [foot, self.m.createIfcShapeRepresentation(self.sub_context("Model", "Box", "MODEL_VIEW"), "Box", "BoundingBox", [box])]
+        shape.Representations = [r for r in shape.Representations if r not in old and r != kept] + [foot, kept]
         for r in old:
             ifcopenshell.api.geometry.remove_representation(self.m, representation=r)
+        if form["slant"]:
+            kept.ContextOfItems, kept.RepresentationIdentifier = self.sub_context("Model", "Reference", "MODEL_VIEW"), "Reference"
         for r in [r for r in wall.HasAssociations if r.is_a("IfcRelAssociatesMaterial") and r.RelatingMaterial == usage]:
             self.leave_list(r, "RelatedObjects", wall)
         if not self.m.get_total_inverses(usage):
@@ -20753,7 +20783,7 @@ class _LayerParts:
     # -- what a part of a built-up wall measures
     def part_solids(self, part, wall):
         """[(whether it is drawn across the wall, its outline (shapely; x and z across, else x and y), from, to)] of the solids of a wall's part, in the
-        wall's coordinates and file units; None for a part of another form."""
+        wall's coordinates and file units; None for a part of another form. One that leans across the wall is told by its foot and how high it reaches (1.151.0)."""
         from shapely.geometry import Polygon
         P, W = _cs_placement(getattr(part, "ObjectPlacement", None)), _cs_placement(wall.ObjectPlacement)
         reps = [r for r in (part.Representation.Representations if getattr(part, "Representation", None) is not None else ()) if r.RepresentationIdentifier == "Body"]
@@ -20765,6 +20795,8 @@ class _LayerParts:
             d = _cs_unit(_cs_turn(m, [float(c) for c in i.ExtrudedDirection.DirectionRatios]))
             pts = [_cs_at(m, (p[0], p[1], 0.0)) for p in _cs_profile_points(i.SweptArea)]
             k = next((k for k in (0, 1, 2) if d is not None and abs(abs(d[k]) - 1.0) < 1e-9), None)
+            if k is None and d is not None and abs(d[0]) < 1e-9 and d[2] > 0.1:
+                k = 2
             if k is None or len(pts) < 3 or getattr(i.SweptArea, "InnerCurves", None) or max(p[k] for p in pts) - min(p[k] for p in pts) > self.u(1e-5):
                 return None
             a, b = sorted((pts[0][k], pts[0][k] + d[k] * float(i.Depth)))
@@ -20789,10 +20821,13 @@ class _LayerParts:
             return None
         from shapely.geometry import box
         s, volume, taken = self.scale, 0.0, 0.0
+        lean = math.cos(_cs_kept_form(wall)["slant"])
         try:
             holes = self.openings_across(wall)
         except DataspatiumError:
             holes = None
+        if lean < 1.0 and any(y is not None for _, _, y in holes or ()):
+            holes = None  # how much a recess takes of a layer that leans is not counted
         for across, shape, a, b in solids:
             volume += shape.area * (b - a)
             for _, side, y in holes or ():
@@ -20811,11 +20846,11 @@ class _LayerParts:
             return ("Qto_MemberBaseQuantities" if e.is_a("IfcMember") else "Qto_BeamBaseQuantities",
                     values if holes is not None and taken < 1e-9 else {k: v for k, v in values.items() if not k.startswith("Net")})
         across, shape, a, b = solids[0]
-        thick = (b - a if across else shape.bounds[3] - shape.bounds[1]) * s
+        thick = (b - a if across else (shape.bounds[3] - shape.bounds[1]) * lean) * s
         values = {"Width": ("length", thick), "GrossArea": ("area", volume / thick), "NetArea": ("area", (volume - taken) / thick)}
         if e.is_a("IfcPlate"):
             x0, z0, x1, z1 = shape.bounds
-            values.update({"Perimeter": ("length", 2.0 * (x1 - x0 + (z1 - z0 if across else b - a)) * s), "GrossVolume": ("volume", volume), "NetVolume": ("volume", volume - taken)})
+            values.update({"Perimeter": ("length", 2.0 * (x1 - x0 + (z1 - z0 if across else (b - a) / lean)) * s), "GrossVolume": ("volume", volume), "NetVolume": ("volume", volume - taken)})
         return ("Qto_PlateBaseQuantities" if e.is_a("IfcPlate") else "Qto_CoveringBaseQuantities", values if holes is not None else {k: v for k, v in values.items() if not k.startswith("Net")})
 
     # -- the way back
@@ -20845,10 +20880,10 @@ class _LayerParts:
         t = el.get_type(wall)
         layers = self.type_layers(t) if t is not None else None
         items = list(layers.MaterialLayers or ()) if layers is not None else []
-        total = sum(float(x.LayerThickness or 0.0) for x in items)
-        if not items or abs(total - (form["y1"] - form["y0"])) > near:
+        total, lean = sum(float(x.LayerThickness or 0.0) for x in items), math.cos(form["slant"])
+        if not items or abs(total / lean - (form["y1"] - form["y0"])) > near:
             raise DataspatiumError("the type of wall %s has %s, so the wall cannot be taken back to its layers" % (
-                label, "no layers" if not items else "layers of %.4g m, and the wall is %.4g m thick" % (total * s, (form["y1"] - form["y0"]) * s)))
+                label, "no layers" if not items else "layers of %.4g m, and the wall is %.4g m thick" % (total * s, (form["y1"] - form["y0"]) * lean * s)))
         foot = next(r for r in wall.Representation.Representations if r.RepresentationIdentifier == "FootPrint").Items[0]
         back = abs(float(foot.Points[0].Coordinates[1]) - form["y1"]) < near  # the outline starts at the side the layers do
         bands, lost, going, held = self.layer_bands(items, form, back), [], [], {}
@@ -20856,6 +20891,7 @@ class _LayerParts:
         x0, x1 = min(form["lo"]) - near, max(form["hi"]) + near
         for p in self.direct_parts(wall):
             pts = [_cs_at(W, [c / s for c in q]) for q in self.world_points(p)]
+            pts = [(x, y - (z - form["base"]) * math.tan(form["slant"]), z) for x, y, z in pts]  # as it would stand if the wall did
             box = [(min(c), max(c)) for c in zip(*pts)] if pts else None
             if box is None or box[0][0] < x0 or box[0][1] > x1 or box[1][0] < form["y0"] - near or box[1][1] > form["y1"] + near or box[2][0] < form["base"] - near or box[2][1] > form["base"] + form["height"] + near:
                 self.not_within(p, box, form, lost)
@@ -20873,7 +20909,9 @@ class _LayerParts:
         for n, layer, ya, yb in bands:
             parts = held.get(n) or []
             frame = [(p, b) for p, b in parts if p.is_a("IfcMember") or p.is_a("IfcBeam")]
-            if frame and not self.frame_as_laid(wall, form, frame, ya, yb):
+            if frame and form["slant"]:
+                lost.append("the frame of wall %s in layer %d (%s), which the layers do not say" % (label, n, self.count_of(len(frame), "part")))
+            elif frame and not self.frame_as_laid(wall, form, frame, ya, yb):
                 lost.append("the frame of wall %s in layer %d (%s), which is not as the rules lay it" % (label, n, self.count_of(len(frame), "part")))
             odd = [p for p, _ in parts if (p, _) not in frame and el.get_material(p, should_inherit=False) != layer.Material]
             studs |= {m.Name for m in (el.get_material(p, should_inherit=False) for p, _ in frame) if m is not None and m != layer.Material and m.is_a("IfcMaterial")}
@@ -20953,7 +20991,10 @@ class _LayerParts:
         wall, form, back = plan["wall"], plan["form"], plan["back"]
         label, shape = self.element_label(wall), wall.Representation
         square = all(abs(form[k][0] - form[k][1]) < 1e-9 for k in ("lo", "hi"))
-        if square:
+        if form["slant"]:
+            rep = next(r for r in shape.Representations if r.RepresentationIdentifier == "Reference")
+            rep.ContextOfItems, rep.RepresentationIdentifier = self.body(), "Body"
+        elif square:
             body = self.box(form["hi"][0] - form["lo"][0], form["y1"] - form["y0"], form["height"], form["lo"][0], form["y0"], form["base"])
             rep = body.Representations[0]
             self.m.remove(body)
@@ -20962,11 +21003,11 @@ class _LayerParts:
             solid = self.m.createIfcExtrudedAreaSolid(self.m.createIfcArbitraryClosedProfileDef("AREA", None, curve), self.axis3(0, 0, form["base"]), self.direction(0, 0, 1), form["height"])
             rep = self.m.createIfcShapeRepresentation(self.body(), "Body", "SweptSolid", [solid])
         old = [r for r in shape.Representations if r.RepresentationIdentifier in ("FootPrint", "Box")]
-        shape.Representations = [rep] + [r for r in shape.Representations if r not in old]
+        shape.Representations = [rep] + [r for r in shape.Representations if r not in old and r != rep]
         for r in old:
             ifcopenshell.api.geometry.remove_representation(self.m, representation=r)
         axis = next((_topo_curve(i) for r in shape.Representations if r.RepresentationIdentifier == "Axis" for i in r.Items), None)
-        start = (form["y1"] if back else form["y0"]) - (axis[0][1] if axis else 0.0)
+        start = ((form["y1"] if back else form["y0"]) - (axis[0][1] if axis else 0.0)) * math.cos(form["slant"])
         self.associate(wall, self.m.create_entity("IfcMaterialLayerSetUsage", ForLayerSet=plan["layers"], LayerSetDirection="AXIS2", DirectionSense="NEGATIVE" if back else "POSITIVE", OffsetFromReferenceLine=round(start, 9) + 0.0))
         if plan["going"]:
             self.op_delete_elements({"ids": [p.id() for p in plan["going"]], "confirm": True})
@@ -27898,6 +27939,9 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
     Since 1.150.0 (catalogue 1.125.0):
         set_type_solids {type, solids}: a solid takes axis, two points [x, y] in its plane, and angle in degrees instead of depth, and is turned; and cuts, solids drawn the same
             way that are cut out of it, as deep as they are drawn. type_solids tells both.
+
+    Since 1.151.0 (catalogue 1.126.0):
+        layers_to_parts and parts_to_layers take straight walls that lean, whose parts lean with them; a frame of studs in one is refused.
 
     Since 1.148.0 (catalogue 1.123.0):
         create_run {storey, ifc_class, path, shape, bend, type, bend_type, predefined_type, object_type, name, flow, system_type, from_port, to_port}: a whole run of pipe, duct
@@ -49816,7 +49860,8 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         if form["arc"] is not None:
             return self.qto_arc_wall(wall, form)
         if form["slant"] or any(abs(n[2]) > 1e-9 for _, n in form["ends"]):
-            return self.qto_lean_wall(wall, form)
+            values = self.qto_lean_wall(wall, form)
+            return values if kept is None else {k: v for k, v in values.items() if "Volume" not in k}
         item, s = form.get("item"), self.scale
         p = item.SweptArea if item is not None else None
         if p is not None and p.is_a("IfcRectangleProfileDef"):
@@ -49942,7 +49987,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         if item is None or mw is None or mo is None:
             return None
         rel = _cs_compose(_cs_invert(mw), mo)
-        form = self.wall_form(wall) if wall.is_a("IfcWall") else None
+        form = self.wall_form(wall) or _cs_kept_form(wall) if wall.is_a("IfcWall") else None
         if form is not None and (form["arc"] is not None or form["slant"] != 0.0):
             return self.special_opening_box(item, wall, rel, form)
         if abs(rel[0][0] - 1.0) > 1e-6 or abs(rel[2][2] - 1.0) > 1e-6:

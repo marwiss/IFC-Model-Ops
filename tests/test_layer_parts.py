@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Walls of layers built up in parts and taken back to layers, 1.134.0."""
+"""Walls of layers built up in parts and taken back to layers, 1.134.0; walls that lean, 1.151.0."""
 import importlib.util
 import os
 import sys
@@ -222,6 +222,56 @@ class LayerPartsTest(unittest.TestCase):
         self.assertEqual(rule_errors(model), [])
         run(model, {"tool": "parts_to_layers", "ids": [guid]})
         self.assertEqual(state(model.by_guid(guid))[2][0], "IfcMaterialLayerSetUsage")
+
+    def test_a_wall_that_leans(self):
+        """Its layers lean with it, as wide at right angles to the faces as the type says, its window goes through them, and it comes back as it was."""
+        rules = RULES[:2] + [{"layer": 3, "as": "insulation"}] + RULES[3:]
+        for schema, unit, slant in [(s, "METRE", 15) for s in SCHEMAS] + [("IFC4", "MILLIMETRE", -10)]:
+            with self.subTest(schema, unit=unit):
+                model = house(schema)
+                if unit == "MILLIMETRE":
+                    run(model, {"tool": "set_units", "length": "mm", "convert": True})
+                cs = run(model, TYPE, layered((0, 0), (4, 0), name="W", slant=slant), WINDOW)
+                guid = cs.refs["new-2"].GlobalId
+                w = model.by_guid(guid)
+                run(model, {"tool": "compute_quantities", "ids": [guid]})
+                before, volume, spans = state(w), measure(w)[0], box(w)
+                self.assertGreater(spans[1][1] - spans[0][1], 0.7)
+                cs = run(model, dict(UP, ids=[guid], layers=rules))
+                w = model.by_guid(guid)
+                self.assertEqual({r.RepresentationIdentifier for r in w.Representation.Representations}, {"Axis", "FootPrint", "Reference"})
+                self.assertEqual((state(w)[1], state(w)[2]), (before[1], None))
+                self.assertEqual(collections(parts(w)), {"IfcCovering": 1, "IfcPlate": 5, "IfcBuildingElementPart": 2})
+                self.assertAlmostEqual(sum(measure(p)[0] for p in parts(w)), volume, 5)
+                self.assertEqual(rule_errors(model), [])
+                run(model, {"tool": "compute_quantities", "ids": [guid] + [p.GlobalId for p in parts(w)]})
+                self.assertEqual({k: v for k, v in before[5].items() if "Volume" not in k}, state(w)[5])
+                board = next(p for p in parts(w, "IfcPlate") if material(p) == "Wood fibre board")
+                self.assertAlmostEqual(quantity(board, "Width"), 12.0 if unit == "MILLIMETRE" else 0.012, 6)
+                self.assertAlmostEqual(quantity(board, "NetVolume"), measure(board)[0], 6)
+                self.assertAlmostEqual(quantity(board, "NetArea"), measure(board)[0] / 0.012, 4)
+                run(model, {"tool": "transform_elements", "ids": [guid], "dx": 2, "dy": 1}, {"tool": "rotate_elements", "ids": [guid], "angle": 90, "about": [3, 1]})
+                run(model, {"tool": "rotate_elements", "ids": [guid], "angle": -90, "about": [3, 1]}, {"tool": "transform_elements", "ids": [guid], "dx": -2, "dy": -1})
+                run(model, {"tool": "parts_to_layers", "ids": [guid]})
+                w = model.by_guid(guid)
+                self.assertEqual(parts(w), [])
+                self.assertAlmostEqual(measure(w)[0], volume, 6)
+                run(model, {"tool": "compute_quantities", "ids": [guid]})
+                self.assertEqual(state(w)[:5], before[:5])
+                self.assertEqual({k: round(v, 3) for k, v in state(w)[5].items()}, {k: round(v, 3) for k, v in before[5].items()})
+                self.assertEqual(rule_errors(model), [])
+
+    def test_what_a_leaning_wall_refuses(self):
+        model = house("IFC4X3")
+        w = run(model, TYPE, layered((0, 0), (4, 0), slant=15)).refs["new-2"]
+        refused(self, model, "layer 3: wall", dict(UP, ids=[w.GlobalId]))
+        run(model, dict(UP, ids=[w.GlobalId], layers=[{"layer": 1, "as": "none"}]))
+        for op in ({"tool": "edit_element", "id": w.GlobalId, "height": 3}, {"tool": "create_opening", "wall_id": w.GlobalId, "offset": 0.2, "width": 0.5, "height": 1, "sill": 0}):
+            refused(self, model, "take it back to layers with parts_to_layers", op)
+        self.assertEqual({p.ObjectType for p in parts(w)}, {"Gypsum", "Mineral wool", "Wood fibre board", "Brick"})
+        going = parts(w)[0]
+        run(model, {"tool": "transform_elements", "ids": [going.GlobalId], "dx": 0, "dy": 0.05})
+        refused(self, model, "do not fill the layer as it was built", {"tool": "parts_to_layers", "ids": [w.GlobalId]})
 
 
 def collections(items):
