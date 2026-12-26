@@ -43,7 +43,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.153.0"
+__version__ = "1.154.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -23040,7 +23040,7 @@ class _RoomParts:
 
     def room_topology(self, storey):
         """The topology of one storey as it stands, with its shapes, or None."""
-        return next((t for t in _ifc_topology(self.m, storeys={_ifc_text(storey.Name)}, shapes=True) if t["_storey"].id() == storey.id()), None)
+        return next(iter(self.settled_topology([storey])), None)
 
     def room_space(self, space, verb):
         """(storey, prism, the matrix of its placement) of a space that split_space or join_spaces can draw anew; else an error."""
@@ -28225,6 +28225,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         self._after_steps = 0  # the GlobalIds derived for step 0, the work after the steps, over every apply
         self.cost_shapes = {}  # {element id: its shape's digest} of what cost items count, before the steps (keep_cost_shapes)
         self.measured_anew = set()  # the ids of the quantities written by this change set (edit_qto)
+        self._settled = None  # the topologies kept from when no body changes any more (settled_topology)
         self.unmoved = []  # (id, its copy's id) of what copy_elements copied without moving it (note_unmoved)
         self.step_log = []  # what each step, and the work after the steps (step 0), did in IFC (step_record)
         self._step_touched = set()  # the ids of the elements touched since the last step_mark
@@ -30831,7 +30832,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         """(external wall ids, wall ids in rooms) of a storey's topology; None when it finds no room there or cannot be computed."""
         if storey.id() not in ctx["sides"]:
             try:
-                rec = next((r for r in _ifc_topology(self.m, storeys={_ifc_text(storey.Name)}, shapes=True) if r["_storey"].id() == storey.id()), None)
+                rec = next(iter(self.settled_topology([storey])), None)
             except Exception:
                 rec = None
             ctx["sides"][storey.id()] = ({x["wall"] for x in rec["external"]}, {w for room in rec["rooms"] for w in room["walls"]}) if rec and rec["rooms"] else None
@@ -49358,7 +49359,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
                            (self.fit_spaces, "the spaces along the moved walls"),
                            (self.fit_coverings, "the coverings of the rooms"), (self.fit_symbols, "the plan symbols of the doors and windows"),
                            (self.fit_casings, "the casings of the doors"), (self.base_quantities, "the base quantities"), (self.part_costs, "the quantities of the cost items"),
-                           (self.space_boundaries, "the space boundaries"), (self.tell_rooms, "the reading of the divided rooms"), (self.second_boundaries, "the second-level space boundaries")):
+                           (self.settle_bodies, ""), (self.space_boundaries, "the space boundaries"), (self.tell_rooms, "the reading of the divided rooms"), (self.second_boundaries, "the second-level space boundaries")):
             try:
                 step()
             except Exception as exc:
@@ -49369,6 +49370,28 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         self.drop_template_links()
         self.note_unmoved()
         self.tell_old_costs()
+
+    def settle_bodies(self):
+        """From here on `finish` changes no body, axis or placement: the topology of a storey is computed once (settled_topology)."""
+        self._settled = {}
+
+    def settled_topology(self, places):
+        """_ifc_topology of these storeys or other spatial elements, with its shapes, computed once for each from when every body of the change
+        set stands as it is to (`finish`; 1.154.0): what follows writes boundaries, quantities and property sets of building elements, none of which it reads."""
+        kept = self._settled
+        if kept is None:
+            return _ifc_topology(self.m, places=places, shapes=True)
+        missing = [p for p in places if p.id() not in kept]
+        if missing:
+            kept.update((rec["_storey"].id(), rec) for rec in _ifc_topology(self.m, places=missing, shapes=True))
+        return sorted((kept[p.id()] for p in places if p.id() in kept), key=lambda rec: _topo_elevation(rec["_storey"], self.scale))
+
+    def topology_after(self, storeys):
+        """The topology (_ifc_topology, as it goes into JSON) of the storeys with these names after the change set, for a client that shows it with
+        the report: that of `finish`, where it read them, and not computed again (1.154.0)."""
+        found = self.settled_topology([s for s in self.m.by_type("IfcBuildingStorey") if _ifc_text(s.Name) in storeys])
+        bare = lambda rooms: [{k: v for k, v in room.items() if k not in ("polygon", "net_area")} for room in rooms]  # noqa: E731
+        return [{k: bare(v) if k in ("rooms", "courtyards") else v for k, v in rec.items() if k != "_storey"} for rec in found]
 
     def note_unmoved(self):
         """Say that copies lie where the elements they were copied from lie, unless a later step of the change set moved or deleted one of the two."""
@@ -51176,7 +51199,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             self.note_once("IsExternal was left out on walls %s: they stand in no storey, building, facility or part of one, whose walls would tell outside from inside" % ", ".join(self.element_label(w) for w in apart))
         if not walls:
             return
-        found = {rec["_storey"].id(): rec for rec in _ifc_topology(self.m, places=list(storeys.values()), shapes=True)}
+        found = {rec["_storey"].id(): rec for rec in self.settled_topology(list(storeys.values()))}
         for sid, s in storeys.items():
             storey = s.is_a("IfcBuildingStorey")
             place = _ifc_text(s.Name) if storey else "%s %s" % (s.is_a(), _ifc_text(s.Name))
@@ -52721,8 +52744,9 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         if self._top_before is None:
             self._top_before = int(self.m.get_max_id() or 0)
         if self._base is None:
-            self._base = {e.id(): (e.GlobalId, e.is_a()) for e in self.m.by_type("IfcRoot")}
+            self._base = {e.id(): (e[0], e.is_a()) for e in self.m.by_type("IfcRoot")}  # its GlobalId, the first attribute, is read in half the time so
             self.keep_cost_shapes(i for i in self.m.by_type("IfcCostItem") if getattr(i, "CostQuantities", None))
+        self._settled = None
         previous = self.owner_settings()
         void = self.take_void_definitions()
         try:
@@ -52780,7 +52804,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         or has another GlobalId now, whatever steps led there: [{id: its STEP id, guid_was: its GlobalId then, ifc_class: its class then,
         guid: its GlobalId now, or null when it is gone}], by STEP id, which tells objects apart that shared one GlobalId. An object is
         followed by its STEP id, so one whose GlobalId another object has taken over is gone all the same."""
-        now = {e.id(): e.GlobalId for e in self.m.by_type("IfcRoot")}
+        now = {e.id(): e[0] for e in self.m.by_type("IfcRoot")}
         return [{"id": i, "guid_was": guid, "ifc_class": cls, "guid": now.get(i)} for i, (guid, cls) in sorted(self._base.items()) if now.get(i) != guid]
 
     HISTORY_TEXT = 255
@@ -53085,7 +53109,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
                     chosen.add(int(i))
             except Exception:
                 continue  # removed
-        roots = [(e.id(), e.GlobalId) for e in model.by_type("IfcRoot")]
+        roots = [(e.id(), e[0]) for e in model.by_type("IfcRoot")]
         named = {g for i, g in roots if i in chosen}
         chosen.update(i for i, g in roots if g in named)
         whole = model.__class__
@@ -53947,14 +53971,57 @@ def _space_external(space):
     return "EXTERNAL" in (getattr(space, "PredefinedType", None), getattr(space, "InteriorOrExteriorSpace", None))
 
 
+def _upright(e, stood):
+    """(lowest, highest) in the world, in the file's unit, that a body lies between by the file alone, without the geometry kernel: of solids
+    extruded straight up or down, less what is cut out of them (1.154.0). None of any other body, and of one that something is added to. stood: the matrices of the
+    placements that others stand in, by STEP id, kept from one element to the next."""
+    if getattr(e, "HasProjections", None):
+        return None
+    m, out, place = None, [], getattr(e, "ObjectPlacement", None)
+    if place is not None and place.is_a("IfcLocalPlacement") and place.PlacementRelTo is not None:
+        up = place.PlacementRelTo
+        if up.id() not in stood:
+            stood[up.id()] = _cs_placement(up)
+        m = stood[up.id()] and _cs_compose(stood[up.id()], _cs_axes(place.RelativePlacement))
+    else:
+        m = _cs_placement(place)
+    todo = [i for r in e.Representation.Representations if r.RepresentationIdentifier not in ("Axis", "FootPrint", "Box", "Annotation") for i in r.Items] if m is not None and e.Representation is not None else []
+    while todo:
+        item = todo.pop()
+        while item.is_a("IfcBooleanResult") and item.Operator == "DIFFERENCE":
+            item = item.FirstOperand
+        if item.is_a() != "IfcExtrudedAreaSolid":
+            return None
+        at, way = _cs_compose(m, _cs_axes(item.Position)), _cs_unit([float(v) for v in item.ExtrudedDirection.DirectionRatios])
+        if abs(at[0][2]) > 1e-9 or abs(at[1][2]) > 1e-9:
+            return None  # the outline itself does not lie level
+        z = at[3][2]
+        out += [z, z + sum(way[k] * at[k][2] for k in range(3)) * float(item.Depth)]
+    return (min(out), max(out)) if out else None
+
+
 class _Yards:
     """Which of a storey's closed areas are courtyards and no rooms. An area is one when an external space stands in it, and when
     it lies inside the building with nothing above it (no slab, roof, covering or plate) though something covers every other room
     of the storey; a space that is not external makes an area a room whatever covers it. A model without its slabs or roof yet
-    has no courtyard but those its spaces tell. The bodies are read once for all storeys, and only as far as needed."""
+    has no courtyard but those its spaces tell. The bodies are read once for all storeys, and only as far as needed: one whose height the
+    file itself tells (_upright) and that lies clear of what is asked for is not drawn (1.154.0)."""
+
+    CLEAR = 0.001  # metres past a height within which the kernel's body and not the file decides
 
     def __init__(self, model):
-        self.m, self.meshes, self.settings, self.covers, self.spaces = model, {}, None, None, None
+        self.m, self.meshes, self.settings, self.covers, self.spaces, self.scale = model, {}, None, None, None, _read_unit(model)
+        self.heights, self.stood = {}, {}
+
+    def height(self, e):
+        """(lowest, highest) in the world in metres that an element's body lies between by the file alone (_upright), or None."""
+        if e.id() not in self.heights:
+            try:
+                got = _upright(e, self.stood)
+            except Exception:
+                got = None
+            self.heights[e.id()] = got and (got[0] * self.scale, got[1] * self.scale)
+        return self.heights[e.id()]
 
     def mesh(self, e):
         """An element's triangles in the world in metres, as an array of (n, 3, 3); None without a body that can be read."""
@@ -53981,7 +54048,8 @@ class _Yards:
         if self.covers is None:
             self.covers = [e for c in _YARD_COVERS for e in self.m.by_type(c)]
         for e in self.covers:
-            t = self.mesh(e)
+            h = self.height(e)
+            t = self.mesh(e) if h is None or h[1] > z - self.CLEAR else None
             if t is None:
                 continue
             a, b, c = t[:, 0], t[:, 1], t[:, 2]
@@ -54001,12 +54069,20 @@ class _Yards:
         """[(external, outline (shapely))] of the model's spaces with a body that begins under one height and ends over another, metres.
         An outline is drawn when a storey first asks for it (1.98.0)."""
         if self.spaces is None:
-            self.spaces = []
-            for s in [x for c in (("IfcSpace",) if self.m.schema == "IFC2X3" else ("IfcSpace", "IfcExternalSpatialElement")) for x in self.m.by_type(c)]:
-                t = self.mesh(s)
-                if t is not None:
-                    self.spaces.append([_space_external(s), t, float(t[:, :, 2].min()), float(t[:, :, 2].max())])
-        return [(x[0], o) for x in self.spaces if x[2] < below and x[3] > above for o in [self.outline(x)] if o is not None]
+            self.spaces = [[x] for c in (("IfcSpace",) if self.m.schema == "IFC2X3" else ("IfcSpace", "IfcExternalSpatialElement")) for x in self.m.by_type(c)]
+        out = []
+        for x in self.spaces:
+            if len(x) == 1:
+                h = self.height(x[0])
+                if h is not None and (h[0] > below + self.CLEAR or h[1] < above - self.CLEAR):
+                    continue
+                t = self.mesh(x[0])
+                x[:] = [_space_external(x[0]), t, float(t[:, :, 2].min()), float(t[:, :, 2].max())] if t is not None else [None, None, 0.0, 0.0]
+            if x[1] is not None and x[2] < below and x[3] > above:
+                o = self.outline(x)
+                if o is not None:
+                    out.append((x[0], o))
+        return out
 
     @staticmethod
     def outline(space):
