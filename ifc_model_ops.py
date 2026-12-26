@@ -43,7 +43,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.161.0"
+__version__ = "1.162.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -28658,6 +28658,9 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         layers_to_parts {ids, layers: [{..., taper}]}: a slab that falls toward drains over a level underside, whose layer with taper true takes up the fall; create_slab and
         edit_element give such a slab a type with layers, without a layer set usage.
 
+    Since 1.162.0 (catalogue 1.136.0):
+        create_footings without below lays the footings under the slab the walls stand on, and takes them as far as the walls' bodies reach; a note says so.
+
     Since 1.161.0 (catalogue 1.135.0):
         A work schedule keeps a finish somebody gave it too, when that is after its last task.
 
@@ -36412,7 +36415,9 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
     def op_create_footings(self, op):
         """A strip footing under each wall of ids (Bonsai's footing along walls, PLAN 15 b): an IfcFooting STRIP_FOOTING in the wall's
         storey, width wide and depth deep, centred under the wall's body with its top at the wall's base, or below metres under it (1.77.0),
-        named name or Footing.
+        named name or Footing. Without below, a footing that would lie in a slab the wall stands on, such as a slab on ground, lies under that
+        slab instead, and a note says how far down (1.162.0); one that below puts in a slab is told. An end that meets no other footing of this
+        step reaches as far as the wall's body, so past the middle of a corner.
         With type (an IfcFootingType whose profile is a rectangle, define_type's) its width and depth are the profile's, it takes the
         type, its body is the profile swept along it with an IfcMaterialProfileSetUsage and an Axis through the profile's centre, as
         IFC4.3 asks of a profiled element (IFC4 and later). Footings of this step whose walls meet are joined as walls are (join_walls):
@@ -36450,6 +36455,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             a, u, _n, length, off = self.wall_line(f)
             runs.append({"wall": w, "f": f, "a": a, "u": u, "length": length, "off": off, "cut": [0.0, 0.0], "joints": []})
         self.footing_joints(runs, width)
+        drops = self.footing_drops(runs, width, depth, None if op.get("below") is None else below)
         made = []
         for r in runs:
             f, a, u = r["f"], r["a"], r["u"]
@@ -36457,7 +36463,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             storey = f["storey"]
             footing = self.root("IfcFooting", op.get("name") or "Footing")
             footing.ObjectPlacement = self.placement(storey.ObjectPlacement, self.u(a[0]), self.u(a[1]), f["z"], u[0], u[1])
-            top = f["base"] - self.u(below)
+            top = f["base"] - self.u(drops[len(made)])
             if profile is None:
                 footing.Representation = self.box(self.u(hi - lo), self.u(width), self.u(depth), self.u(lo), self.u(r["off"] - width / 2.0), top - self.u(depth))
             else:
@@ -36486,6 +36492,49 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
 
     FOOTING_REACH = 0.001
 
+    def footing_drops(self, runs, width, depth, below):
+        """How far under each wall's base the top of its footing lies, in metres. With below None it is 0, or down to the underside of a slab under
+        more than half of the wall that the footing would lie in; else below, and a footing in such a slab is told (1.162.0). A run's ends that
+        no other run meets are taken out to the wall's body first (its cut)."""
+        slabs = [(e, p) for e in self.m.by_type("IfcSlab") for p in [self.prism_of(e)] if p is not None]
+        slabs.sort(key=lambda x: -x[1][2])
+        tol, drops, under, within = self.FOOTING_REACH, [], {}, {}
+        for r in runs:
+            f, form, line = r["f"], r["f"]["form"], r["f"]["line"]
+            lo, hi, a, b = min(form["lo"]), max(form["hi"]), line[0][0], line[1][0]
+            past = (a - lo, hi - b) if b >= a else (hi - a, b - lo)
+            for k in (0, 1):
+                if k not in r.get("met", ()):
+                    r["cut"][k] = max(0.0, past[k] * self.scale)
+            start = f["base"]
+            base = _cs_at(f["S"], (0.0, 0.0, f["z"] + start))[2] * self.scale
+            top = base - (below or 0.0)
+            half = min(width, f["width"]) / 2.0
+            strip = []
+            for x, y in ((0.0, -half), (r["length"], -half), (r["length"], half), (0.0, half)):
+                y += r["off"]
+                at = (r["a"][0] + r["u"][0] * x - r["u"][1] * y, r["a"][1] + r["u"][1] * x + r["u"][0] * y)
+                strip.append(tuple(c * self.scale for c in _cs_at(f["S"], (self.u(at[0]), self.u(at[1]), 0.0))[:2]))
+            if slabs:
+                from shapely.geometry import Polygon
+                strip = Polygon(strip)
+            for e, (foot, z0, z1) in slabs:
+                if z0 < top - tol and z1 > top - depth + tol and foot.intersection(strip).area > strip.area / 2.0:
+                    if below is None:
+                        top = z0
+                        under.setdefault((e.id(), round(base - top, 3)), []).append(r["wall"])
+                    else:
+                        within.setdefault((e.id(), round(base - z0, 3)), []).append(r["wall"])
+            drops.append(base - top)
+        for (i, deep), walls in under.items():
+            self.note_once("the footing%s of %s lie%s under slab %s, with the top %g m under the wall%s base: the wall%s on it" % (
+                "s" if len(walls) > 1 else "", _ifc_list([self.element_label(w) for w in walls]), "" if len(walls) > 1 else "s", self.element_label(self.m.by_id(i)), deep,
+                "s'" if len(walls) > 1 else "'s", "s stand" if len(walls) > 1 else " stands"))
+        for (i, deep), walls in within.items():
+            self.note_once("the footing%s of %s lie%s in slab %s: below %g, or null, lays the top at the slab's underside" % (
+                "s" if len(walls) > 1 else "", _ifc_list([self.element_label(w) for w in walls]), "" if len(walls) > 1 else "s", self.element_label(self.m.by_id(i)), deep))
+        return drops
+
     def footing_joints(self, runs, width):
         """Where the walls of create_footings meet, by their axes in the storey's plane: an end at another's end (not in line) is an L,
         an end on another's axis between its ends a T. Sets each run's cut (metres added at its start and end, negative to stop
@@ -36508,6 +36557,8 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
                             mk, ok = (k, m) if main is r else (m, k)
                             main["cut"][mk] += width / 2.0
                             other["cut"][ok] -= width / 2.0
+                            r.setdefault("met", set()).add(k)
+                            q.setdefault("met", set()).add(m)
                             mi, oi = (i, j) if main is r else (j, i)
                             main["joints"].append((oi, ("ATSTART", "ATEND")[mk], ("ATSTART", "ATEND")[ok]))
                 for (abut, ai), (through, ti) in (((r, i), (q, j)), ((q, j), (r, i))):
@@ -36517,6 +36568,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
                         across = abs(d[0] * through["u"][1] - d[1] * through["u"][0])
                         if across <= tol and tol < along < through["length"] - tol:
                             abut["cut"][k] -= width / 2.0
+                            abut.setdefault("met", set()).add(k)
                             abut["joints"].append((ti, ("ATSTART", "ATEND")[k], "ATPATH"))
 
     @staticmethod
