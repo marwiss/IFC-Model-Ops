@@ -259,6 +259,7 @@ up to 1.137.0 are in [that version's README](https://github.com/marwiss/IFC-Mode
 - **Stairs that wind through several turns** (1.153.0, catalogue 1.128.0): `stair.more_turns` gives one or two further quarter turns with winding steps, so that a stair can wind through two or three
   corners in one flight; `edit_element` reads, changes and removes them. An `IfcStairFlight` that is a part of a stair can wind too, so a stair may have winding steps in one turn and a landing in the next.
 - **Changes in houses of many storeys go faster** (1.154.0): the rooms of a storey are told without drawing the rooms and slabs of the others, and each storey is read once when
+- **Merging and deleting with IfcOpenShell 0.9.1** (1.154.0): with the browser's version, merging two models that share a party and deleting a wall with a projection no longer stop with an error (P-2944).
   the steps are done. `ChangeSet.topology_after` gives a program those topologies without computing them again. The files are the same.
 
 ## Contributing

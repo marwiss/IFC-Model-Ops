@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # The core's whole suite for a branch prov/<name>, with the version of IfcOpenShell on PyPI. With [browser=test_versions,test_units]
-# in the commit message those files are tried with the browser's 0.9.1 too (tools/browser_suite.mjs), and with [browser only=...] nothing else.
+# in the commit message those files are tried with the browser's 0.9.1 too (tools/browser_suite.mjs), with [browser=all] every file in
+# twelve parts, and with [browser only=...] nothing else.
 # No secrets are used.
 name: Tests
 on:
@@ -46,9 +47,14 @@ jobs:
           .venv/bin/python tools/measure_versions.py 300
   browser:
     if: contains(github.event.head_commit.message, '[browser')
-    name: IfcOpenShell 0.9.1 in Pyodide
+    name: IfcOpenShell 0.9.1 in Pyodide ${{ matrix.part }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 2  # the account's machines are shared with the app
+      matrix:
+        part: ${{ fromJSON(contains(github.event.head_commit.message, '=all]') && '[1,2,3,4,5,6,7,8,9,10,11,12]' || '[1]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -56,8 +62,13 @@ jobs:
       - name: The tests named
         env:
           MESSAGE: ${{ github.event.head_commit.message }}
+          PART: ${{ matrix.part }}
         run: |
           npm install --no-save --ignore-scripts pyodide@0.29.5
           files=$(printf '%s' "$MESSAGE" | grep -o '\[browser[a-z ]*=[a-z0-9_,]*' | head -1 | cut -d= -f2 | tr ',' '\n' | sed 's|.*|tests/&.py|')
+          # Every file: test_core.py is the first part, and the others are dealt out by their length.
+          if [ "$files" = tests/all.py ]; then
+            files=$([ "$PART" = 1 ] && echo tests/test_core.py || wc -l tests/test_*.py | grep -v 'total\|test_core.py' | sort -rn | awk -v p="$PART" 'NR % 11 == p - 2 {print $2}')
+          fi
           echo "$files"
           node tools/browser_suite.mjs $files

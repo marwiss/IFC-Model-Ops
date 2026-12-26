@@ -894,10 +894,11 @@ class VolumeTest(Close):
             for ifc_class in ("IfcSlab", "IfcCourse"):
                 model, e = self.swept(at, ifc_class, outline, plan)
                 raw = abs(core._plain_volume(ifcopenshell.geom.create_shape(ifcopenshell.geom.settings(), e).geometry))
+                right = abs(raw - core.ChangeSet.solid_volume(e)) < 1e-6 * raw  # since IfcOpenShell 0.9.1
                 for was in (raw, volume * 1.02, volume):
                     pset.edit_qto(model, qto=pset.add_qto(model, product=e, name="Own"), properties={"NetVolume": was, "Count": 1})
                     found = core.volumes_along(model)
-                    if abs(was - volume) < 1e-3:
+                    if abs(was - volume) < 1e-3 or was == raw and right:
                         self.assertEqual(found, [])
                         continue
                     self.assertEqual([(r["id"], r["guid"], r["qto"], r["quantity"], r["was"]) for r in found], [(e.id(), e.GlobalId, "Own", "NetVolume", was)])
