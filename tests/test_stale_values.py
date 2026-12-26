@@ -141,8 +141,7 @@ class StaleTest(unittest.TestCase):
         self.assertEqual({(round(x["says"], 6), round(x["measured"], 6)) for x in got["stale"] if x["quantity"] == "Height"}, {(2500, 2800)})
 
     def test_what_operations_write(self):
-        """The catalogue's examples, each beside the file before it: the operations keep the quantities and boundaries of what they change, but for those named here."""
-        behind = {"create_dormer", "edit_type", "swap_fill"}  # with ifc5d: the roof under a dormer, openings in a wall of another thickness, a door that got another size
+        """The catalogue's examples, each beside the file before it: the operations keep the quantities and boundaries of what they change."""
         for schema in SCHEMAS:
             model = base_model(schema)
             cs, before, tried = core.ChangeSet(model), bytes_of(model), 0
@@ -155,8 +154,7 @@ class StaleTest(unittest.TestCase):
                 if after != before:
                     got = core.stale_values(before, after, model=model)
                     self.assertEqual(bytes_of(model), after, op["tool"])
-                    if op["tool"] not in behind:
-                        self.assertEqual(got["stale"], [], "%s, %s" % (schema, op["tool"]))
+                    self.assertEqual(got["stale"], [], "%s, %s" % (schema, op["tool"]))
                     tried += got["checked"]
                 before = after
             self.assertGreater(tried, 100)
@@ -273,6 +271,170 @@ class StaleTest(unittest.TestCase):
         self.assertEqual(core.stale_values(base, b"no file")["why"], "form")
         lost = base.replace(b"ENDSEC;\nEND-ISO", b"#999990=IFCLOCALPLACEMENT(#999999,#999998);\nENDSEC;\nEND-ISO")
         self.assertEqual(core.stale_values(base, lost)["why"], "dangling")
+
+
+LAYERS = [{"material": "Mineral wool", "thickness": 0.17}, {"material": "Concrete", "thickness": 0.2}]
+BUILT = [{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}, {"name": "Plan 2", "elevation": 3}], "grid": None},
+         {"tool": "define_type", "kind": "wall", "name": "EW1", "layers": LAYERS},
+         {"tool": "create_wall", "storey": "Plan 1", "start": [0, 0], "end": [8, 0], "height": 2.5, "name": "Wall", "type": "new-1"},
+         {"tool": "create_opening", "wall_id": "new-2", "offset": 1, "width": 1.0, "height": 2.1, "sill": 0, "fill": "door", "name": "Door"},
+         {"tool": "create_opening", "wall_id": "new-2", "offset": 4, "width": 1.2, "height": 1.2, "sill": 0.9, "fill": None, "name": "Hole"},
+         {"tool": "create_roof", "storey": "Plan 2", "shape": "gable", "outline": [[0, 0], [12, 0], [12, 10], [0, 10]], "pitch": 30, "overhang": 0.4, "thickness": 0.25, "ridge": "x", "name": "Roof"}]
+OPENING, SLAB, WALL, ROOF = ("Qto_%sBaseQuantities" % n for n in ("OpeningElement", "Slab", "Wall", "Roof"))
+
+
+class LeftBehindTest(unittest.TestCase):
+    """What create_dormer, edit_type, swap_fill, move_opening and edit_element on an opening leave of the old form (1.168.0): a quantity that is there is counted anew or taken away, and none is written that was not."""
+
+    def each(self):
+        """(schema, whether ifc5d is there, a model whose openings are measured)."""
+        for schema in SCHEMAS:
+            for bare in (True, False):
+                if not bare and importlib.util.find_spec("ifc5d") is None:
+                    continue
+                m = base_model(schema)
+                core.ChangeSet(m).apply(BUILT)
+                print(schema, "without ifc5d" if bare else "with ifc5d")  # shown when a test fails
+                with mock.patch.dict(sys.modules, {"ifc5d": None, "ifc5d.qto": None} if bare else {}):
+                    yield schema, bare, m
+
+    def opening(self, m, name="Door"):
+        return next(e for e in m.by_type("IfcOpeningElement") if e.Name == name)
+
+    def write(self, m, e, name, values, method="BaseQuantities"):
+        import ifcopenshell.api.pset
+        qto = ifcopenshell.api.pset.add_qto(m, product=e, name=name)
+        qto.MethodOfMeasurement = method
+        ifcopenshell.api.pset.edit_qto(m, qto=qto, properties=core.ChangeSet(m).qto_props(name, values))
+        return qto
+
+    def said(self, m, e, name):
+        """{quantity: metres, m2 or m3} of the element's set of the name; None without one."""
+        cs = core.ChangeSet(m)
+        rels = cs.qto_rels(e, name)
+        per = {"IfcQuantityLength": cs.scale, "IfcQuantityArea": cs.unit_scale("AREAUNIT"), "IfcQuantityVolume": cs.unit_scale("VOLUMEUNIT")}
+        return {q.Name: round(q[3] * per[q.is_a()], 5) for q in rels[0].RelatingPropertyDefinition.Quantities} if rels else None
+
+    def sizes(self, w, h, d):
+        return {"Width": ("length", w), "Height": ("length", h), "Depth": ("length", d), "Area": ("area", w * h), "Volume": ("volume", w * h * d)}
+
+    def plain(self, w, h, d):
+        return {k: round(v, 5) for k, (_, v) in self.sizes(w, h, d).items()}
+
+    def test_the_openings_of_a_type(self):
+        for _schema, _bare, m in self.each():
+            door, hole = self.opening(m), self.opening(m, "Hole")
+            d = (core.ChangeSet(m).hole(door)["y"][1] - core.ChangeSet(m).hole(door)["y"][0]) * core.ChangeSet(m).scale
+            self.write(m, door, OPENING, self.sizes(1.0, 2.1, d))
+            before = self.said(m, named(m, "Wall"), WALL)
+            t = next(x for x in m.by_type("IfcWallType"))
+            core.ChangeSet(m).apply([{"tool": "edit_type", "id": t.GlobalId, "layers": [dict(LAYERS[0], thickness=0.12), LAYERS[1]]}])
+            self.assertEqual(self.said(m, door, OPENING), self.plain(1.0, 2.1, d - 0.05))
+            self.assertIsNone(self.said(m, hole, OPENING), "none is written that was not there")
+            after = self.said(m, named(m, "Wall"), WALL)
+            self.assertEqual(set(before), set(after))
+            self.assertAlmostEqual(after["NetVolume"], before["NetVolume"] / 0.37 * 0.32, 4)
+
+    def test_only_what_is_there(self):
+        for _schema, _bare, m in self.each():
+            door, hole = self.opening(m), self.opening(m, "Hole")
+            self.write(m, door, OPENING, {"Depth": ("length", 9.0)})
+            self.write(m, hole, OPENING, {"Depth": ("length", 9.0), "Volume": ("volume", 9.0)}, "By hand")
+            core.ChangeSet(m).apply([{"tool": "edit_type", "id": m.by_type("IfcWallType")[0].GlobalId, "layers": [dict(LAYERS[0], thickness=0.12), LAYERS[1]]}])
+            self.assertEqual(set(self.said(m, door, OPENING)), {"Depth"})
+            self.assertLess(self.said(m, door, OPENING)["Depth"], 1.0)
+            self.assertEqual(self.said(m, hole, OPENING), {"Depth": 9.0, "Volume": 9.0}, "measured by another method")
+
+    def test_a_door_made_a_window(self):
+        for _schema, _bare, m in self.each():
+            door = self.opening(m)
+            cs = core.ChangeSet(m)
+            d = (cs.hole(door)["y"][1] - cs.hole(door)["y"][0]) * cs.scale
+            self.write(m, door, OPENING, self.sizes(1.0, 2.1, d))
+            cs.apply([{"tool": "swap_fill", "id": door.GlobalId, "fill": "window", "sill": 0.9, "name": "Window"}])
+            self.assertEqual(self.said(m, door, OPENING), self.plain(1.0, 1.2, d))
+            window = named(m, "Window")
+            self.assertEqual(self.said(m, window, "Qto_WindowBaseQuantities")["Height"], 1.2)
+
+    def through(self, m, o):
+        cs = core.ChangeSet(m)
+        return (cs.hole(o)["y"][1] - cs.hole(o)["y"][0]) * cs.scale
+
+    def test_an_opening_of_another_size(self):
+        """edit_element on an opening, or on the door in it: another width and height, a recess another depth, an opening in a slab another outline."""
+        for _schema, _bare, m in self.each():
+            door, hole = self.opening(m), self.opening(m, "Hole")
+            d = self.through(m, door)
+            for o, w, h in ((door, 1.0, 2.1), (hole, 1.2, 1.2)):
+                self.write(m, o, OPENING, self.sizes(w, h, d))
+            core.ChangeSet(m).apply([{"tool": "edit_element", "id": hole.GlobalId, "width": 1.5, "height": 1.0}, {"tool": "edit_element", "id": named(m, "Door").GlobalId, "width": 0.9}])
+            self.assertEqual(self.said(m, hole, OPENING), self.plain(1.5, 1.0, d))
+            self.assertEqual(self.said(m, door, OPENING), self.plain(0.9, 2.1, d))
+            cs = core.ChangeSet(m)
+            cs.apply([{"tool": "create_opening", "wall_id": named(m, "Wall").GlobalId, "offset": 6, "width": 1.0, "height": 1.0, "sill": 0.5, "fill": None, "side": "left", "depth": 0.1, "name": "Recess"},
+                      {"tool": "create_slab", "storey": "Plan 1", "outline": [[0, 0], [6, 0], [6, 4], [0, 4]], "thickness": 0.25, "name": "Floor"},
+                      {"tool": "create_slab_opening", "slab_id": "new-2", "outline": [[1, 1], [3, 1], [3, 2], [1, 2]], "name": "Shaft"}])
+            recess, shaft = self.opening(m, "Recess"), self.opening(m, "Shaft")
+            deep = self.through(m, recess)
+            self.write(m, recess, OPENING, self.sizes(1.0, 1.0, deep))
+            self.write(m, shaft, OPENING, {"Area": ("area", 2.0), "Volume": ("volume", 9.0)})
+            core.ChangeSet(m).apply([{"tool": "edit_element", "id": recess.GlobalId, "depth": 0.15}, {"tool": "edit_element", "id": shaft.GlobalId, "outline": [[1, 1], [4, 1], [4, 2], [1, 2]]}])
+            self.assertEqual(self.said(m, recess, OPENING), self.plain(1.0, 1.0, deep + 0.05))
+            got = self.said(m, shaft, OPENING)
+            self.assertEqual((set(got), got["Area"]), ({"Area", "Volume"}, 3.0))
+            self.assertAlmostEqual(got["Volume"], core.ChangeSet.solid_volume(shaft), 4)
+
+    def test_an_opening_in_another_wall(self):
+        for _schema, _bare, m in self.each():
+            hole = self.opening(m, "Hole")
+            d = self.through(m, hole)
+            self.write(m, hole, OPENING, self.sizes(1.2, 1.2, d))
+            core.ChangeSet(m).apply([{"tool": "create_wall", "storey": "Plan 1", "start": [0, 5], "end": [8, 5], "thickness": 0.1, "height": 2.5, "name": "Thin"},
+                                     {"tool": "move_opening", "id": hole.GlobalId, "wall_id": "new-1", "offset": 2}])
+            self.assertEqual(self.said(m, hole, OPENING), self.plain(1.2, 1.2, d - 0.27))
+
+    def test_what_cannot_be_counted(self):
+        """An opening of another form: its volume is the kernel's, and what only ifc5d measures is taken away without it, the set too when nothing is left."""
+        for _schema, bare, m in self.each():
+            door = self.opening(m)
+            cs = core.ChangeSet(m)
+            self.write(m, door, OPENING, self.sizes(1.0, 2.1, 0.5))
+            solid = door.Representation.Representations[0].Items[0]
+            door.Representation.Representations[0].Items = [m.createIfcBooleanResult("UNION", solid, solid)]
+            cs.leave_behind(door, *cs.OPENING_KEYS)
+            cs.count_left()
+            got = self.said(m, door, OPENING)
+            self.assertEqual(set(got), {"Volume"} if bare else {"Width", "Height", "Depth", "Area", "Volume"})
+            self.assertEqual(any("taken away" in n for n in cs.notes), bare)
+            self.write(m, self.opening(m, "Hole"), OPENING, {"Area": ("area", 5.0)})
+            self.opening(m, "Hole").Representation = None
+            cs.leave_behind(self.opening(m, "Hole"), "Area")
+            cs.count_left()
+            self.assertIsNone(self.said(m, self.opening(m, "Hole"), OPENING))
+
+    def test_a_dormer(self):
+        """The net area and volume of the roof's slab and the net area of the roof: less what the dormer's opening takes, as the kernel measures its volume; a set without them gets none."""
+        for _schema, _bare, m in self.each():
+            roof = next(e for e in m.by_type("IfcRoof"))
+            slabs = [o for r in roof.IsDecomposedBy for o in r.RelatedObjects]
+            old, whole = {s.id(): self.said(m, s, SLAB) for s in slabs}, self.said(m, roof, ROOF)
+            self.assertEqual(whole["NetArea"], whole["GrossArea"])
+            core.ChangeSet(m).apply([{"tool": "create_dormer", "roof_id": roof.GlobalId, "side": "-y", "center": 4, "width": 2, "height": 1.4, "setback": 0.6, "name": "Dormer"}])
+            cut = next(s for s in slabs if s.HasOpenings)
+            new = self.said(m, cut, SLAB)
+            self.assertEqual({k: v for k, v in new.items() if k[:3] != "Net"}, {k: v for k, v in old[cut.id()].items() if k[:3] != "Net"})
+            self.assertAlmostEqual(new["NetVolume"], core.ChangeSet.solid_volume(cut), 4)
+            self.assertAlmostEqual(new["NetArea"], new["NetVolume"] / new["Width"], 3)
+            self.assertLess(new["NetArea"], new["GrossArea"] - 3)
+            self.assertAlmostEqual(self.said(m, roof, ROOF)["NetArea"], whole["NetArea"] - new["GrossArea"] + new["NetArea"], 3)
+            other = next(s for s in slabs if not s.HasOpenings)
+            cs = core.ChangeSet(m)
+            for e, name in ((other, SLAB), (roof, ROOF)):
+                cs.edit_qto(cs.qto_rels(e, name)[0].RelatingPropertyDefinition, {"NetArea": None})
+            cs.apply([{"tool": "create_dormer", "roof_id": roof.GlobalId, "side": "+y", "center": 4, "width": 2, "height": 1.4, "setback": 0.6, "name": "Other"}])
+            self.assertNotIn("NetArea", self.said(m, other, SLAB))
+            self.assertNotIn("NetArea", self.said(m, roof, ROOF))
+            self.assertAlmostEqual(self.said(m, other, SLAB)["NetVolume"], core.ChangeSet.solid_volume(other), 4)
 
 
 if __name__ == "__main__":

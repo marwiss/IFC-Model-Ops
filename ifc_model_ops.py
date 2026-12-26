@@ -44,7 +44,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.167.0"
+__version__ = "1.168.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -4804,6 +4804,8 @@ class _SolidForms:
             if h["depth"] >= abs(f["faces"][1] - f["faces"][0]) - self.u(0.001):
                 raise DataspatiumError("a recess %g m deep does not stop inside slab %s, %g m thick" % (op["depth"], self.element_label(slab), abs(f["faces"][1] - f["faces"][0]) * self.scale))
         self.refit_slab_holes(slab, [h])
+        self.leave_behind(opening, *self.OPENING_KEYS)
+        self.leave_behind(slab, "NetArea", "NetVolume")
         self.touch(slab)
 
     def edit_recess(self, f, op):
@@ -4818,6 +4820,8 @@ class _SolidForms:
         lo, hi = y + hole["y"][0], y + hole["y"][1]
         lo, hi = (form["y1"] - depth, hi) if hi > form["y1"] else (lo, form["y0"] + depth)
         self.set_hole(hole, y=(lo - y, hi - y))
+        self.leave_behind(opening, "Depth", "Volume")
+        self.leave_behind(wall, "NetVolume")
 
 
     # -- form changes: stairs and terrains (P-74)
@@ -9235,6 +9239,9 @@ class _FillMoves:
                 self.put_common(x, "IsExternal", external[1])  # it went by its wall and goes by its new one
                 self.written.add((x.id(), self.common_set(x), "IsExternal"))
             self.slid.add(x.id())  # the spaces it bounds now (fit_spaces)
+        self.leave_behind(opening, *self.OPENING_KEYS)
+        for x in (wall, to):
+            self.leave_behind(x, *self.WALL_NETS)
         for x in [opening] + fillings + [wall, to]:
             self.touch(x)
 
@@ -13873,10 +13880,94 @@ class _Alignments:
         for rel in self.qto_rels(e, name):
             old = [q.Name for q in rel.RelatingPropertyDefinition.Quantities or () if q.Name.lower() not in now]
             if old and len(rel.RelatedObjects) == 1:
-                for item in {x.id(): x for q in rel.RelatingPropertyDefinition.Quantities if q.Name in old for x in self.m.get_inverse(q) if x.is_a("IfcCostItem")}.values():
-                    self.note_once("the cost item %r no longer counts %s, whose quantity was of its old shape: give it another" % (_ifc_text(item.Name) or "", self.element_label(e)))
-                self.edit_qto(rel.RelatingPropertyDefinition, dict.fromkeys(old))
-                self.note_once("%s in the quantities of %s %s of its old shape and %s taken away" % (", ".join(old), self.element_label(e), *(("was", "is") if len(old) == 1 else ("were", "are"))))
+                self.take_away(e, rel.RelatingPropertyDefinition, old)
+
+    def take_away(self, e, qto, old):
+        """The quantities `old` (names) taken out of an element's own set, with a note, and one for each cost item that counted by them."""
+        for item in {x.id(): x for q in qto.Quantities if q.Name in old for x in self.m.get_inverse(q) if x.is_a("IfcCostItem")}.values():
+            self.note_once("the cost item %r no longer counts %s, whose quantity was of its old shape: give it another" % (_ifc_text(item.Name) or "", self.element_label(e)))
+        self.edit_qto(qto, dict.fromkeys(old))
+        self.note_once("%s in the quantities of %s %s of its old shape and %s taken away" % (", ".join(old), self.element_label(e), *(("was", "is") if len(old) == 1 else ("were", "are"))))
+
+    OPENING_SET, OPENING_KEYS = "Qto_OpeningElementBaseQuantities", ("Width", "Height", "Depth", "Area", "Volume")
+    WALL_NETS = ("NetFootprintArea", "NetSideArea", "NetVolume")
+
+    def leave_behind(self, e, *names):
+        """Quantities that a step may have left of the element's old form, counted anew or taken away after the steps (count_left)."""
+        self.left_behind.setdefault(e.id(), set()).update(n.lower() for n in names)
+        for key in [k for k in self.given if k[0] == e.id()]:
+            del self.given[key]
+
+    def count_left(self):
+        """The quantities of leave_behind that base_quantities has not written: each that the element's own set has is counted anew, from the opening's form
+        (opening_values), by ifc5d when the host has it, or a volume by the kernel, and taken away with a note when none can. None is written that was not there, and
+        a set that is shared, or measured by another method, is left alone (1.168.0)."""
+        rest, left = [], self.left_behind
+        self.left_behind = {}
+        for i, names in left.items():
+            try:
+                e = self.m.by_id(i)
+            except Exception:
+                continue  # deleted later in the change set
+            opening = e.is_a("IfcOpeningElement")
+            name = self.OPENING_SET if opening else next((n for c, n, _ in self.QUANTITIES if e.is_a(c)), None)
+            for rel in self.qto_rels(e, name) if name else ():
+                qto = rel.RelatingPropertyDefinition
+                if len(rel.RelatedObjects) > 1 or not self.base_method(qto):
+                    continue
+                done = {k.lower() for k in self.given.get((i, name), ())}
+                old = [q.Name for q in qto.Quantities or () if q.Name.lower() in names and q.Name.lower() not in done]
+                own = self.qto_props(name, self.opening_values(e)) if opening and old else {}
+                if old:
+                    rest.append((e, name, qto, old, own))
+        shapes = [e for e, _name, _qto, old, own in rest if set(old) - set(own) and not e.is_a("IfcSlab") and getattr(e, "Representation", None) is not None]
+        measured = {}  # not of slabs: ifc5d's areas are those of the plan, and the core's those of the slab's own face
+        if shapes:
+            try:
+                import ifc5d.qto
+                measured = {e.id(): sets for e, sets, _open in self.measure_shapes(shapes, ifc5d.qto)}
+            except ImportError:
+                pass
+            except Exception as x:  # a shape that the kernel does not make
+                _version_fault(x)
+        for e, name, qto, old, own in rest:
+            now = {**self.qto_props(name, measured.get(e.id(), {}).get(name, {})), **own}
+            volume = "Volume" if e.is_a("IfcOpeningElement") else "NetVolume"
+            if volume in old and volume not in now and getattr(e, "Representation", None) is not None:
+                made = self.solid_volume(e)
+                now.update(self.qto_props(name, {volume: ("volume", made)}) if made else {})
+            new, gone = {k: now[k] for k in old if k in now}, [k for k in old if k not in now]
+            if new:
+                self.edit_qto(qto, new)
+            if gone:
+                empty = len(gone) == len(qto.Quantities)
+                self.take_away(e, qto, gone)
+                if empty:  # a set holds a quantity at least
+                    self.remove_set(e, qto)
+            if e.id() not in self.changed:
+                self.touch(e)
+
+    def opening_values(self, o):
+        """The base quantities of an opening whose body is one extruded profile, in metres as qto_props takes them, as compute_quantities measures them: Width along the wall,
+        Height and Depth through it, and for one that lies, as in a slab, Depth its height; {} for another form."""
+        face = self.slab_face(o)
+        if face is None:
+            return {}
+        item, h, s = list(_cs_bodies(o)[0].Items)[0], self.hole(o), self.scale
+        if h is not None:
+            x, y, z = ((h[k][1] - h[k][0]) * s for k in "xyz")
+        else:
+            pts = _cs_item_points(item)
+            if not pts:
+                return {}
+            x, y, z = ((max(p[k] for p in pts) - min(p[k] for p in pts)) * s for k in range(3))
+        flat, up = z < x and z < y, abs(_cs_axes(item.Position)[2][2])
+        values = {"Width": ("length", x), "Height": ("length", min(x, y) if flat else z), "Depth": ("length", z if flat else y), "Volume": ("volume", face[0] * face[2])}
+        if h is not None and not h["round"]:
+            values["Area"] = ("area", x * (y if flat else z))
+        elif h is not None and not flat or flat and up > 1.0 - 1e-9:
+            values["Area"] = ("area", face[0])
+        return values
 
     def cut_along(self, e, run, plan):
         """An element cut into along_plan's stretches: [e, its copies in the line's order], each drawn on its own stretch."""
@@ -28904,6 +28995,8 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         self._outdoors = set()  # the walls round the outdoor spaces that create_spaces makes (external, P-411)
         self.cost_parts = []  # the quantities that cost items follow of elements divided in the change set (note_costs, 1.132.0)
         self.left_pieces = set()  # the ids of the pieces of wall that copy_elements leaves behind (1.129.0)
+        self.left_behind = {}  # {an element's id: the quantities, in lower case, that a step may have left of its old form} (count_left, 1.168.0)
+        self.given = {}  # {(an element's id, a set's name): the quantities written there last} (write_qto, 1.168.0)
         self.wholes_anew = set()  # the ids of the pavements whose courses are drawn anew (counted_anew, 1.129.0)
         self.taken_off = {}  # {(an element's id, the name of a set of its own): the names a step took out of it, None for the whole set} (not_taken, 1.102.0)
         self.port_copies = {}  # {(the copy's id, a port's id): the port's copy on it} (place_ports, P-289)
@@ -30581,6 +30674,8 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         self.register(opening, storey, ref=False)
         self.touch(slab)
         self.touch(host)
+        self.leave_behind(slab, "NetArea", "NetVolume")
+        self.leave_behind(host, "NetArea")
         for e in [dormer] + parts:
             self.mark_common(e, op)
         if op.get("window_width") is not None:
@@ -35552,6 +35647,8 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             self.follow(opening, before, loose)
             self.slid.update(x.id() for x in fillings)  # the spaces they bound (fit_spaces)
         if resize:
+            self.leave_behind(opening, *self.OPENING_KEYS)
+            self.leave_behind(wall, *self.WALL_NETS)
             h = self.hole(opening)
             self.set_hole(h, x=(h["x"][0], h["x"][0] + self.u(new["width"])), z=(h["z"][0], h["z"][0] + self.u(new["height"])))
             for b in boxes:
@@ -47169,6 +47266,10 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             for o in uneven:
                 self.edit_falls(o, {"type": t.id()})
                 fitted.add(o.id())
+            for e in [e for e, _u in users] + uneven if plans or uneven else ():  # as thick as the new layers, and their openings as deep
+                self.leave_behind(e, "Width", "GrossFootprintArea", "NetFootprintArea", "GrossVolume", "NetVolume")
+                for rel in getattr(e, "HasOpenings", None) or ():
+                    self.leave_behind(rel.RelatedOpeningElement, "Depth", "Volume", *(() if e.is_a("IfcWall") else ("Height",)))
             loose = [o for rel in (getattr(t, "Types", None) or getattr(t, "ObjectTypeOf", None) or ()) for o in (rel.RelatedObjects or ()) if o.id() not in fitted]
             if loose:
                 self.notes.append("type %s: %s %s no layer set usage of its layers, so %s kept %s body as it was"
@@ -51081,10 +51182,25 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
                     values = getattr(self, method)(e)
                     if values and self.whole_openings(e):  # cut by its whole too, which its own form does not tell
                         values = self.cut_with_whole(e, name, values)
-                    values = self.not_taken(e, name, self.without_frames(e, values))
+                    values = self.net_kept(e, name, self.not_taken(e, name, self.without_frames(e, values)))
                     if values:
                         self.write_qto(e, name, values)
                     break
+        self.count_left()
+
+    def net_kept(self, e, name, values):
+        """base_quantities' values of a slab with an opening that goes through it upright, as a dormer's through a roof (upright_hole), and of a roof with
+        openings in its slabs: the net ones are counted where the set has them, and not written where it does not (1.168.0)."""
+        parts = [e] if e.is_a("IfcSlab") else [o for rel in (e.IsDecomposedBy or ()) for o in (rel.RelatedObjects or ()) if o.is_a("IfcSlab")] if e.is_a("IfcRoof") else []
+        holes = [(p, r.RelatedOpeningElement) for p in parts for r in (getattr(p, "HasOpenings", None) or ())]
+        if not values or not holes:
+            return values
+        if e.is_a("IfcSlab"):
+            f = self.slab_plane(e, refuse=False)
+            if f is None or all(self.slab_hole(o, p, f) is not None for p, o in holes):
+                return values
+        have = {q.Name for r in self.qto_rels(e, name) for q in r.RelatingPropertyDefinition.Quantities or ()}
+        return {k: v for k, v in values.items() if k in have or k not in ("NetArea", "NetVolume")}
 
     def not_taken(self, e, name, values):
         """Quantities of base_quantities less those that a step of the change set took off the element (remove_psets, remove_properties), which it would
@@ -51160,7 +51276,8 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         qto = rels[0].RelatingPropertyDefinition if rels else ifcopenshell.api.pset.add_qto(self.m, product=e, name=name)
         if not getattr(qto, "MethodOfMeasurement", None):
             qto.MethodOfMeasurement = "BaseQuantities"  # add_qto sets it only for names that end so, and QTY001 asks it of every Qto_ set
-        self.edit_qto(qto=qto, properties=props)
+        self.edit_qto(qto=qto, properties=dict(props))
+        self.given[(e.id(), name)] = set(props)
         stale = [q for q in qto.Quantities or () if q.Name == "Width"] if e.is_a("IfcSlab") and "GrossArea" in values and "Width" not in values else []
         if stale:  # it is no longer of one thickness (1.156.1)
             qto.Quantities = [q for q in qto.Quantities if q not in stale]
@@ -51700,7 +51817,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
     def qto_slab(self, slab):
         """A slab of one extruded profile (slab_face): Width its thickness, Perimeter, Length and Depth when the profile is a
         rectangle, the profile's area and the volume; Net as Gross when it has no openings, and since 1.33.0 less those of
-        create_slab_opening's form (slab_net), else without the net values."""
+        create_slab_opening's form (slab_net) and of a dormer's, else without the net values."""
         face = self.slab_face(slab)
         if face is None:
             falls = self.falls_body(slab)
@@ -51727,7 +51844,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         return values
 
     def slab_net(self, slab, area, width):
-        """(net area m², net volume m³) of a slab whose openings are all of create_slab_opening's form (slab_hole), from its gross area
+        """(net area m², net volume m³) of a slab whose openings are all of create_slab_opening's form (slab_hole) or a dormer's (upright_hole), from its gross area
         and thickness: an opening through it takes its area within the profile from both, a recess only its volume within the slab;
         None when an opening is of another form."""
         from shapely.geometry import Polygon
@@ -51744,7 +51861,11 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         for rel in getattr(slab, "HasOpenings", None) or ():
             got = self.slab_hole(rel.RelatedOpeningElement, slab, f)
             if got is None:
-                return None
+                poly = self.upright_hole(rel.RelatedOpeningElement, slab, f)
+                if poly is None:
+                    return None
+                through.append(poly.intersection(whole))
+                continue
             poly, w0, w1 = got
             round_ = self.hole_corners(rel.RelatedOpeningElement, f)
             part = (Polygon(_cs_chords(round_, step=fine)) if round_ else poly).intersection(whole)
@@ -51757,6 +51878,31 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         holes = cut.area * s * s if cut is not None else 0.0
         hollow = sum((p.difference(cut) if cut is not None else p).area * d for p, d in recesses) * s * s * s
         return area - holes, (area - holes) * width - hollow
+
+    def upright_hole(self, opening, slab, f):
+        """The outline (shapely, in the coordinates of the slab's profile plane, slab_plane f) that an opening cuts from a slab when its body is one profile extruded the way
+        the slab's own is, though not at right angles to the slab, and goes through both faces, as a dormer's upright one through a roof face; None for another form (1.168.0)."""
+        from shapely.geometry import Polygon
+        bodies = _cs_bodies(opening)
+        items = list(bodies[0].Items or ()) if len(bodies) == 1 else []
+        Po, along = _cs_placement(getattr(opening, "ObjectPlacement", None)), _cs_unit(f["sweep"])
+        if f.get("falls") or len(items) != 1 or not items[0].is_a("IfcExtrudedAreaSolid") or items[0].SweptArea.is_a() == "IfcCircleProfileDef" or Po is None or along is None:
+            return None
+        item = items[0]
+        X = _cs_compose(_cs_invert(f["world"]), _cs_compose(Po, _cs_axes(item.Position)))
+        d = _cs_unit(_cs_turn(X, [float(c) for c in item.ExtrudedDirection.DirectionRatios]))
+        if d is None or abs(abs(_cs_dot(d, along)) - 1.0) > 1e-9:
+            return None
+        low, high = sorted(f["faces"])
+        pts = []
+        for x, y in _cs_profile_points(item.SweptArea):
+            p = _cs_at(X, (x, y, 0.0))
+            ends = sorted((p[2], p[2] + d[2] * float(item.Depth)))
+            if ends[0] > low + 1e-9 or ends[1] < high - 1e-9:
+                return None
+            pts.append(tuple(p[k] - along[k] * p[2] / along[2] for k in (0, 1)))
+        poly = Polygon(pts) if len(pts) > 2 else None
+        return poly if poly is not None and poly.is_valid and poly.area > 0 else None
 
     def qto_plate(self, plate):
         """A plate, such as a curtain wall's panel, as a slab (qto_slab): Width its thickness, Perimeter, the area of its face and the
@@ -51851,15 +51997,16 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
 
     def qto_roof(self, roof):
         """A roof by its aggregated slabs (create_roof's form): GrossArea and NetArea the sum of their faces, ProjectedArea that sum
-        projected to the ground; none when a part is of another form, and no NetArea when one has openings."""
+        projected to the ground; none when a part is of another form, and no NetArea when one has openings that slab_net does not read."""
         parts = [o for rel in (getattr(roof, "IsDecomposedBy", None) or ()) for o in (rel.RelatedObjects or ()) if o.is_a("IfcSlab")]
         faces = [self.slab_face(o) for o in parts]
         if not faces or any(f is None for f in faces):
             return None
         gross = sum(f[0] for f in faces)
         values = {"GrossArea": ("area", gross), "ProjectedArea": ("area", sum(f[0] * f[4] for f in faces))}
-        if not any(getattr(o, "HasOpenings", None) for o in parts):
-            values["NetArea"] = ("area", gross)
+        nets = [self.slab_net(o, f[0], f[2]) if getattr(o, "HasOpenings", None) else (f[0], 0.0) for o, f in zip(parts, faces)]
+        if None not in nets:
+            values["NetArea"] = ("area", sum(n[0] for n in nets))
         return values
 
     def qto_filling(self, e):
