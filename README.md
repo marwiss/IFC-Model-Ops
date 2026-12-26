@@ -255,6 +255,7 @@ up to 1.137.0 are in [that version's README](https://github.com/marwiss/IFC-Mode
   quantities of a leaning wall leave a doorway out of its net footprint.
 - **Two versions paired by one rule** (1.152.0, catalogue 1.127.0): `compare_versions` pairs parts with new GlobalIds as Dataspatium's own comparison does. The same surface in the same place is certain
   however the file writes it, the name tells apart what the Tag does not, and in a file whose GlobalIds are nearly all new the Tag pairs for certain and the name as unsure. `replaced` says `why`.
+- **The same comparison with IfcOpenShell 0.9.1** (1.152.0): placements are read from their rows alone. 0.9.1 asks its geometry kernel, which could not place anything in a file whose units are unreadable.
 
 ## Contributing
 
