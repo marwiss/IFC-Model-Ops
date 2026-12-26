@@ -19,6 +19,7 @@ from test_parts import BOX, wall  # noqa: E402
 from test_shapes import SCHEMAS, house, quantity, run  # noqa: E402
 from test_stairs import refused  # noqa: E402
 
+HAS_IFC5D = importlib.util.find_spec("ifc5d") is not None  # compute_quantities needs it; what it writes of these walls the core measures itself
 LAYERS = [("Plaster", 0.015), ("Gypsum", 0.013), ("Mineral wool", 0.145), ("Wood fibre board", 0.012), ("Brick", 0.1)]
 TYPE = {"tool": "define_type", "kind": "wall", "name": "YV1", "layers": [{"material": m, "thickness": t} for m, t in LAYERS]}
 RULES = [{"layer": 1, "as": "cladding"}, {"layer": 2, "as": "sheet", "width": 1.2}, {"layer": 3, "as": "frame", "fill": True, "material": "C24", "material_category": "wood"},
@@ -43,6 +44,23 @@ def state(w):
     reps = [(r.RepresentationIdentifier, r.RepresentationType, [i.is_a() for i in r.Items]) for r in w.Representation.Representations]
     numbers = {k: round(v, 4) for k, v in el.get_psets(w, qtos_only=True).get("Qto_WallBaseQuantities", {}).items() if k != "id"}
     return w.GlobalId, form, usage, reps, [r.RelatedOpeningElement.GlobalId for r in w.HasOpenings], numbers
+
+
+def measured(e):
+    """What the core measures of a wall or a part of one, in metres, without writing it: {name: value}."""
+    cs = core._ChangeSet(e.file)
+    values = cs.qto_wall(e) if e.is_a("IfcWall") else (cs.built_quantities(e) or (None, None))[1]
+    return {k: v for k, (_, v) in values.items()}
+
+
+def numbers(values):
+    return {k: round(v, 4) for k, v in values.items()}
+
+
+def compute(model, *elements):
+    """compute_quantities, where ifc5d is there."""
+    if HAS_IFC5D:
+        run(model, {"tool": "compute_quantities", "ids": [e.GlobalId for e in elements]})
 
 
 def parts(w, cls=None):
@@ -236,8 +254,9 @@ class LayerPartsTest(unittest.TestCase):
                 cs = run(model, TYPE, layered((0, 0), (4, 0), name="W", slant=slant), WINDOW)
                 guid = cs.refs["new-2"].GlobalId
                 w = model.by_guid(guid)
-                run(model, {"tool": "compute_quantities", "ids": [guid]})
-                before, volume, spans = state(w), measure(w)[0], box(w)
+                compute(model, model.by_guid(guid))
+                before, volume, spans, sizes = state(w), measure(w)[0], box(w), measured(w)
+                self.assertAlmostEqual(sizes["NetVolume"], volume, 5)
                 self.assertGreater(spans[1][1] - spans[0][1], 0.7)
                 cs = run(model, dict(UP, ids=[guid], layers=rules))
                 w = model.by_guid(guid)
@@ -246,20 +265,26 @@ class LayerPartsTest(unittest.TestCase):
                 self.assertEqual(collections(parts(w)), {"IfcCovering": 1, "IfcPlate": 5, "IfcBuildingElementPart": 2})
                 self.assertAlmostEqual(sum(measure(p)[0] for p in parts(w)), volume, 5)
                 self.assertEqual(rule_errors(model), [])
-                run(model, {"tool": "compute_quantities", "ids": [guid] + [p.GlobalId for p in parts(w)]})
+                compute(model, w, *parts(w))
                 self.assertEqual({k: v for k, v in before[5].items() if "Volume" not in k}, state(w)[5])
                 board = next(p for p in parts(w, "IfcPlate") if material(p) == "Wood fibre board")
-                self.assertAlmostEqual(quantity(board, "Width"), 12.0 if unit == "MILLIMETRE" else 0.012, 6)
-                self.assertAlmostEqual(quantity(board, "NetVolume"), measure(board)[0], 6)
-                self.assertAlmostEqual(quantity(board, "NetArea"), measure(board)[0] / 0.012, 4)
+                self.assertEqual(numbers({k: v for k, v in sizes.items() if "Volume" not in k}), numbers(measured(w)))
+                got = measured(board)
+                self.assertAlmostEqual(got["Width"], 0.012, 6)
+                self.assertAlmostEqual(got["NetVolume"], measure(board)[0], 6)
+                self.assertAlmostEqual(got["NetArea"], measure(board)[0] / 0.012, 4)
+                if HAS_IFC5D:
+                    self.assertAlmostEqual(quantity(board, "Width"), 12.0 if unit == "MILLIMETRE" else 0.012, 6)
+                    self.assertAlmostEqual(quantity(board, "NetVolume"), got["NetVolume"], 6)
                 run(model, {"tool": "transform_elements", "ids": [guid], "dx": 2, "dy": 1}, {"tool": "rotate_elements", "ids": [guid], "angle": 90, "about": [3, 1]})
                 run(model, {"tool": "rotate_elements", "ids": [guid], "angle": -90, "about": [3, 1]}, {"tool": "transform_elements", "ids": [guid], "dx": -2, "dy": -1})
                 run(model, {"tool": "parts_to_layers", "ids": [guid]})
                 w = model.by_guid(guid)
                 self.assertEqual(parts(w), [])
                 self.assertAlmostEqual(measure(w)[0], volume, 6)
-                run(model, {"tool": "compute_quantities", "ids": [guid]})
+                compute(model, model.by_guid(guid))
                 self.assertEqual(state(w)[:5], before[:5])
+                self.assertEqual(numbers(measured(w)), numbers(sizes))
                 self.assertEqual({k: round(v, 3) for k, v in state(w)[5].items()}, {k: round(v, 3) for k, v in before[5].items()})
                 self.assertEqual(rule_errors(model), [])
 
@@ -287,21 +312,25 @@ class LayerPartsTest(unittest.TestCase):
                 cs = run(model, TYPE, layered([4 - far[0], 0], far, name="W", through=[2, bulge]), WINDOW)
                 guid = cs.refs["new-2"].GlobalId
                 w = model.by_guid(guid)
-                run(model, {"tool": "compute_quantities", "ids": [guid]})
-                before, volume, net = state(w), measure(w)[0], quantity(w, "NetVolume")
-                long = quantity(w, "Length") * ifcopenshell.util.unit.calculate_unit_scale(model)
+                compute(model, model.by_guid(guid))
+                before, volume, sizes = state(w), measure(w)[0], measured(w)
+                net, long = sizes["NetVolume"], sizes["Length"]
+                self.assertAlmostEqual(volume / net, 1.0, 2)  # the kernel draws an arc as chords
                 cs = run(model, dict(UP, ids=[guid], layers=rules))
                 w = model.by_guid(guid)
                 self.assertEqual({r.RepresentationIdentifier for r in w.Representation.Representations}, {"Axis", "FootPrint", "Reference"})
                 self.assertEqual((state(w)[1], state(w)[2]), (before[1], None))
                 self.assertEqual(rule_errors(model), [])
                 self.assertAlmostEqual(sum(measure(p)[0] for p in parts(w)) / volume, 1.0, 2)
-                run(model, {"tool": "compute_quantities", "ids": [guid] + [p.GlobalId for p in parts(w)]})
+                compute(model, w, *parts(w))
                 self.assertEqual({k: v for k, v in before[5].items() if "Volume" not in k}, state(w)[5])
-                self.assertAlmostEqual(sum(quantity(p, "NetVolume") for p in parts(w)), net, 5)
+                self.assertEqual(numbers({k: v for k, v in sizes.items() if "Volume" not in k}), numbers(measured(w)))
+                self.assertAlmostEqual(sum(measured(p)["NetVolume"] for p in parts(w)), net, 5)
+                if HAS_IFC5D:
+                    self.assertAlmostEqual(sum(quantity(p, "NetVolume") for p in parts(w)), net, 5)
                 sheets = [p for p in parts(w) if material(p) == "Gypsum"]
                 self.assertIn(len(sheets), (int(long / 1.2), int(long / 1.2) + 1, int(long / 1.2) + 2))
-                widest = max(quantity(p, "GrossArea") for p in sheets)
+                widest = max(measured(p)["GrossArea"] for p in sheets)
                 self.assertAlmostEqual(widest, 1.2 * before[1]["height"][0], 5)
                 run(model, {"tool": "transform_elements", "ids": [guid], "dx": 2, "dy": 1}, {"tool": "rotate_elements", "ids": [guid], "angle": 90, "about": [3, 1]})
                 run(model, {"tool": "rotate_elements", "ids": [guid], "angle": -90, "about": [3, 1]}, {"tool": "transform_elements", "ids": [guid], "dx": -2, "dy": -1})
@@ -309,8 +338,9 @@ class LayerPartsTest(unittest.TestCase):
                 w = model.by_guid(guid)
                 self.assertEqual(parts(w), [])
                 self.assertAlmostEqual(measure(w)[0], volume, 6)
-                run(model, {"tool": "compute_quantities", "ids": [guid]})
+                compute(model, model.by_guid(guid))
                 self.assertEqual(state(w)[:5], before[:5])
+                self.assertEqual(numbers(measured(w)), numbers(sizes))
                 self.assertEqual({k: round(v, 3) for k, v in state(w)[5].items()}, {k: round(v, 3) for k, v in before[5].items()})
                 self.assertEqual(rule_errors(model), [])
 
@@ -325,12 +355,12 @@ class LayerPartsTest(unittest.TestCase):
         guid, was = w.GlobalId, state(w)
         form = core._ChangeSet(model).wall_form(w)
         self.assertNotAlmostEqual(*form["arc"]["to"], 3)
-        run(model, {"tool": "compute_quantities", "ids": [guid]})
-        net = quantity(w, "NetVolume")
+        compute(model, model.by_guid(guid))
+        net = measured(w)["NetVolume"]
         refused(self, model, "is curved, and the studs", dict(UP, ids=[guid]))
         run(model, dict(UP, ids=[guid], layers=[{"layer": n, "as": "sheet", "width": 0.6} for n in range(1, 6)]))
-        run(model, {"tool": "compute_quantities", "ids": [p.GlobalId for p in parts(w)]})
-        self.assertAlmostEqual(sum(quantity(p, "NetVolume") for p in parts(w)), net, 5)
+        compute(model, *parts(w))
+        self.assertAlmostEqual(sum(measured(p)["NetVolume"] for p in parts(w)), net, 5)
         self.assertEqual(rule_errors(model), [])
         kept = model.to_string()
         run(model, {"tool": "parts_to_layers", "ids": [guid]})
