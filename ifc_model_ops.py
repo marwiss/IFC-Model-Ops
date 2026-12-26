@@ -43,7 +43,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.164.0"
+__version__ = "1.166.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1156,6 +1156,7 @@ OPERATION_FIELDS = {
     "create_spaces": "storey rooms(at index name:200 long_name:200 number:60 room_type:200 external outline) height default_name",
     "split_space": "id rooms(number:60 name:200)",
     "join_spaces": "ids",
+    "fit_spaces": "ids",
     "set_properties": "ids materials profiles pset properties",
     "set_classification": "ids materials profiles system code name:200 uri edition:200 source:200 dictionary_uri parents(code name:200 uri) system_description:2000 description:2000",
     "remove_classification": "ids materials profiles system code name",
@@ -23510,6 +23511,7 @@ class _RoomParts:
     """A room that walls divide, and rooms that no wall parts any more (1.69.0, catalogue 1.60.0)."""
 
     PART_FILL = 0.5  # the share of a space that lies in a room for the space to be that room's
+    OPEN_NEAR = 2.0  # m: how near a room's outline an open wall end is told of when the room does not close
 
     def room_topology(self, storey):
         """The topology of one storey as it stands, with its shapes, or None."""
@@ -23771,6 +23773,85 @@ class _RoomParts:
                 self.touch(c)
             if theirs:
                 self.notes.append("the %s of the joined room are of different types or cover only parts of it: each keeps the part it covered, and where the wall stood there is none" % ("floorings" if kind == "FLOORING" else "ceilings"))
+
+    def op_fit_spaces(self, op):
+        """Spaces drawn anew to the walls round them as they stand (1.166.0), as after a merge in which both sides moved walls of the
+        same room: each gets the outline inside the walls' faces that create_spaces would give it, between the heights it has, with
+        Qto_SpaceBaseQuantities measured on it and its boundaries made anew, and keeps its GlobalId, name, properties and all else.
+        All are looked at before anything is drawn, and refused with why when the room cannot be told (standing_room)."""
+        spaces = list({s.id(): s for s in self.elements(op)}.values())
+        read = {s.id(): self.room_space(s, "fit_spaces fits a room to its walls") for s in spaces}
+        self.join_now()
+        ctx, storeys, plans = self.bound_context(), {}, []
+        for s in spaces:
+            storey, prism, m = read[s.id()]
+            if storey.id() not in storeys:
+                topo = self.room_topology(storey)
+                rooms = topo["rooms"] + topo["courtyards"] if topo is not None else []
+                storeys[storey.id()] = (topo, rooms, {o.id(): (o, self.most_of(outline, rooms)) for o, outline in self.storey_outlines(storey)})
+            room = self.standing_room(s, prism[0], storey, *storeys[storey.id()])
+            plans.append((s, m, prism, self.room_inside(room, storey, ctx, prism[1], prism[2])))
+        same = []
+        for s, m, prism, poly in plans:
+            label, was = self.element_label(s), prism[0].area
+            self.unbounded.add(s.id())  # its boundaries are made anew at the end of apply
+            if any(self.is_second(b) for b in s.BoundedBy or ()):
+                self.second_level.add(s.id())
+            if not self.arced(s) and poly.symmetric_difference(prism[0]).area <= 1e-4:
+                before = self.floor_quantities(s)
+                self.measure_space(s, poly, prism[2] - prism[1])
+                if self.floor_quantities(s) == before:
+                    same.append(label)
+                else:
+                    self.touch(s)
+                    self.notes.append("space %s fitted its walls already, %.2f m²; its quantities were not those of its outline and are measured anew" % (label, was))
+                continue
+            self.note_costs(s)
+            self.draw_space(s, m, prism, poly)
+            more = poly.area - was
+            self.notes.append("space %s was fitted to the walls round it: %.2f m² where it had %.2f m²%s" % (
+                label, poly.area, was, ", %.2f m² %s" % (abs(more), "more" if more > 0 else "less") if abs(more) >= 0.005 else ", another outline of the same area"))
+            covers = [c for c in self.coverings_of(s) if c.is_a("IfcCovering") and self.whole_of(c) is None and self.covering_kind(c) in self.ROOM_COVERINGS + ("CLADDING",)]
+            if covers and not any(c.id() in self.fitted for c in covers):
+                self.notes.append("%s of space %s keep%s the old outline: update_coverings with the space fits %s to it" % (
+                    _ifc_list(["covering %s" % self.element_label(c) for c in covers]), label, "s" if len(covers) == 1 else "", "it" if len(covers) == 1 else "them"))
+        if same:
+            self.notes.append("%d space%s fitted the walls already: %s" % (len(same), "" if len(same) == 1 else "s", ", ".join(same[:10])))
+
+    def floor_quantities(self, space):
+        """The numbers of a space's Qto_SpaceBaseQuantities, rounded as far as a file written by another program rounds them."""
+        return [{q.Name: float("%.6g" % q[3]) for q in r.RelatingPropertyDefinition.Quantities or () if len(q) > 3 and isinstance(q[3], (int, float))} for r in self.qto_rels(space, "Qto_SpaceBaseQuantities")]
+
+    @staticmethod
+    def most_of(outline, rooms):
+        """The index of the room of the topology that shares the most with an outline; None when none does."""
+        best = max(((outline.intersection(r["polygon"]).area, -k) for k, r in enumerate(rooms)), default=(0.0, 0)) if outline is not None else (0.0, 0)
+        return -best[1] if best[0] > 1e-6 else None
+
+    def standing_room(self, space, outline, storey, topo, rooms, homes):
+        """The one room of the topology that is a space's: the one it shares the most with, where they share more than half of the smaller of
+        the two, when no other space lies most in it and no further free room does so. Else an error that says why: nothing is guessed."""
+        label = self.full_label(space)
+        share = [outline.intersection(r["polygon"]).area for r in rooms]
+        k = homes.get(space.id(), (space, None))[1]
+        mine = [i for i, r in enumerate(rooms) if share[i] > self.PART_FILL * min(outline.area, r["polygon"].area)]
+        if k is None or k not in mine:
+            open_ends = [p for p in (topo or {}).get("dangles") or () if outline.boundary.distance(_topo_point(p)) <= self.OPEN_NEAR]
+            back = _cs_invert(_cs_placement(storey.ObjectPlacement)) if open_ends else None
+            at = ["(%.2f, %.2f)" % tuple(c * self.scale for c in _cs_at(back, (p[0] / self.scale, p[1] / self.scale, 0.0))[:2]) for p in open_ends[:6]]
+            unread = (topo or {}).get("unread") or 0
+            raise DataspatiumError("%s keeps its outline: the walls round it do not close a room%s. Close the walls, or draw a room separation line (create_separation_line), first" % (
+                label, "; wall ends stand open at %s" % ", ".join(at) if at else "; the app cannot read %d of the storey's walls" % unread if unread else ""))
+        def others(i):
+            return [o for o, home in homes.values() if home == i and o.id() != space.id()]
+        if others(k):
+            raise DataspatiumError("%s keeps its outline: the walls make one room of it and %s. Draw the wall that parted them, or make them one with join_spaces, first" % (
+                label, ", ".join("space %s" % self.element_label(o) for o in others(k)[:10])))
+        free = [i for i in mine if i == k or not others(i)]
+        if len(free) > 1:
+            raise DataspatiumError("%s keeps its outline: the walls now part it into %d rooms (%s m²), and which of them it is cannot be told. split_space gives each its space" % (
+                label, len(free), ", ".join("%.2f" % rooms[i]["polygon"].area for i in sorted(free, key=lambda i: -share[i]))))
+        return rooms[k]
 
     def lies_in(self, outline, room):
         """Whether the larger part of a space's outline lies in a room of the topology."""
@@ -28657,6 +28738,9 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
     Since 1.156.0 (catalogue 1.130.0):
         layers_to_parts {ids, layers: [{..., taper}]}: a slab that falls toward drains over a level underside, whose layer with taper true takes up the fall; create_slab and
         edit_element give such a slab a type with layers, without a layer set usage.
+
+    Since 1.166.0 (catalogue 1.140.0):
+        fit_spaces {ids}: rooms drawn anew to the walls round them as they stand, with their quantities and boundaries; refused when the walls do not close.
 
     Since 1.164.0 (catalogue 1.138.0):
         list_rooms says where each room lies and which doors and windows it has, and read_element where an element stands; create_element takes what it says.

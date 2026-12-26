@@ -102,3 +102,6 @@ What each version of ifc-model-ops brought, the latest last. Notes of earlier ve
 - **Where rooms and elements stand** (1.164.0, catalogue 1.138.0): `list_rooms` gives each room's `outline`, its corners, and `floor`, how high it begins, and with `contents` also the doors and windows in its walls: those the
   file's room boundaries name, and of the others those with the room in front of them or behind them. `read_element` gives `place`: the storey, the origin, the rotation and the bounds of the shape. All are in metres in the storey's
   plane, as the steps take them. The catalogue says what `z` is in `create_element`: the underside of what stands, and the middle of the profile of what lies.
+- **A room fitted to its walls as they stand** (1.166.0, catalogue 1.140.0): `fit_spaces` draws the rooms named by `ids` anew to the walls round them, as after a merge in which both sides moved walls of the same room. Each keeps its GlobalId,
+  name, properties and height; its base quantities and boundaries are made anew, and a note says the area before and after. It is refused, with why, when the walls do not close a room, when another room lies in the same one, and when walls
+  part it into several.
