@@ -23,6 +23,7 @@ notifications/initialized, ping, tools/list and tools/call. Written with the sta
     list_rooms {session, storey, contents, limit, offset}
                                                         the rooms with their area and height, and what lies in them
     suspect_classes {session, rules, limit}             what in the model seems to have the wrong class, and the steps that would change it
+    library_facts {session}                             what a library's file says of itself: version, date, publisher, address, license
     compare_versions {a, b, by_guid, whole, entries}    what differs between two versions, each a file or a session
     close_model {session}                               the session closed
 
@@ -220,6 +221,9 @@ class Server:
 
     def tool_suspect_classes(self, args):
         return self.read("suspect_classes", args)
+
+    def tool_library_facts(self, args):
+        return self.read("library_facts", args)
 
     def tool_compare_versions(self, args):
         """Two files, or a session's model as it is now by the session's id."""

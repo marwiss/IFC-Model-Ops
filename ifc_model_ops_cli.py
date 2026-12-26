@@ -16,6 +16,7 @@
                                                        the rooms with their area and height, and what lies in them
     ifc-model-ops suspect_classes <in.ifc> [--rule R]... [--limit N]
                                                        what seems to have the wrong class
+    ifc-model-ops library_facts <in.ifc>               what a library's file says of itself: version, date, publisher, address, license
     ifc-model-ops compare_versions <a.ifc> <b.ifc> [--by-guid] [--whole | --part] [--entries N]
                                                        what differs between two versions of a file
     ifc-model-ops merge <base.ifc> <other.ifc>... -o <out.ifc> [--guid-conflict new|base|other] [--placement map|origin] [--units same|convert]
@@ -665,6 +666,8 @@ def parser():
     q.add_argument("model", help="the IFC file to read")
     q.add_argument("--rule", "--rules", dest="rule", action="append", choices=list(core.SUSPECT_RULES), help="only this rule; may be given more than once")
     q.add_argument("--limit", type=int, default=200, metavar="N", help="the most findings printed (200); the rest are counted in more")
+    w = sub.add_parser("library_facts", help="say what a library's file says of itself: version, date, publisher, address, license", epilog=ATTRIBUTION)
+    w.add_argument("model", help="the IFC file to read")
     v = sub.add_parser("compare_versions", help="say what differs between two versions of an IFC file", epilog=ATTRIBUTION)
     v.add_argument("a", help="the earlier version, an IFC file")
     v.add_argument("b", help="the later version, an IFC file")
@@ -734,7 +737,7 @@ def main(argv=None):
         _print({"ok": False, "errors": [err]} if err else {"ok": True, **found})
         return 2 if err else 0
     asked = {"find": "find_elements", "read": "read_element", "rooms": "list_rooms", "suspects": "suspect_classes"}.get(args.command, args.command)
-    if asked in ("find_elements", "read_element", "list_rooms", "suspect_classes"):
+    if asked in ("find_elements", "read_element", "list_rooms", "suspect_classes", "library_facts"):
         model, err = open_model(args.model)
         if err:
             err["field"] = "model"
@@ -747,6 +750,8 @@ def main(argv=None):
                 found = core.read_element(model, args.id)
             elif asked == "list_rooms":
                 found = core.list_rooms(model, args.storey, args.contents, args.limit, args.offset)
+            elif asked == "library_facts":
+                found = core.library_facts(model)
             else:
                 found = core.suspect_classes(model, limit=max(0, args.limit), rules=args.rule)
         except core.ModelOpsError as exc:
