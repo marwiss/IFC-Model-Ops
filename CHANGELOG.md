@@ -1,0 +1,68 @@
+# Changes
+
+What each version of ifc-model-ops brought, the latest last. Notes of earlier versions are in the
+[releases](https://github.com/marwiss/IFC-Model-Ops/releases); the full notes of every version up to 1.137.0 are in
+[that version's README](https://github.com/marwiss/IFC-Model-Ops/blob/v1.137.0/README.md).
+
+- **A library's types with their form and their parts** (1.139.0, catalogue 1.118.0): `append_type` and `lift_type` take a type made of parts with its parts and the types they are
+  of; a type that is here already, by GlobalId, is used as it is, with a note of what is otherwise in the library. `update_type` gives a type the library's form, profile and parts
+  too, and the types of its parts that came from the same library; an occurrence keeps what is its own, as with `update_type_from_element`. A door or window that stands in a wall
+  cannot get another size so. `ChangeSet.library_update_facts` tells it before.
+- **Where a type came from, and on what terms** (1.139.0): `lift_type` keeps the library references a type had, and the `terms` given with a library in `libraries` are written as its
+  IfcLibraryInformation's Description (IFC4 and later).
+- **A type before it has a form** (1.140.0, catalogue 1.119.0): `create_type` makes a type with a name alone, of a class or, when what it is has not been settled, an
+  IfcBuildingElementProxyType. `change_class` takes types too, with all their occurrences, and `update_type_from_element` with `type` gives such a type the shape, the parts or the
+  layers of a drawn element. `create_element` refuses to place a type without a form; before, it wrote an element that nothing shows.
+- **The origin of a type or an element moved** (1.140.0, catalogue 1.119.0): `move_origin` takes a point and the directions of the x and z axes, in the coordinates the type has now.
+  The shape and the placements of all occurrences, mirrored and scaled ones too, are counted anew, and nothing moves in the world. `ChangeSet.origin_facts` tells before how many
+  follow, the box to propose an origin from, and why when it cannot be done, as for doors, windows and what is drawn by layers or a profile.
+- **An opening in a wall of parts** (1.141.0): `create_opening` goes through all the parts of a wall that has no body of its own, measured on their shapes, where it guessed 0.2 m before.
+  It is refused outside the parts, and when they do not lie along the wall's own x axis. A wall that `layers_to_parts` built up still has to be taken back first.
+- **Classes that look wrong** (1.142.0): `suspect_classes(model)` lists what seems to have the wrong IFC class: what fills an opening and is neither a door nor a window, slabs that
+  stand, walls that lie, beams and columns or doors and windows taken for each other, solid bodies the size of a room, places the walls enclose without an IfcSpace, spaces over each
+  other, and names in Swedish, Danish, Norwegian, English and German that say another class. Each finding is a suspicion with its reason, its certainty and what was measured. `steps`
+  and `room_steps` would make the changes, each to take or leave. Also `ifc-model-ops suspects` and the MCP server's `suspect_classes`.
+- **Reading a model** (1.143.0): `find_elements` finds elements by class, name, storey and type, `read_element` gives what the file says of one of them, with its properties, quantities
+  and relationships, and `list_rooms` the rooms with area and height and, with `contents`, what lies in them. A list gives at most 200, a relationship names at most 20 and counts the
+  rest. Also `find`, `read` and `rooms` on the command line, and the MCP server's tools of the same names.
+- **Doors and windows with several leaves or panes in parts** (1.144.0, catalogue 1.120.0): `fill_to_parts` and `parts_to_fill` take doors of two leaves, with a light over a transom and
+  with casings, and windows of every partitioning. Panes that are alike share the types of their sash and glass. A sliding door is still refused. `edit_fill_type` says why a panel
+  cannot be as deep as a lining that reaches in front of it. In a window of several panes with a lining over 50 mm thick the mullions and transoms are wider than before, so that
+  the sashes no longer lie in each other.
+- **A type drawn freely** (1.145.0, catalogue 1.121.0): `set_type_solids` makes a type's form of extruded outlines, with arcs and holes, each on a plane of its own, and changes, keeps or
+  takes away those it has; its elements follow. A type without a form gets its first one so. `ChangeSet.type_solids` tells the solids a type has, for a form to draw on. Cuts, revolved
+  forms and rounded edges are not drawn so.
+- **Doors and windows of the wrong class** (1.145.1): `suspect_classes` finds double doors and doors up to 2.8 m high that were written as windows, and windows up to 1.9 m high
+  that were written as doors. A window that reaches the floor is still taken for a door only between two rooms.
+- **Reading in the catalogue** (1.146.0, catalogue 1.122.0): the catalogue's new `reads` hold what the core answers without changing a model: `find_elements`, `read_element`,
+  `list_rooms`, `suspect_classes` and `compare_versions`, each with a schema of its arguments and of its answer, and examples. `operations` are still only what changes a model. All
+  five have the same name and arguments in Python, on the command line and in the MCP server, where `compare_versions` is new; `find`, `read`, `rooms` and `suspects` still work.
+  `read_element` names what an element is related to in the same order each time, and what `compare_versions` says of a property made of other properties, or that names an
+  instance, is JSON too, without the STEP id that made it differ between two exports.
+- **Versions compared in IfcOpenShell 0.9.1** (1.146.1, catalogue 1.122.1): there `compare_versions` left out every element's placement, shape, storey, type and properties without a word, since a
+  function had got another name. A moved or reshaped element and a part exported anew under another GlobalId are now told there too.
+- **Project templates on types in IfcOpenShell 0.9.1** (1.146.1): a template for the class of a type's occurrences, such as `IfcWall`, was refused on the type there.
+- **What could not be read is told** (1.146.1): `compare_versions` reads each part of an element by itself and names in `unread` what a wrong row hid. A model whose unit cannot be
+  read is refused by the functions that read measures, where metres were taken for granted before. `merge` says in `untried` when the schema or the rules could not be checked.
+- **A unit of length that cannot be read** (1.147.0, catalogue 1.122.2): the model is not changed, where its numbers were taken for metres before, until `set_units` with `length`
+  and `convert` false names the unit its numbers are in. A library whose unit cannot be read is refused too. A model that names no unit of length still counts in metres, as
+  IfcOpenShell takes it since IFC has no unit that holds then, and the notes now say so.
+- **A whole run in one step** (1.148.0, catalogue 1.123.0): `create_run` lays a run of pipe, duct or cable along points: a segment on each straight stretch, a round bend where it
+  turns, and ports connected all the way, with the flow and the system given, and to the open ports it begins and ends at. A bend that has no room is refused, with the points it is between and the radius that would fit.
+- **Many drawings in one step** (1.148.0): `create_elements` repeats `create_drawing` too, such as a plan of each storey.
+- **Bends measured right beside a project library** (1.149.0): where a file has an `IfcProjectLibrary`, IfcOpenShell reads no unit of angle and turns what has one the wrong way. Volumes, quantities and
+  boxes of bends, arcs and sloping flanges were wrong there, and in degrees an arc could keep it from ever finishing. `suspect_classes` now measures in metres in such a file too. The files themselves were right.
+- **Parts that changed and got a new GlobalId** (1.149.0, catalogue 1.124.0): `compare_versions` names in `replaced_unsure` those that probably are one part though its shape or place is another. They are never
+  among the certain ones in `replaced`. It draws the shapes of at most 1000 elements of each version for it, and says in `undrawn` how many it left.
+- **The least turn that gets a bend** (1.149.0): `min_bend_angle` in the catalogue's limits, half a degree, so that a program can tell the refs of `create_run` before the model is changed.
+- **Turned solids, and cuts of a depth, in a type's form** (1.150.0, catalogue 1.125.0): a solid of `set_type_solids` takes `axis` and `angle` instead of `depth`, and its outline is
+  turned about a line in its plane, all the way round or a part of it. `cuts` are solids drawn the same way that are taken out of it, so a pocket is as deep as it is drawn. A cut that
+  takes nothing, or everything, is refused. `type_solids` tells both, also of what another program has turned or cut so.
+- **Leaning and curved walls built up in parts** (1.151.0, catalogue 1.126.0): `layers_to_parts` takes a wall that leans or curves, and its parts do so too, as thick at right angles
+  to the faces as the layers of its type; its openings go through them, and `parts_to_layers` takes it back to the same body. A frame of studs in such a wall is refused so far. The
+  quantities of a leaning wall leave a doorway out of its net footprint.
+- **Two versions paired by one rule** (1.152.0, catalogue 1.127.0): `compare_versions` pairs parts with new GlobalIds as Dataspatium's own comparison does. The same surface in the same place is certain
+  however the file writes it, the name tells apart what the Tag does not, and in a file whose GlobalIds are nearly all new the Tag pairs for certain and the name as unsure. `replaced` says `why`.
+- **The same comparison with IfcOpenShell 0.9.1** (1.152.0): placements are read from their rows alone. 0.9.1 asks its geometry kernel, which could not place anything in a file whose units are unreadable.
+- **Stairs that wind through several turns** (1.153.0, catalogue 1.128.0): `stair.more_turns` gives one or two further quarter turns with winding steps, so that a stair can wind through two or three
+  corners in one flight; `edit_element` reads, changes and removes them. An `IfcStairFlight` that is a part of a stair can wind too, so a stair may have winding steps in one turn and a landing in the next.
