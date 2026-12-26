@@ -61817,12 +61817,14 @@ def compare_versions(a, b, *, whole=None, by_guid=False, entries=VERSION_ENTRIES
 CHECK_REACH = 20000  # the most instances check_changes tries before it leaves the answer to the whole check
 
 
-def broken_rules(model, ids, base=None, limit=CHECK_REACH):
+def broken_rules(model, ids, base=None, limit=CHECK_REACH, also=()):
     """The EXPRESS WHERE rules on a part of a model that IfcOpenShell has open (1.125.0), for a host that knows which instances a change wrote:
     ids their STEP ids; tried with them is what refers to them, as far as the objects they belong to, and the objects a relationship
     among them relates. With base, the model before the change, a rule that was broken there at the same instance is left out. Returns ``{broken: [(rule,
     STEP id)], checked, global_rules, unread}``: global_rules the names of the rules of the file as a whole, which are not tried, and unread (1.126.0)
-    the STEP ids of instances whose row IfcOpenShell cannot read whole, such as one with too few arguments, so that their values were not all tried. None
+    the STEP ids of instances whose row IfcOpenShell cannot read whole, such as one with too few arguments, so that their values were not all tried. also
+    (1.155.0): the STEP ids of what the written instances name or named, unchanged themselves; their own rules are tried, but not what else refers to
+    them, so that a direction or a placement shared by the whole model does not bring all of it. None
     where the rules are not at hand or the change reaches more than `limit` instances."""
     rules = _ifc_where_rules(model.schema_identifier)
     if not rules:
@@ -61843,6 +61845,13 @@ def broken_rules(model, ids, base=None, limit=CHECK_REACH):
         found[e.id()] = e
         turn.append(e)
     own = list(found.values())
+    for i in also:
+        if int(i) in found:
+            continue
+        try:
+            found[int(i)] = model.by_id(int(i))
+        except RuntimeError:
+            continue
     while turn:
         following = []
         for e in turn:

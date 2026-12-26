@@ -621,6 +621,21 @@ class CheckTest(Versions):
         solid.Depth = -1.0
         self.assertIn(solid.id(), [i for _rule, i in core.broken_rules(model, [solid.id()], base)["broken"]])
 
+    def test_rules_of_what_is_named(self):
+        """also: what the written instances name is tried itself, without all that shares it, and what a change took from it is found."""
+        base = federation("IFC4")[0]
+        model = core._version_open(bytes_of(base))
+        [whole] = [x for x in model.by_type("IfcProductDefinitionShape") if len(x.Representations) and all(len(model.get_inverse(r)) == 1 for r in x.Representations)][:1]
+        lost = whole.Representations[0]
+        whole.Representations = [model.create_entity("IfcShapeRepresentation", *[lost[k] for k in range(4)])]
+        got = core.broken_rules(model, [whole.id()], base, also=[lost.id(), whole.id()])
+        self.assertIn(lost.id(), [i for _rule, i in got["broken"]])  # a representation of nothing (IfcShapeModel.WR11)
+        self.assertNotIn(lost.id(), [i for _rule, i in core.broken_rules(model, [whole.id()], base)["broken"]])
+        shared = max(model.by_type("IfcDirection") + model.by_type("IfcAxis2Placement3D"), key=lambda x: len(model.get_inverse(x)))
+        near = core.broken_rules(model, [whole.id()], base)["checked"]
+        self.assertEqual(core.broken_rules(model, [whole.id()], base, also=[shared.id()])["checked"], near + 1)
+        self.assertGreater(core.broken_rules(model, [whole.id(), shared.id()], base)["checked"], near + 1)
+
 
 if __name__ == "__main__":
     unittest.main()
