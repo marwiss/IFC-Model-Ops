@@ -95,3 +95,5 @@ What each version of ifc-model-ops brought, the latest last. Notes of earlier ve
   connection. A note names them. A wall that cannot follow keeps its shape, with a note that says why and gives the step that fits it; so do the walls of a roof moved with `transform_elements`.
 - **Walls follow their slab, and what is moved** (1.159.0, catalogue 1.133.0): the walls that `extend_walls` connected to a slab follow it as those of a roof do, when its thickness, top, outline or type changes. When a roof or a slab is moved, its
   walls follow at the end of the change set, unless they moved with it or got another height there. In 1.158.0 a moved roof left its walls, with a note.
+- **A schedule keeps the start it was given** (1.160.0, catalogue 1.134.0): `create_work_schedule` with a start before the first task, or a file with one, keeps it when tasks are made, moved, given other days or removed. A start that came
+  from the tasks or is the time the schedule was made still follows them, and a task before the start still moves it. `read_element` also gives the documents tied to an object, the tasks and logbook entries about it, and of a task its days and elements.
