@@ -102,3 +102,7 @@ What each version of ifc-model-ops brought, the latest last. Notes of earlier ve
 - **Where rooms and elements stand** (1.164.0, catalogue 1.138.0): `list_rooms` gives each room's `outline`, its corners, and `floor`, how high it begins, and with `contents` also the doors and windows in its walls: those the
   file's room boundaries name, and of the others those with the room in front of them or behind them. `read_element` gives `place`: the storey, the origin, the rotation and the bounds of the shape. All are in metres in the storey's
   plane, as the steps take them. The catalogue says what `z` is in `create_element`: the underside of what stands, and the middle of the profile of what lies.
+- **The gap under a door's leaf** (1.165.0, catalogue 1.139.0): `define_type` and `edit_fill_type` take `leaf_gap`, 0 to 0.1 m from the top of the threshold, or from the floor without one. The leaf's underside is raised, and its top,
+  the handles, the lining and the opening stay. IFC has no property for it, so the form alone says it, and `fill_type_facts` reads it from there; when the form is not one it can be read from, `leaf_gap` is null, and a note says so when the
+  type is drawn anew. It stays when the type changes, and through `fill_to_parts` and `parts_to_fill`, which now also takes a leaf that was raised in its own type. In IFC2X3 `edit_fill_type` keeps the depth of a door's leaf, which it
+  drew at the usual 35 mm before.
