@@ -43,7 +43,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.156.0"
+__version__ = "1.156.1"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -4024,7 +4024,7 @@ class _SolidForms:
                     item = self.m.createIfcBooleanClippingResult("DIFFERENCE", item, self.m.createIfcHalfSpaceSolid(plane, False))
             items.append(item)
         rep = self.m.createIfcShapeRepresentation(self.body(), "Body", "Clipping" if bent else "SweptSolid", items)
-        line = self.m.createIfcPolyline([self.point(*[round(self.u(c), 9) + 0.0 for c in p]) for p in pts])
+        line = self.path_line([[round(self.u(c), 9) + 0.0 for c in p] for p in pts])
         axis = self.m.createIfcShapeRepresentation(self.axis_context(), "Axis", "Curve3D", [line])
         return [rep, axis]
 
@@ -16760,7 +16760,7 @@ class _Pipes:
         if closed and not self.round_profile(profile) and abs(_cs_dot(self.run_frames(pts + [pts[1]], x)[-1][1], frames[0][1])) < 1.0 - 1e-6:
             raise DataspatiumError("the path turns so that its profile would not meet itself where it closes; let its bends lie level or in one vertical plane")
         items, bends = self.bent_items(pts, frames, closed, profile, bend)
-        line = self.bent_line(pts, bends, closed) if bends else self.m.createIfcPolyline([self.point(*[round(self.u(c), 9) + 0.0 for c in p]) for p in pts])
+        line = self.bent_line(pts, bends, closed) if bends else self.path_line([[round(self.u(c), 9) + 0.0 for c in p] for p in pts])
         return [self.m.createIfcShapeRepresentation(self.body(), "Body", "SweptSolid", items), self.m.createIfcShapeRepresentation(self.axis_context(), "Axis", "Curve3D", [line])]
 
     def world_run(self, e, what="segment"):
@@ -23116,7 +23116,7 @@ class _Rebars:
             e.PredefinedType = b["value"]
         above = whole.ObjectPlacement if whole is not None else storey.ObjectPlacement
         e.ObjectPlacement = self.matrix_placement(above, _cs_compose(_cs_invert(_cs_placement(above)), [frame[0], frame[1], frame[2], [self.u(c) for c in frame[3]]]))
-        line = self.bent_line(pts, bends, False) if turning else self.m.createIfcPolyline([self.point(*[round(self.u(c), 9) + 0.0 for c in p]) for p in pts])
+        line = self.bent_line(pts, bends, False) if turning else self.path_line([[round(self.u(c), 9) + 0.0 for c in p] for p in pts])
         swept = self.m.create_entity("IfcSweptDiskSolid", Directrix=line, Radius=round(self.u(b["d"] / 2.0), 9))
         if self.m.schema == "IFC2X3":  # it requires both, by the curve's own parameters
             swept.StartParam, swept.EndParam = 0.0, float(len(line.Segments) if line.is_a("IfcCompositeCurve") else len(pts) - 1)
@@ -29337,6 +29337,14 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
     def point(self, x, y, z=None):
         return self.m.createIfcCartesianPoint([float(x), float(y)] if z is None else [float(x), float(y), float(z)])
 
+    def path_line(self, coords):
+        """An IfcPolyline through coords (file units). One that ends where it begins ends on its first point itself, and not on a copy of it,
+        which buildingSMART's rule GEM111 takes for a repeated point (1.156.1)."""
+        coords = list(coords)
+        closed = len(coords) > 2 and math.dist(coords[0], coords[-1]) <= self.u(1e-6)
+        pts = [self.point(*c) for c in (coords[:-1] if closed else coords)]
+        return self.m.createIfcPolyline(pts + pts[:1] if closed else pts)
+
     def direction(self, x, y, z=None):
         return self.m.createIfcDirection([float(x), float(y)] if z is None else [float(x), float(y), float(z)])
 
@@ -29363,8 +29371,8 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         if not _cs_curved(corners):
             if closed and z is None:
                 return self.closed(corners)
-            pts = [self.point(*[round(c, 9) + 0.0 for c in p], *(() if z is None else (round(z[i], 9) + 0.0,))) for i, p in enumerate(corners)]
-            return self.m.createIfcPolyline(pts + pts[:1] if closed else pts)
+            pts = [[round(c, 9) + 0.0 for c in p] + ([] if z is None else [round(z[i], 9) + 0.0]) for i, p in enumerate(corners)]
+            return self.path_line(pts + pts[:1] if closed else pts)
         tail = lambda i: () if z is None else (round(z[i], 9) + 0.0,)  # noqa: E731
         n, flat, parts, runs = len(corners), [], [], []
         for i, c in enumerate(corners):
@@ -39694,7 +39702,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         """A polyline through coords (file units, 2D or 3D) as Bonsai writes an annotation's: an IfcIndexedPolyCurve of an
         IfcCartesianPointList2D or 3D, and in IFC2X3, which has neither, an IfcPolyline."""
         if self.m.schema == "IFC2X3":
-            return self.m.createIfcPolyline([self.point(*c) for c in coords])
+            return self.path_line(coords)
         points = self.m.create_entity("IfcCartesianPointList%dD" % len(coords[0]), [[float(v) for v in c] for c in coords])
         return self.m.createIfcIndexedPolyCurve(points)
 
@@ -49296,7 +49304,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         posts, length = _cs_railing_posts(pts, rl["spacing"])
         items += [bar(x, y, 0.0, dx, dy, h - r, r, r, up=True) for x, y, dx, dy in posts]
         body = self.m.createIfcShapeRepresentation(self.body(), "Body", "SweptSolid", items)
-        line = self.m.createIfcPolyline([self.point(u(x), u(y), 0.0) for x, y in pts])
+        line = self.path_line([(u(x), u(y), 0.0) for x, y in pts])
         axis = self.m.createIfcShapeRepresentation(self.axis_context(), "Axis", "Curve3D", [line])
         return self.m.createIfcProductDefinitionShape(None, None, [axis, body])
 
@@ -49421,13 +49429,13 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
                     turn = (x - way[1] * side * rl["inset"], y + way[0] * side * rl["inset"], z)
                 if kind != "open":
                     along = [turn] + along if i == 0 else along + [turn]
-            rail = self.m.createIfcPolyline([self.point(u(x), u(y), u(z)) for x, y, z in along])
+            rail = self.path_line([(u(x), u(y), u(z)) for x, y, z in along])
             if self.m.schema == "IFC2X3":
                 # IFC2X3 requires the parameters: a polyline's run from its first point (0) to its last (one per segment).
                 items.append(self.m.create_entity("IfcSweptDiskSolid", Directrix=rail, Radius=u(r / 2.0), StartParam=0.0, EndParam=float(len(along) - 1)))
             else:
                 items.append(self.m.create_entity("IfcSweptDiskSolidPolygonal", Directrix=rail, Radius=u(r / 2.0)))
-            lines.append(self.m.createIfcPolyline([self.point(u(x), u(y), u(z)) for x, y, z in walk]))
+            lines.append(self.path_line([(u(x), u(y), u(z)) for x, y, z in walk]))
             for x, y, z, base, dx, dy in posts:
                 profile = self.m.createIfcRectangleProfileDef("AREA", None, self.m.createIfcAxis2Placement2D(self.point(0.0, 0.0), None), u(r), u(r))
                 position = self.m.createIfcAxis2Placement3D(self.point(u(x), u(y), u(base)), self.direction(0, 0, 1), self.direction(dx, dy, 0))

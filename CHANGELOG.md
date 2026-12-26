@@ -78,3 +78,5 @@ What each version of ifc-model-ops brought, the latest last. Notes of earlier ve
   layer, such as tapered insulation or a screed, is as thick as the type says at the edges and thinner toward the drains. The layers over it follow the top and those under it are level. `create_slab` and
   `edit_element` give such a slab a type with layers, which was refused before; it has no layer set usage, since that says one thickness all over. `parts_to_layers` takes it back to the same body.
 - **How far a comparison has come** (1.156.0): `compare_versions` takes `progress`, a function that is told of the elements read and that ends the comparison by raising an exception.
+- **Closed paths end on their first point** (1.156.1): a railing, a handrail, a beam, a kerb, a covering, a pipe and a reinforcing bar along a path that ends where it begins had an axis that ended on a copy of
+  the path's first point, which buildingSMART's rule GEM111 refuses. It ends on the point itself now.
