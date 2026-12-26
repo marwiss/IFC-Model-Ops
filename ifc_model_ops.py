@@ -43,7 +43,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.149.0"
+__version__ = "1.150.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -749,6 +749,8 @@ def _cs_item_points(item, depth=0):
         return []
     if item.is_a("IfcBooleanResult"):
         return _cs_item_points(item.FirstOperand, depth + 1)
+    if item.is_a("IfcCsgSolid"):
+        return _cs_item_points(item.TreeRootExpression, depth + 1)
     if item.is_a("IfcMappedItem"):  # a type's shape (1.33.0): its map's items through the map's origin and the item's target
         src, op = item.MappingSource, item.MappingTarget
         origin = _cs_axes(src.MappingOrigin) if src.MappingOrigin is not None and src.MappingOrigin.is_a("IfcAxis2Placement3D") else _cs_axes(None)
@@ -1048,6 +1050,7 @@ LIMITS = {
     "max_along": 2000,
     "max_section_holes": 20,
     "max_type_solids": 200,
+    "max_type_cuts": 50,
     "max_cross_sections": 500,
     "max_feature_faces": 5000,
     "max_survey_points": 5000,
@@ -1340,7 +1343,7 @@ OPERATION_FIELDS = {
     "create_project_order": "name:200 identification:200 description:2000 long_description predefined_type status:200 ids requests tasks",
     "create_type": "name:200 ifc_class predefined_type object_type:200 description:2000",
     "move_origin": "id point x_axis z_axis",
-    "set_type_solids": "type solids(keep outline holes point x_axis z_axis depth)",
+    "set_type_solids": "type solids(keep outline holes point x_axis z_axis depth axis angle cuts(outline holes point x_axis z_axis depth axis angle))",
     "create_run": "storey ifc_class path shape(profile x y radius wall section) bend type bend_type predefined_type object_type:200 name:200 flow system_type from_port to_port",
 }
 # ---- the operations' fields: end ----
@@ -20977,7 +20980,9 @@ class _LayerParts:
 
 
 class _TypeSolids:
-    """The form of a type drawn freely, as one or more straight extrusions, each on a plane of its own (1.145.0; Dataspatium's P-2639)."""
+    """The form of a type drawn freely, as one or more solids, each an outline on a plane of its own, extruded straight or turned about an axis, with what is cut
+    out of it (1.145.0, Dataspatium's P-2639; turned and cut since 1.150.0, P-2899)."""
+    FORM = ("outline", "holes", "point", "x_axis", "z_axis", "depth", "axis", "angle")  # what draws one solid, or one cut
 
     def solid_frame(self, item):
         """(its plane in the coordinates it lies in, turned so that the extrusion goes along its z axis; its outlines in that plane, the outer one first, in
@@ -20991,6 +20996,36 @@ class _TypeSolids:
         up = 1.0 if way[2] > 0 else -1.0
         plane = [m[0], [up * c for c in m[1]], [up * c for c in m[2]], m[3]]
         return plane, [_cs_moved(c, lambda x, y: (x * k, up * y * k)) for c in rings], float(item.Depth) * k
+
+    def plain_solid(self, item):
+        """A straight extrusion (solid_frame) or a revolved solid of lines and arcs as {plane: in file units; rings: its outlines in the plane, the outer one first;
+        depth; axis: (a point, its direction) in the plane; angle: in degrees}, in metres, with depth or axis and angle None; None for another item."""
+        f = self.solid_frame(item)
+        if f is not None:
+            return {"plane": f[0], "rings": f[1], "depth": f[2], "axis": None, "angle": None}
+        if item.is_a() != "IfcRevolvedAreaSolid" or item.Axis.Axis is None:
+            return None
+        at, way, k = [float(c) for c in item.Axis.Location.Coordinates], _cs_unit([float(c) for c in item.Axis.Axis.DirectionRatios]), self.scale
+        rings = _cs_profile_curves(item.SweptArea) if len(at) == len(way) == 3 and abs(way[2]) < 1e-9 and abs(at[2]) * k < 1e-6 else None
+        if rings is None:
+            return None
+        return {"plane": _cs_axes(item.Position), "rings": [_cs_moved(c, lambda x, y: (x * k, y * k)) for c in rings], "depth": None, "axis": ((at[0] * k, at[1] * k), tuple(way[:2])),
+                "angle": math.degrees(float(item.Angle) / self.per_radian())}
+
+    @staticmethod
+    def uncut(item):
+        """(what a solid is without what is cut out of it, the Boolean results round it from the innermost out)."""
+        item, cuts = item.TreeRootExpression if item.is_a("IfcCsgSolid") else item, []
+        while item.is_a("IfcBooleanResult"):
+            cuts.insert(0, item)
+            item = item.FirstOperand
+        return item, cuts
+
+    def drawn_solid(self, item):
+        """(a solid as plain_solid tells it, [each cut taken out of it, told the same way]); None for one of another kind, or that something else is done to."""
+        base, cuts = self.uncut(item)
+        told = [self.plain_solid(x) for x in [base] + [c.SecondOperand if str(c.Operator).upper() == "DIFFERENCE" else base for c in cuts]]
+        return (told[0], told[1:]) if None not in told and all(str(c.Operator).upper() == "DIFFERENCE" for c in cuts) else None
 
     def solids_refused(self, t):
         """Why set_type_solids does not draw a type's form, or None."""
@@ -21015,8 +21050,8 @@ class _TypeSolids:
     def type_solids(self, given):
         """What a form shows of the solids a type is drawn by, before set_type_solids changes them: {id, name, refused: null or why its form is not drawn so,
         occurrences: how many elements follow, own: how many have a form of their own and keep it, solids: [{keep: its number, for set_type_solids; ifc_class; outline
-        and holes, corners as set_type_solids takes them; point, x_axis, z_axis: its plane, in the type's coordinates, and depth, all in metres. A solid of
-        another kind than a straight extrusion of lines and arcs has them null: it can stay or go}]}."""
+        and holes, corners as set_type_solids takes them; point, x_axis, z_axis: its plane, in the type's coordinates; depth, or axis and angle for one that is turned; and
+        cuts, a list of what is cut out of it, with the same fields, all in metres and degrees. A solid of another kind, or cut by a plane, has them null: it can stay or go}]}."""
         t = self.entity(given)
         out = {"id": t.GlobalId, "name": _ifc_text(t.Name) or "", "refused": self.solids_refused(t), "occurrences": 0, "own": 0, "solids": []}
         if out["refused"] is not None:
@@ -21024,66 +21059,181 @@ class _TypeSolids:
         rmap, takes, keeps = self.body_map(t), *self.form_takers(None, t)
         follows = [o for o in keeps if self.mapped_from(o, t)]
         out["occurrences"], out["own"] = len(follows) + (len(takes) if rmap is None else 0), len(keeps) - len(follows)
+        clean = lambda v, k=9: [round(c, k) + 0.0 for c in v]  # noqa: E731
+
+        def told(f):
+            m, way = _cs_compose(_cs_axes(rmap.MappingOrigin), f["plane"]), f["axis"]
+            return {"outline": [clean(c) for c in f["rings"][0]], "holes": [[clean(c) for c in h] for h in f["rings"][1:]], "point": clean([c * self.scale for c in m[3]]), "x_axis": clean(m[0], 12),
+                    "z_axis": clean(m[2], 12), "depth": round(f["depth"], 9) if way is None else None, "axis": [clean(way[0]), clean([a + b for a, b in zip(*way)])] if way is not None else None,
+                    "angle": round(f["angle"], 9) if way is not None else None}
         for n, item in enumerate(rmap.MappedRepresentation.Items if rmap is not None else ()):
-            f = self.solid_frame(item)
-            one = dict.fromkeys(("outline", "holes", "point", "x_axis", "z_axis", "depth"))
-            if f is not None:
-                m = _cs_compose(_cs_axes(rmap.MappingOrigin), f[0])
-                clean = lambda v, k=9: [round(c, k) + 0.0 for c in v]  # noqa: E731
-                one = {"outline": [clean(c) for c in f[1][0]], "holes": [[clean(c) for c in h] for h in f[1][1:]], "point": clean([c * self.scale for c in m[3]]), "x_axis": clean(m[0], 12), "z_axis": clean(m[2], 12),
-                       "depth": round(f[2], 9)}
-            out["solids"].append(dict({"keep": n, "ifc_class": item.is_a()}, **one))
+            f = self.drawn_solid(item)
+            out["solids"].append(dict({"keep": n, "ifc_class": item.is_a()}, **(dict(told(f[0]), cuts=[told(c) for c in f[1]]) if f is not None else dict.fromkeys(self.FORM + ("cuts",)))))
         return out
 
     def solid_plan(self, given, n, had, back):
-        """One of set_type_solids' solids read and checked: {item: the one that stays, or None; rings: its outlines in file units or None; plane: its frame in the
-        representation's coordinates or None; depth: in file units or None}, None for what stays as it is."""
-        fields = ("outline", "holes", "point", "x_axis", "z_axis", "depth")
+        """One of set_type_solids' solids read and checked: {item: the one that stays, or None; was: drawn_solid of it; form: as plain_solid tells one, or None for one that
+        stays as it is; only: the one size of it that changes, or None; cuts: what is cut out of it, forms too, or None for what is cut out of it now}."""
         what = "solids[%d]" % n
-        if not isinstance(given, dict) or any(k not in fields + ("keep",) for k in given):
-            raise DataspatiumError("%s must be {keep, outline, holes, point, x_axis, z_axis, depth}" % what)
+        if not isinstance(given, dict) or any(k not in self.FORM + ("keep", "cuts") for k in given):
+            raise DataspatiumError("%s must be {keep, %s, cuts}" % (what, ", ".join(self.FORM)))
         given = {k: v for k, v in given.items() if v is not None}
-        keep, item, now = given.get("keep"), None, None
+        keep, item, was = given.pop("keep", None), None, None
         if keep is not None:
             if isinstance(keep, bool) or not isinstance(keep, int) or not 0 <= keep < len(had):
                 raise DataspatiumError("%s: keep must be the number of a solid the type has now, %s" % (what, "0 to %d" % (len(had) - 1) if had else "and it has none"))
             item = had[keep]
-            if len(given) == 1:
-                return {"item": item, "rings": None, "plane": None, "depth": None}
-            now = self.solid_frame(item)
-            if now is None:
-                raise DataspatiumError("%s: solid %d is an %s that is no straight extrusion of lines and arcs, so it can stay as it is or go, but not change" % (what, keep, item.is_a()))
-        elif "outline" not in given or "depth" not in given:
-            raise DataspatiumError("%s: a new solid needs outline, its corners in the plane, and depth" % what)
-        rings = None
+            if not given:
+                return {"item": item, "was": None, "form": None, "only": None, "cuts": None}
+            was = self.drawn_solid(item)
+            if was is None:
+                raise DataspatiumError("%s: solid %d is an %s that is not drawn by outlines of lines and arcs, extruded or turned, so it can stay as it is or go, but not change" % (what, keep, item.is_a()))
+        cuts = given.pop("cuts", None)
+        if cuts is not None:
+            if not isinstance(cuts, (list, tuple)) or len(cuts) > LIMITS["max_type_cuts"] or any(not isinstance(c, dict) or any(k not in self.FORM for k in c) for c in cuts):
+                raise DataspatiumError("%s: cuts must be at most %d {%s}" % (what, LIMITS["max_type_cuts"], ", ".join(self.FORM)))
+            cuts = [self.form_given({k: v for k, v in c.items() if v is not None}, "%s.cuts[%d]" % (what, i), None, back) for i, c in enumerate(cuts)]
+        form = self.form_given(given, what, was[0] if was is not None else None, back) if given or was is None else None
+        return {"item": item, "was": was, "form": form, "only": next(iter(given)) if was is not None and list(given) in (["depth"], ["angle"]) and was[0][next(iter(given))] is not None else None, "cuts": cuts}
+
+    def form_given(self, given, what, now, back):
+        """What draws a solid or a cut, checked, with what is not given as it is now (plain_solid's form, or None for a new one)."""
+        if now is None and ("outline" not in given or "depth" not in given and "axis" not in given):
+            raise DataspatiumError("%s: a new solid needs outline, its corners in the plane, and depth, or axis to be turned about" % what)
+        if "depth" in given and ("axis" in given or "angle" in given):
+            raise DataspatiumError("%s: give depth to extrude the outline, or axis and angle to turn it, not both" % what)
+        out = dict(now) if now is not None else {"rings": None, "depth": None, "axis": None, "angle": None}
         if "outline" in given or "holes" in given:
-            outer = self.shape_outline(given["outline"], arcs=True) if "outline" in given else now[1][0]
+            outer = self.shape_outline(given["outline"], arcs=True) if "outline" in given else now["rings"][0]
             holes = given.get("holes")
             if holes is not None and (not isinstance(holes, (list, tuple)) or len(holes) > LIMITS["max_section_holes"]):
                 raise DataspatiumError("%s: holes must be at most %d outlines" % (what, LIMITS["max_section_holes"]))
-            holes = [self.shape_outline(h, arcs=True) for h in holes] if holes is not None else now[1][1:] if now is not None else []
+            holes = [self.shape_outline(h, arcs=True) for h in holes] if holes is not None else now["rings"][1:] if now is not None else []
             self.holes_within(outer, holes, what)
             self.holes_apart(holes, what)
-            rings = [_cs_moved(c, lambda x, y: (self.u(x), self.u(y))) for c in [outer] + holes]
-        plane = None
-        if any(k in given for k in ("point", "x_axis", "z_axis")) or rings is not None:
-            if now is None:
-                plane = self.new_frame({k: given.get(k) for k in ("point", "x_axis", "z_axis")} if any(k in given for k in ("point", "x_axis", "z_axis")) else {"point": [0.0, 0.0, 0.0]})
-                plane = _cs_compose(back, plane)
-            elif any(k in given for k in ("point", "x_axis", "z_axis")):
-                m = _cs_compose(_cs_invert(back), now[0])
-                was = {"point": [c * self.scale for c in m[3]], "x_axis": m[0], "z_axis": m[2]}
-                plane = _cs_compose(back, self.new_frame({k: given.get(k, was[k]) for k in was}))
-            else:
-                plane = now[0]
-            rings = rings if rings is not None else [_cs_moved(c, lambda x, y: (self.u(x), self.u(y))) for c in now[1]]
-        depth = None
+            out["rings"] = [outer] + holes
+        place = {k: given[k] for k in ("point", "x_axis", "z_axis") if k in given}
+        if now is None:
+            out["plane"] = _cs_compose(back, self.new_frame(place or {"point": [0.0, 0.0, 0.0]}))
+        elif place:
+            m = _cs_compose(_cs_invert(back), now["plane"])
+            out["plane"] = _cs_compose(back, self.new_frame(dict({"point": [c * self.scale for c in m[3]], "x_axis": m[0], "z_axis": m[2]}, **place)))
         if "depth" in given:
             depth = _cs_num(given, "depth", positive=True)
             if not 0.0005 <= depth <= self.MAX_DEPTH:
                 raise DataspatiumError("%s: depth must be 0.0005 to %g m" % (what, self.MAX_DEPTH))
-            depth = round(self.u(depth), 9)
-        return {"item": item, "rings": rings, "plane": plane, "depth": depth}
+            out.update(depth=depth, axis=None, angle=None)
+        if "axis" in given:
+            line = given["axis"]
+            if not isinstance(line, (list, tuple)) or len(line) != 2:
+                raise DataspatiumError("%s: axis must be two points [x, y] in the outline's plane, in metres" % what)
+            a, b = (_cs_xy(p, "axis") for p in line)
+            if math.dist(a, b) < 1e-6 or max(abs(c) for c in a + b) > self.MAX_DEPTH:
+                raise DataspatiumError("%s: axis must be two different points, at most %g m from the plane's origin" % (what, self.MAX_DEPTH))
+            out.update(depth=None, axis=(tuple(a), tuple((y - x) / math.dist(a, b) for x, y in zip(a, b))), angle=out["angle"] or 360.0)
+        if "angle" in given:
+            if out["axis"] is None:
+                raise DataspatiumError("%s: angle is how far an outline is turned, so it needs axis" % what)
+            out["angle"] = _cs_num(given, "angle", unit="degrees")
+            if not 0.1 <= out["angle"] <= 360.0:
+                raise DataspatiumError("%s: angle must be 0.1 to 360 degrees" % what)
+        if out["axis"] is not None:
+            near, far = self.beside_axis(out["rings"][0], out["axis"])
+            if near < -1e-6 and far > 1e-6:
+                raise DataspatiumError("%s: the outline lies on both sides of its axis, so it would be turned into itself; it may touch the axis but not cross it" % what)
+        return out
+
+    @staticmethod
+    def beside_axis(corners, axis):
+        """The least and the most distance of an outline from a line in its plane, below 0 to its right."""
+        (x0, y0), (dx, dy) = axis
+        off = lambda p: (p[1] - y0) * dx - (p[0] - x0) * dy  # noqa: E731
+        out = [off(c) for c in corners]
+        for _, _, arc in _cs_sides(corners):
+            if arc is not None:
+                c, r, a0, sweep = arc
+                for way in (math.atan2(dx, -dy), math.atan2(-dx, dy)):  # where the arc may come nearest and farthest
+                    if (way - a0 if sweep > 0 else a0 - way) % (2.0 * math.pi) <= abs(sweep):
+                        out.append(off((c[0] + r * math.cos(way), c[1] + r * math.sin(way))))
+        return min(out), max(out)
+
+    def form_solid(self, f):
+        """The solid a form (plain_solid) draws, made anew."""
+        rings = [_cs_moved(c, lambda x, y: (self.u(x), self.u(y))) for c in f["rings"]]
+        profile, place = self.holed_profile(self.outline_curve(rings[0]), [self.hole_curve(c) for c in rings[1:]]), self.placement_of(f["plane"], False)
+        if f["axis"] is None:
+            return self.m.createIfcExtrudedAreaSolid(profile, place, self.direction(0, 0, 1), round(self.u(f["depth"]), 9))
+        at, way = ([round(c, 9) + 0.0 for c in (self.u(f["axis"][0][0]), self.u(f["axis"][0][1]))], [round(c, 12) + 0.0 for c in f["axis"][1]])
+        return self.m.createIfcRevolvedAreaSolid(profile, place, self.m.createIfcAxis1Placement(self.point(*at, 0.0), self.direction(*way, 0.0)), math.radians(f["angle"]) * self.per_radian())
+
+    def try_solid(self, p, what):
+        """Refuse, before anything is written, a solid the geometry kernel does not make, and a cut that takes nothing out of it or leaves nothing."""
+        if p["form"] is None and p["cuts"] is None:
+            return
+        form, cuts = p["form"] or p["was"][0], p["cuts"] if p["cuts"] is not None else p["was"][1] if p["was"] is not None else []
+        if form["axis"] is None and not cuts:
+            return
+        import ifcopenshell.geom
+        settings = ifcopenshell.geom.settings()
+
+        def volume(item):
+            try:
+                made = ifcopenshell.geom.create_shape(settings, item)
+                return _plain_volume(getattr(made, "geometry", made))
+            except Exception as exc:
+                import logging
+                logging.getLogger("ifc_model_ops").warning("the volume of a solid could not be counted: %s: %s", type(exc).__name__, exc)
+                return None
+        item = self.form_solid(form)
+        try:
+            left = volume(item)
+            if left is None or left < 1e-12:
+                raise DataspatiumError("%s: the geometry kernel makes no solid of it" % what)
+            for i, c in enumerate(cuts):
+                item = self.m.createIfcBooleanResult("DIFFERENCE", item, self.form_solid(c))
+                was, left = left, volume(item)
+                if left is None or left < 1e-6 * was:
+                    raise DataspatiumError("%s: cut %d leaves nothing of it" % (what, i))
+                if was - left < 1e-7 * was:
+                    raise DataspatiumError("%s: cut %d takes nothing out of it; it does not reach the solid, or what it would take is gone already" % (what, i))
+        finally:
+            self.drop(item)
+
+    def redraw_solid(self, rep, p):
+        """A solid that stays, drawn as its plan says: in place where it can be, so that it keeps its colour; else what takes its place."""
+        item, form = p["item"], p["form"]
+        top = item.TreeRootExpression if item.is_a("IfcCsgSolid") else item
+        base, cuts = self.uncut(item)
+        if form is not None and p["only"] is not None:
+            setattr(base, p["only"].capitalize(), round(self.u(form["depth"]), 9) if p["only"] == "depth" else math.radians(form["angle"]) * self.per_radian())
+        elif form is not None:
+            new = self.form_solid(form)
+            if new.is_a() == base.is_a():
+                was = [getattr(base, k) for k in ("SweptArea", "Position", "ExtrudedDirection" if form["axis"] is None else "Axis")]
+                for k in range(len(new)):
+                    base[k] = new[k]
+                self.m.remove(new)
+                for x in was:
+                    self.drop(x)
+            elif cuts and p["cuts"] is None:
+                cuts[0].FirstOperand = new
+                self.drop(base)
+                base = new
+            else:
+                base, top = new, top if cuts else new
+        now = top
+        if p["cuts"] is not None:
+            now = base
+            for c in p["cuts"]:
+                now = self.m.createIfcBooleanResult("DIFFERENCE", now, self.form_solid(c))
+        if now == item or now == top and top != base:
+            return item
+        if item.is_a("IfcCsgSolid") and now.is_a("IfcBooleanResult"):
+            item.TreeRootExpression = now
+            self.drop(top)
+            return item
+        self.replace_item(rep, item, now)
+        return now
 
     @staticmethod
     def holes_apart(holes, what):
@@ -21106,8 +21256,9 @@ class _TypeSolids:
         self.drop(item)
 
     def op_set_type_solids(self, op):
-        """A type drawn freely (1.145.0): its body becomes the solids given, in their order, each a straight extrusion of an outline of lines and arcs, with holes or
-        without, drawn in a plane (point, x_axis, z_axis, in the type's coordinates) and extruded along the plane's z axis; or one that the type has now (keep, its number,
+        """A type drawn freely (1.145.0): its body becomes the solids given, in their order, each an outline of lines and arcs, with holes or
+        without, drawn in a plane (point, x_axis, z_axis, in the type's coordinates) and extruded along the plane's z axis by depth, or turned about axis, a line in the plane, by
+        angle (1.150.0), less its cuts, which are drawn the same way and go as deep as they are drawn (1.150.0); or one that the type has now (keep, its number,
         as type_solids tells it), as it is or with other fields, which keeps its colour. A solid that is not named goes. The elements drawn by the type
         follow; one with a form of its own keeps it; a type without a form gets one, and its elements that have none with it. Everything is read and refused before anything
         is written."""
@@ -21125,14 +21276,14 @@ class _TypeSolids:
         stay = [p["item"].id() for p in plans if p["item"] is not None]
         if len(set(stay)) < len(stay):
             raise DataspatiumError("solids names the same solid twice in keep; give the second one by its outline")
-        kinds = ["IfcExtrudedAreaSolid" if p["item"] is None else p["item"] for p in plans]
-        swept = all(isinstance(k, str) or k.is_a() in ("IfcExtrudedAreaSolid", "IfcRevolvedAreaSolid") for k in kinds)
-        solid = all(isinstance(k, str) or k.is_a("IfcSolidModel") for k in kinds)
-        if not solid and None in [p["item"] for p in plans]:
+        other = sorted({p["item"].is_a() for p in plans if p["item"] is not None and not p["item"].is_a("IfcSolidModel") and not p["item"].is_a("IfcBooleanResult")})
+        if other and None in [p["item"] for p in plans]:
             raise DataspatiumError("the form of type %r has items that are no solids (%s), and IFC lets a body be of one kind only: give all of it as solids, or draw it as parts"
-                                   % (_ifc_text(t.Name) or "", ", ".join(sorted({k.is_a() for k in kinds if not isinstance(k, str) and not k.is_a("IfcSolidModel")}))))
-        if [p["item"] for p in plans] == had and all(p["rings"] is None and p["depth"] is None for p in plans):
+                                   % (_ifc_text(t.Name) or "", ", ".join(other)))
+        if [p["item"] for p in plans] == had and all(p["form"] is None and p["cuts"] is None for p in plans):
             raise DataspatiumError("the solids are the ones the type has, with nothing changed")
+        for n, p in enumerate(plans):
+            self.try_solid(p, "solids[%d]" % n)
         if rmap is not None:  # a form that something else shares is this type's own from here
             order = [had.index(p["item"]) if p["item"] is not None else None for p in plans]
             self.type_apart(t)
@@ -21141,24 +21292,29 @@ class _TypeSolids:
         items = []
         for p in plans:
             item = p["item"]
-            if p["rings"] is not None:
-                rings = p["rings"]
-                profile = self.holed_profile(self.outline_curve(rings[0]), [self.hole_curve(c) for c in rings[1:]])
-                place = self.placement_of(p["plane"], False)
-                if item is None:
-                    item = self.m.createIfcExtrudedAreaSolid(profile, place, self.direction(0, 0, 1), p["depth"])
-                else:
-                    was = item.SweptArea, item.Position, item.ExtrudedDirection
-                    item.SweptArea, item.Position, item.ExtrudedDirection = profile, place, self.direction(0, 0, 1)
-                    for x in was:
-                        self.drop(x)
-            if p["item"] is not None and p["depth"] is not None:
-                item.Depth = p["depth"]
+            if item is None:
+                item = self.form_solid(p["form"])
+                for c in p["cuts"] or ():
+                    item = self.m.createIfcBooleanResult("DIFFERENCE", item, self.form_solid(c))
+            elif p["form"] is not None or p["cuts"] is not None:
+                n = had.index(item)  # before it may be gone
+                item = had[n] = self.redraw_solid(rmap.MappedRepresentation, p)
             items.append(item)
+        # Boolean results alone are a body of CSG; beside other solids IFC takes them only as the tree of a solid (IfcCsgSolid)
+        if any(not i.is_a("IfcBooleanResult") for i in items):
+            for k, i in enumerate(items):
+                if i.is_a("IfcBooleanResult"):
+                    items[k] = self.m.createIfcCsgSolid(i)
+                    if i in had:
+                        self.replace_item(rmap.MappedRepresentation, i, items[k])
+                        had[had.index(i)] = items[k]
+        kind = "SweptSolid" if all(i.is_a() in ("IfcExtrudedAreaSolid", "IfcRevolvedAreaSolid") for i in items) else self.body_type(items) if not other else rmap.MappedRepresentation.RepresentationType
+        if kind == "SweptSolid" and any(i.is_a() not in ("IfcExtrudedAreaSolid", "IfcRevolvedAreaSolid") for i in items):
+            kind = "SolidModel"
         if rmap is None:
-            self.first_solids(t, items)
+            self.first_solids(t, items, kind)
         else:
-            self.swap_type_solids(t, rmap, had, items, "SweptSolid" if swept else "SolidModel" if solid else rmap.MappedRepresentation.RepresentationType)
+            self.swap_type_solids(t, rmap, had, items, kind)
         for o in self.type_occurrences(t):
             if not _is_placeholder(o) and self.mapped_from(o, t):
                 self.touch(o)
@@ -21192,10 +21348,10 @@ class _TypeSolids:
         if more:
             self.notes.append("type %r has %s beside its body, which %s as before" % (name, " and ".join(more), "is" if len(more) == 1 else "are"))
 
-    def first_solids(self, t, items):
+    def first_solids(self, t, items, kind):
         """The first form of a type, and of its elements that have none."""
         takes, keeps = self.form_takers(None, t)
-        shape = self.m.createIfcShapeRepresentation(self.body(), "Body", "SweptSolid", items)
+        shape = self.m.createIfcShapeRepresentation(self.body(), "Body", kind, items)
         t.RepresentationMaps = list(t.RepresentationMaps or ()) + [self.m.createIfcRepresentationMap(self.axis3(0, 0, 0), shape)]
         for o in takes:
             o.Representation = self.mapped_shape(t)
@@ -27741,6 +27897,10 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
     Since 1.145.0 (catalogue 1.121.0):
         set_type_solids {type, solids}: a type's form drawn freely, as straight extrusions on planes of their own; those named by keep stay, as they are or changed.
         type_solids tells a form the solids a type has, their outlines, planes and depths, how many elements follow, and why when its form is not drawn so.
+
+    Since 1.150.0 (catalogue 1.125.0):
+        set_type_solids {type, solids}: a solid takes axis, two points [x, y] in its plane, and angle in degrees instead of depth, and is turned; and cuts, solids drawn the same
+            way that are cut out of it, as deep as they are drawn. type_solids tells both.
 
     Since 1.148.0 (catalogue 1.123.0):
         create_run {storey, ifc_class, path, shape, bend, type, bend_type, predefined_type, object_type, name, flow, system_type, from_port, to_port}: a whole run of pipe, duct
@@ -40189,6 +40349,9 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         elif x.is_a() == "IfcSweptDiskSolid":
             n = el.copy(self.m, x)
             n.Directrix = again(x.Directrix)
+        elif x.is_a() == "IfcCsgSolid":
+            n = el.copy(self.m, x)
+            n.TreeRootExpression = again(x.TreeRootExpression)
         elif x.is_a() == "IfcMappedItem" and x.MappingTarget is not None and x.MappingTarget.is_a() == "IfcCartesianTransformationOperator3D":
             m, scale = _cs_operator(x.MappingTarget)
             t = _cs_compose([[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [2.0 * c, 0.0, 0.0]], m)

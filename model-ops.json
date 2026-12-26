@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.124.0",
+  "catalogue": "1.125.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -29,6 +29,7 @@
     "max_along": {"value": 2000, "unit": "count", "applies": "both", "where": "array_along: count, the original included"},
     "max_section_holes": {"value": 20, "unit": "count", "applies": "both", "where": "create_element: shape.alignment.sections.holes; edit_sections: sections.holes; set_type_solids: solids.holes"},
     "max_type_solids": {"value": 200, "unit": "count", "applies": "both", "where": "set_type_solids: solids"},
+    "max_type_cuts": {"value": 50, "unit": "count", "applies": "both", "where": "set_type_solids: a solid's cuts"},
     "max_cross_sections": {"value": 500, "unit": "count", "applies": "both", "where": "create_element: shape.alignment.sections; edit_sections and grade_terrain: sections"},
     "max_feature_faces": {"value": 5000, "unit": "count", "applies": "both", "where": "create_surface_feature: faces; create_annotation: faces"},
     "max_survey_points": {"value": 5000, "unit": "count", "applies": "both", "where": "create_annotation: points"},
@@ -17515,8 +17516,8 @@
       "effect": "change",
       "ref": "none",
       "server": true,
-      "summary": "Draw a type's form freely, as one or more extruded outlines on planes of their own.",
-      "description": "Draw the form of a type (type: its GlobalId, id or ref) as solids, 1 to 200, each an outline extruded straight: what the type is from now on, in this order. A new solid has outline, [x, y] corners in metres in its plane, or [x, y, tx, ty] where the side to the next corner is an arc by (tx, ty); holes, a list of such outlines inside it, or null; the plane by point, [x, y, z] in metres in the type's own coordinates, and the directions x_axis and z_axis there, null for the type's own origin and axes; and depth, how far in metres it is extruded along the plane's z axis. So to draw on a face, give a point on it and the direction it faces as z_axis. A solid the type has now stays by keep, its number from 0 in the order they are drawn, as it is when keep is given alone, or with the fields given changed and the null ones as they are; it keeps its colour. A solid that no keep names goes. Every element drawn by the type follows, and one with a form of its own keeps it, which a note says. A type that create_type made without a form gets one so, and its elements that have none get it too. Everything is refused before anything is written. Refused, with the reason: a type drawn by layers or a profile (edit_type), a door or window type (edit_fill_type, or fill_to_parts and then the types of its parts), a type made of parts (draw the types of its parts), an outline that crosses itself, holes outside it or that touch, a change of a solid of another kind than a straight extrusion of lines and arcs, which can only stay or go, and new solids beside items that are no solids, such as a mesh. Cuts, revolved forms and rounded edges are not drawn so.",
+      "summary": "Draw a type's form freely, as one or more outlines on planes of their own, extruded or turned, with cuts.",
+      "description": "Draw the form of a type (type: its GlobalId, id or ref) as solids, 1 to 200, each an outline extruded straight or turned about an axis, less what is cut out of it: what the type is from now on, in this order. A new solid has outline, [x, y] corners in metres in its plane, or [x, y, tx, ty] where the side to the next corner is an arc by (tx, ty); holes, a list of such outlines inside it, or null; the plane by point, [x, y, z] in metres in the type's own coordinates, and the directions x_axis and z_axis there, null for the type's own origin and axes; and depth, how far in metres it is extruded along the plane's z axis. So to draw on a face, give a point on it and the direction it faces as z_axis. Instead of depth a solid takes axis, two points [x, y] in metres in the same plane, and is turned about the line through them by angle, 0.1 to 360 degrees counterclockwise seen from the second point toward the first, null for all the way round; the outline may touch that line but not cross it. cuts is a list of what is cut out of the solid, up to 50, each drawn as a solid is, with outline, holes, a plane in the type's own coordinates and depth, or axis and angle: a pocket goes as deep as its depth, so to cut into a face, give a point on it and the direction into the solid as z_axis. cuts given takes the place of all cuts the solid has, null leaves them, and [] takes them away. A solid the type has now stays by keep, its number from 0 in the order they are drawn, as it is when keep is given alone, or with the fields given changed and the null ones as they are; it keeps its colour. A solid that no keep names goes. Every element drawn by the type follows, and one with a form of its own keeps it, which a note says. A type that create_type made without a form gets one so, and its elements that have none get it too. Everything is refused before anything is written. Refused, with the reason: a type drawn by layers or a profile (edit_type), a door or window type (edit_fill_type, or fill_to_parts and then the types of its parts), a type made of parts (draw the types of its parts), an outline that crosses itself, holes outside it or that touch, a cut that takes nothing out of its solid or leaves nothing of it, a change of a solid that is not drawn by outlines of lines and arcs, or that is cut by a plane, which can only stay or go, and new solids beside items that are no solids, such as a mesh. Edges rounded across the extrusion are not drawn so.",
       "operation": {
         "type": "object",
         "properties": {
@@ -17526,7 +17527,7 @@
           "type": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
           "solids": {
             "type": "array",
-            "description": "keep alone: a solid as it is. Without keep, outline and depth are needed.",
+            "description": "keep alone: a solid as it is. Without keep, outline and depth or axis are needed.",
             "items": {
               "type": "object",
               "properties": {
@@ -17536,7 +17537,29 @@
                 "point": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
                 "x_axis": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
                 "z_axis": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
-                "depth": {"type": ["number", "null"], "minimum": 0.0005, "maximum": 200}
+                "depth": {"type": ["number", "null"], "minimum": 0.0005, "maximum": 200},
+                "axis": {"type": ["array", "null"], "description": "catalogue 1.125.0. Instead of depth.", "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "minItems": 2, "maxItems": 2},
+                "angle": {"type": ["number", "null"], "minimum": 0.1, "maximum": 360},
+                "cuts": {
+                  "type": ["array", "null"],
+                  "description": "catalogue 1.125.0. outline is needed, and depth or axis.",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "outline": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 4}, "minItems": 3, "maxItems": 500},
+                      "holes": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 4}, "minItems": 3, "maxItems": 500}, "maxItems": 20},
+                      "point": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+                      "x_axis": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+                      "z_axis": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+                      "depth": {"type": ["number", "null"], "minimum": 0.0005, "maximum": 200},
+                      "axis": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "minItems": 2, "maxItems": 2},
+                      "angle": {"type": ["number", "null"], "minimum": 0.1, "maximum": 360}
+                    },
+                    "required": ["outline"],
+                    "additionalProperties": false
+                  },
+                  "maxItems": 50
+                }
               },
               "additionalProperties": false
             },
@@ -17562,13 +17585,31 @@
                 "point": {"type": ["array", "null"], "items": {"type": "number"}},
                 "x_axis": {"type": ["array", "null"], "items": {"type": "number"}},
                 "z_axis": {"type": ["array", "null"], "items": {"type": "number"}},
-                "depth": {"type": ["number", "null"]}
+                "depth": {"type": ["number", "null"]},
+                "axis": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}},
+                "angle": {"type": ["number", "null"]},
+                "cuts": {
+                  "type": ["array", "null"],
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "outline": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}},
+                      "holes": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}}},
+                      "point": {"type": ["array", "null"], "items": {"type": "number"}},
+                      "x_axis": {"type": ["array", "null"], "items": {"type": "number"}},
+                      "z_axis": {"type": ["array", "null"], "items": {"type": "number"}},
+                      "depth": {"type": ["number", "null"]},
+                      "axis": {"type": ["array", "null"], "items": {"type": "array", "items": {"type": "number"}}},
+                      "angle": {"type": ["number", "null"]}
+                    }
+                  }
+                }
               }
             }
           }
         }
       },
-      "limits": ["max_type_solids", "max_outline", "max_section_holes", "max_depth"],
+      "limits": ["max_type_solids", "max_type_cuts", "max_outline", "max_section_holes", "max_depth"],
       "examples": [
         {
           "tool": {"type": "2O2Fr$t4X7Zf8NOew3FLOH", "solids": [{"outline": [[0, 0], [1.2, 0], [1.2, 0.4], [0, 0.4]], "point": [0, 0, 0.42], "depth": 0.03}, {"outline": [[0, 0], [1.2, 0], [1.2, 0.4], [0, 0.4]], "point": [0, 0, 0], "x_axis": [1, 0, 0], "z_axis": [0, -1, 0], "depth": 0.03}]},
@@ -17577,6 +17618,10 @@
         {
           "tool": {"type": "2O2Fr$t4X7Zf8NOew3FLOH", "solids": [{"keep": 0}, {"keep": 2, "depth": 0.05}]},
           "operation": {"tool": "set_type_solids", "type": "2O2Fr$t4X7Zf8NOew3FLOH", "solids": [{"keep": 0}, {"keep": 2, "depth": 0.05}]}
+        },
+        {
+          "tool": {"type": "2O2Fr$t4X7Zf8NOew3FLOH", "solids": [{"outline": [[0, 0], [0.09, 0], [0.09, 0.8], [0.06, 0.9], [0, 0.9]], "x_axis": [1, 0, 0], "z_axis": [0, -1, 0], "axis": [[0, 0], [0, 1]], "angle": null}, {"outline": [[0.2, 0], [0.8, 0], [0.8, 0.4], [0.2, 0.4]], "depth": 0.1, "cuts": [{"outline": [[0.3, 0.1], [0.7, 0.1], [0.7, 0.3], [0.3, 0.3]], "point": [0, 0, 0.06], "depth": 0.04}]}]},
+          "operation": {"tool": "set_type_solids", "type": "2O2Fr$t4X7Zf8NOew3FLOH", "solids": [{"outline": [[0, 0], [0.09, 0], [0.09, 0.8], [0.06, 0.9], [0, 0.9]], "x_axis": [1, 0, 0], "z_axis": [0, -1, 0], "axis": [[0, 0], [0, 1]], "angle": null}, {"outline": [[0.2, 0], [0.8, 0], [0.8, 0.4], [0.2, 0.4]], "depth": 0.1, "cuts": [{"outline": [[0.3, 0.1], [0.7, 0.1], [0.7, 0.3], [0.3, 0.3]], "point": [0, 0, 0.06], "depth": 0.04}]}]}
         }
       ]
     },
