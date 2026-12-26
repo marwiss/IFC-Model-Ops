@@ -46272,7 +46272,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         is; a covering keeps the face of its last layer, the one against what it covers). Every element is checked before anything
         changes: one that cannot take the new thickness refuses the step, naming it and why, and the model stays as it was (a wall
         squared by the check gets its profile back, as for any failed step). An element of the type without a usage of the set keeps
-        its body, which a note says."""
+        its body, which a note says; a slab that falls over a level underside follows too (1.156.1)."""
         t = self.entity(op.get("id"))
         if not t.is_a("IfcTypeObject"):
             raise DataspatiumError("id must name a type, not the %s #%d" % (t.is_a(), t.id()))
@@ -46307,7 +46307,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             allowed = _cs_type_values(self.m, t.is_a(), "roof" if roof else None)
             if value not in allowed:
                 raise DataspatiumError("%s is not a PredefinedType of %s in %s; it takes %s" % (value, label, self.m.schema, ", ".join(allowed)))
-        parsed, users, plans, old = None, [], [], self.m.schema == "IFC2X3"
+        parsed, users, plans, uneven, old = None, [], [], [], self.m.schema == "IFC2X3"
         if op.get("layers") is not None:
             parsed = self.parse_layers(op["layers"], keep=True)
             for rel in getattr(t, "Types", None) or getattr(t, "ObjectTypeOf", None) or ():
@@ -46329,6 +46329,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
                 if was <= 0:
                     raise DataspatiumError("the layers of %s are 0 m thick, so its elements cannot be fitted to new ones" % label)
                 plans = [self.layer_fit(e, u, was, now, label) for e, u in users]
+                uneven = self.uneven_slabs(t, {e.id() for e, _u in users}, was, now, label)
         # Everything is checked: from here on the model changes.
         if parsed is not None:
             self.relayer(s, parsed[::-1] if roof else parsed)
@@ -46341,6 +46342,9 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             for e, _u in users:
                 self.touch(e)
             fitted = {e.id() for e, _u in users}
+            for o in uneven:
+                self.edit_falls(o, {"type": t.id()})
+                fitted.add(o.id())
             loose = [o for rel in (getattr(t, "Types", None) or getattr(t, "ObjectTypeOf", None) or ()) for o in (rel.RelatedObjects or ()) if o.id() not in fitted]
             if loose:
                 self.notes.append("type %s: %s %s no layer set usage of its layers, so %s kept %s body as it was"
@@ -46499,6 +46503,25 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
     def type_occurrences(t):
         """The elements of a type."""
         return [o for rel in (getattr(t, "Types", None) or getattr(t, "ObjectTypeOf", None) or ()) for o in (rel.RelatedObjects or ())]
+
+    def uneven_slabs(self, t, others, was, now, label):
+        """The slabs of a type, those of `others` (ids) left out, that fall over a level underside (1.156.1): they have no layer set usage, and are as thick at their edges as the
+        layers are, was metres; refused where a drain would go through one that is now metres thick."""
+        out = []
+        for o in [o for rel in (getattr(t, "Types", None) or getattr(t, "ObjectTypeOf", None) or ()) for o in (rel.RelatedObjects or ()) if o.is_a("IfcSlab") and o.id() not in others]:
+            got = self.falls_body(o)
+            if got is None or not got["level"] or abs(got["thickness"] * self.scale - was) > 1e-6 or len(getattr(o.Representation, "ShapeOfProduct", None) or ()) > 1:
+                continue
+            try:
+                self.slab_rel(o)
+            except DataspatiumError:  # in no storey, or not level in it: it keeps its body, which is told
+                continue
+            deep = (got["z"] - min(p[2] for f in got["top"] for p in f)) * self.scale
+            if deep > now - 0.01:
+                raise DataspatiumError("the layers of %s would be %g m thick instead of %g m, which %s %s cannot take: the slab, %g m thick at its edges, is not deep enough for a drain %.3g m below them; make it thicker, the fall gentler, or its underside parallel" % (
+                    label, now, was, o.is_a(), self.element_label(o), now, deep))
+            out.append(o)
+        return out
 
     def relayer(self, s, parsed):
         """Write parsed layers (parse_layers, in the set's order) into the IfcMaterialLayerSet s in place: its first layers keep their
@@ -50286,6 +50309,12 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         if not getattr(qto, "MethodOfMeasurement", None):
             qto.MethodOfMeasurement = "BaseQuantities"  # add_qto sets it only for names that end so, and QTY001 asks it of every Qto_ set
         self.edit_qto(qto=qto, properties=props)
+        stale = [q for q in qto.Quantities or () if q.Name == "Width"] if e.is_a("IfcSlab") and "GrossArea" in values and "Width" not in values else []
+        if stale:  # it is no longer of one thickness (1.156.1)
+            qto.Quantities = [q for q in qto.Quantities if q not in stale]
+            for q in stale:
+                if not self.m.get_total_inverses(q):
+                    self.m.remove(q)
         return qto
 
     BASE_METHOD = "BaseQuantities"

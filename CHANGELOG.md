@@ -80,3 +80,5 @@ What each version of ifc-model-ops brought, the latest last. Notes of earlier ve
 - **How far a comparison has come** (1.156.0): `compare_versions` takes `progress`, a function that is told of the elements read and that ends the comparison by raising an exception.
 - **Closed paths end on their first point** (1.156.1): a railing, a handrail, a beam, a kerb, a covering, a pipe and a reinforcing bar along a path that ends where it begins had an axis that ended on a copy of
   the path's first point, which buildingSMART's rule GEM111 refuses. It ends on the point itself now.
+- **A typed slab with falls over a level underside follows its type** (1.156.1): `edit_type` draws it anew when the layers get another thickness, and refuses the change when a drain would go through it.
+  Its base quantities no longer keep the `Width` from before the falls, since it is not of one thickness.
