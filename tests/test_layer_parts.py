@@ -211,7 +211,6 @@ class LayerPartsTest(unittest.TestCase):
         cs = run(model, wall((0, 0), (4, 0)), TYPE, dict(layered((0, 9), (4, 9)), type="new-2", through=[2, 10]), dict(layered((0, 5), (4, 5)), type="new-2"))
         at = lambda n: cs.refs["new-%d" % n].GlobalId  # noqa: E731
         refused(self, model, "has no layers across it", dict(UP, ids=[at(1)]))
-        refused(self, model, "is curved", dict(UP, ids=[at(3)]))
         refused(self, model, "layer 6", dict(UP, ids=[at(4)], layers=[{"layer": 6, "as": "none"}]))
         refused(self, model, "two rules", dict(UP, ids=[at(4)], layers=[{"layer": 1, "as": "none"}, {"layer": 1, "as": "sheet"}]))
         refused(self, model, "what the studs are of", dict(UP, ids=[at(4)], layers=[{"layer": 3, "as": "frame", "fill": True}]))
@@ -291,7 +290,6 @@ class LayerPartsTest(unittest.TestCase):
     def test_what_a_leaning_wall_refuses(self):
         model = house("IFC4X3")
         w = run(model, TYPE, layered((0, 0), (4, 0), slant=15)).refs["new-2"]
-        refused(self, model, "layer 3: wall", dict(UP, ids=[w.GlobalId]))
         run(model, dict(UP, ids=[w.GlobalId], layers=[{"layer": 1, "as": "none"}]))
         for op in ({"tool": "edit_element", "id": w.GlobalId, "height": 3}, {"tool": "create_opening", "wall_id": w.GlobalId, "offset": 0.2, "width": 0.5, "height": 1, "sill": 0}):
             refused(self, model, "take it back to layers with parts_to_layers", op)
@@ -345,10 +343,10 @@ class LayerPartsTest(unittest.TestCase):
                 self.assertEqual(rule_errors(model), [])
 
     def test_a_curved_wall_in_a_corner(self):
-        """Joined to a straight wall in a mitre its layers end on the mitre; a frame, and a part that has been moved, are refused."""
+        """Joined to a straight wall in a mitre its layers end on the mitre; a part that has been moved is refused."""
         model = house("IFC4")
         cs = run(model, TYPE, layered([0, 0], [4, 0], through=[2, 1]), layered([4, 0], [4, 4]), {"tool": "join_walls", "ids": ["new-2", "new-3"], "join": "mitre"})
-        refused(self, model, "at a slant", dict(UP, ids=[cs.refs["new-2"].GlobalId], layers=[{"layer": 1, "as": "none"}]))  # its mitre is cut off by a plane
+        self.up_and_back(model, cs.refs["new-2"])  # its mitre is cut off by a plane
         model = house("IFC4")
         cs = run(model, TYPE, layered([0, 0], [4, 0], through=[2, 1]), layered([4, 0], [7, 0]), {"tool": "join_walls", "ids": ["new-2", "new-3"], "join": "mitre"})
         w = cs.refs["new-2"]
@@ -357,7 +355,6 @@ class LayerPartsTest(unittest.TestCase):
         self.assertNotAlmostEqual(*form["arc"]["to"], 3)
         compute(model, model.by_guid(guid))
         net = measured(w)["NetVolume"]
-        refused(self, model, "is curved, and the studs", dict(UP, ids=[guid]))
         run(model, dict(UP, ids=[guid], layers=[{"layer": n, "as": "sheet", "width": 0.6} for n in range(1, 6)]))
         compute(model, *parts(w))
         self.assertAlmostEqual(sum(measured(p)["NetVolume"] for p in parts(w)), net, 5)
@@ -369,6 +366,108 @@ class LayerPartsTest(unittest.TestCase):
         w = model.by_guid(guid)
         run(model, {"tool": "transform_elements", "ids": [parts(w)[2].GlobalId], "dx": 0, "dy": 0.002})
         refused(self, model, "do not fill the layer", {"tool": "parts_to_layers", "ids": [guid]})
+
+
+    def up_and_back(self, model, w, rules=None, least=0.9, errors=()):
+        """A wall built up in parts, each as large as its layer, and taken back to what it was; its studs lie within their layer beside what fills it."""
+        rules = rules or RULES
+        guid = w.GlobalId
+        compute(model, w)
+        before, volume, sizes = state(w), measure(w)[0], measured(w)
+        run(model, dict(UP, ids=[guid], layers=rules))
+        w = model.by_guid(guid)
+        self.assertEqual({r.RepresentationIdentifier for r in w.Representation.Representations}, {"Axis", "FootPrint", "Reference"})
+        self.assertEqual((state(w)[1], state(w)[2]), (before[1], None))
+        self.assertEqual(rule_errors(model), list(errors))
+        framed = [n for n, x in enumerate(rules) if x["as"] == "frame"]
+        per = {}
+        for p in parts(w):
+            per[material(p)] = per.get(material(p), 0.0) + measure(p)[0]
+        thick = sum(t for _, t in LAYERS)
+        for name, t in LAYERS:
+            full = volume * t / thick
+            if name == "Mineral wool" and framed:
+                self.assertLessEqual(per[name] + per["C24"], full * (1.0001 if before[1]["arc"] is None else 1.02))  # the outer layers of a curve are longer
+                self.assertGreater(per[name] + per["C24"], full * least)
+            elif before[1]["arc"] is None and not self.beveled(w):
+                self.assertAlmostEqual(per[name] / full, 1.0, 3, name)
+        self.assertAlmostEqual(sum(per.values()) / volume, 1.0, delta=0.08 if framed else 0.002)
+        self.assertEqual(numbers({k: v for k, v in sizes.items() if "Volume" not in k}), numbers(measured(w)))
+        for p in parts(w, "IfcPlate") + parts(w, "IfcCovering"):
+            got = measured(p)
+            self.assertAlmostEqual(got["NetArea"] * got["Width"] / measure(p)[0], 1.0, 2, p.Name)
+        kept = model.to_string()
+        run(model, {"tool": "parts_to_layers", "ids": [guid]})
+        w = model.by_guid(guid)
+        self.assertEqual(parts(w), [])
+        self.assertAlmostEqual(measure(w)[0], volume, 6)
+        compute(model, w)
+        self.assertEqual(state(w)[:5], before[:5])
+        self.assertEqual(numbers(measured(w)), numbers(sizes))
+        self.assertEqual(rule_errors(model), list(errors))
+        again = ifcopenshell.file.from_string(kept)
+        w = again.by_guid(guid)
+        for kind, word in (("IfcMember", "is not as the rules lay it"), ("IfcPlate", "")):
+            moved = [p for p in parts(w, kind) if p.Name != "End stud"]
+            if moved and word:
+                run(again, {"tool": "transform_elements", "ids": [moved[len(moved) // 2].GlobalId], "dx": 0.03, "dy": 0})
+                refused(self, again, word, {"tool": "parts_to_layers", "ids": [guid]})
+        return ifcopenshell.file.from_string(kept)
+
+    @staticmethod
+    def beveled(w):
+        return any(abs(n[1]) > 1e-6 for _, n in core._ChangeSet(w.file).kept_form(w)["roofs"] + core._ChangeSet(w.file).kept_form(w)["ends"])
+
+    def test_studs_in_a_wall_that_leans(self):
+        for schema, slant, unit in (("IFC2X3", 15, "METRE"), ("IFC4", -10, "MILLIMETRE"), ("IFC4X3", 5, "METRE")):
+            with self.subTest(schema, slant=slant):
+                model = house(schema)
+                if unit == "MILLIMETRE":
+                    run(model, {"tool": "set_units", "length": "mm", "convert": True})
+                w = run(model, TYPE, layered((0, 0), (4, 0), name="W", slant=slant), WINDOW).refs["new-2"]
+                self.up_and_back(model, w)
+
+    def test_studs_in_a_wall_that_curves(self):
+        for schema, bulge, unit in (("IFC2X3", 1, "METRE"), ("IFC4", -1, "MILLIMETRE"), ("IFC4X3", 0.5, "METRE")):
+            with self.subTest(schema, bulge=bulge):
+                model = house(schema)
+                if unit == "MILLIMETRE":
+                    run(model, {"tool": "set_units", "length": "mm", "convert": True})
+                w = run(model, TYPE, layered((0, 0), (4, 0), name="W", through=[2, bulge]), WINDOW).refs["new-2"]
+                self.up_and_back(model, w)
+
+    ROOF = {"tool": "create_roof", "storey": "Plan 1", "outline": [[0, 0], [8, 0], [8, 6], [0, 6]], "shape": "gable", "pitch": 30, "thickness": 0.2, "ridge": "x", "overhang": 0.3, "base": 2.5}
+
+    def test_walls_under_a_roof(self):
+        """A gable's layers follow both slopes, one under the eaves is cut along its slope, and one that curves is cut by a plane."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                cs = run(model, TYPE, layered((0, 0), (0, 6)), layered((0, 0), (8, 0)), self.ROOF, dict(WINDOW, wall_id="new-2"), {"tool": "extend_walls", "ids": ["new-2", "new-3"], "to": "new-4"})
+                gable, eaves = cs.refs["new-2"], cs.refs["new-3"]
+                kept = self.up_and_back(model, gable)
+                w = kept.by_guid(gable.GlobalId)
+                boards = [p for p in parts(w, "IfcPlate")]
+                self.assertEqual({r.RepresentationType for p in boards for r in p.Representation.Representations}, {"SweptSolid"})
+                self.assertGreater(max(box(p)[1][2] for p in boards), 3.5)
+                self.up_and_back(model, eaves, least=0.85)
+        model = house("IFC4")
+        c = 4 * 0.5 ** 0.5
+        w = run(model, TYPE, layered((4, 0), (0, 4), through=[c, c])).refs["new-2"]
+        cut = core.ChangeSet(model)
+        n = [0.1, 0.1, (1.0 - 0.02) ** 0.5]
+        cut.set_wall_planes(cut.wall_form(w), roofs=[([0.0, 0.0, cut.u(2.9)], n)])
+        self.up_and_back(model, w, least=0.8)
+
+    def test_walls_with_slanting_ends(self):
+        """Leaning walls in a mitre have their ends cut by a plane each, and so have the layers that reach it."""
+        for schema, slant in (("IFC2X3", 12), ("IFC4", -12), ("IFC4X3", 20)):
+            with self.subTest(schema, slant=slant):
+                model = house(schema)
+                cs = run(model, TYPE, layered((0, 0), (6, 0), slant=slant), layered((6, 0), (6, 5), slant=slant), {"tool": "join_walls", "ids": ["new-2", "new-3"], "join": "mitre"})
+                self.assertTrue(core._ChangeSet(model).wall_form(cs.refs["new-2"])["ends"])
+                self.up_and_back(model, cs.refs["new-2"], least=0.8)
+                self.up_and_back(model, cs.refs["new-3"], least=0.8)
 
 
 def collections(items):

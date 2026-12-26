@@ -69,3 +69,8 @@ What each version of ifc-model-ops brought, the latest last. Notes of earlier ve
 - **Changes in houses of many storeys go faster** (1.154.0): the rooms of a storey are told without drawing the rooms and slabs of the others, and each storey is read once when
   the steps are done. `ChangeSet.topology_after` gives a program those topologies without computing them again. The files are the same.
 - **Merging and deleting with IfcOpenShell 0.9.1** (1.154.0): with the browser's version, merging two models that share a party and deleting a wall with a projection no longer stop with an error (P-2944).
+- **Frames in all kinds of walls** (1.155.0, catalogue 1.129.0): `layers_to_parts` lays studs in walls that lean and walls that curve, and builds up walls under a roof and walls whose ends slant, with every
+  layer and stud cut along the same planes. A slab that falls toward drains, with its underside parallel, gets layers that follow its top. `parts_to_layers` takes all of them back to the same body. The frame
+  of a curved wall under a roof is level all the way, where its top plate sloped at one end before.
+- **Rounded and bevelled edges** (1.155.0): a solid of `set_type_solids` takes `edges`, which rounds or bevels the edges between its sides and its ends, along straight sides, arcs, inner corners and holes.
+- **Quicker rules on a part of a model** (1.155.0): `broken_rules` takes `also`, what the written instances name, so that a direction shared by the whole model does not bring all of it.

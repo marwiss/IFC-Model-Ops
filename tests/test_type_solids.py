@@ -61,6 +61,52 @@ class TypeSolidsTest(unittest.TestCase):
         ifcopenshell.validate.validate(model, log)
         self.assertEqual([x["message"] for x in log.statements], [])
 
+    def left(self, outline, holes, size, ends, bevel=False, depth=0.1):
+        """The volume of an extrusion whose edges at so many ends are rounded or bevelled: that of its outline drawn in as far as it is at each height."""
+        from shapely.geometry import Polygon
+        area = Polygon(core._cs_chords([tuple(p) for p in outline], step=0.01), [core._cs_chords([tuple(p) for p in h], step=0.01) for h in holes])
+        n, total = 200, area.area * (depth - ends * size)
+        for i in range(n):
+            h = (i + 0.5) / n * size
+            total += ends * size / n * area.buffer(-(size - h if bevel else size - math.sqrt(size ** 2 - (size - h) ** 2)), quad_segs=64).area
+        return total
+
+    def test_edges_across_the_extrusion(self):
+        """Rounded and bevelled along straight sides, arcs, inner corners and round holes, at either end; they are cuts like others, and stay so (P-2938, 1.155.0)."""
+        ell = [[0, 0], [0.8, 0], [0.8, 0.3], [0.3, 0.3], [0.3, 0.7], [0, 0.7]]
+        q = 0.1 * (1 - 0.5 ** 0.5)
+        soft = [[0.1, 0], [0.9, 0, 1 - q, q], [1, 0.1], [1, 0.5], [0, 0.5], [0, 0.1, q, q]]
+        hole = [[0.3, 0.15], [0.3, 0.35], [0.6, 0.35], [0.6, 0.15]]
+        for schema, outline, holes, edges, ends in (("IFC2X3", PLATE["outline"], [], {"radius": 0.03}, 1), ("IFC4", ell, [], {"radius": 0.04, "at": "both"}, 2), ("IFC4X3", ell[::-1], [], {"bevel": 0.05, "at": "start"}, 1),
+                                                    ("IFC4", soft, [hole], {"radius": 0.03, "holes": True}, 1), ("IFC4", [p[:2] + p[2:] for p in ROUND["outline"]], [], {"radius": 0.02, "at": "both"}, 2)):
+            with self.subTest(schema, outline=len(outline), **edges):
+                model, t, (one, _) = bench(schema, solids=[{"outline": outline, "holes": holes or None, "depth": 0.1, "edges": [edges]}])
+                size = edges.get("radius") or edges["bevel"]
+                want = self.left(outline, holes, size, ends, "bevel" in edges)
+                self.assertAlmostEqual(measure(one)[0] / want, 1.0, delta=0.0005 if "bevel" in edges else 0.008)  # the kernel draws a round as chords
+                self.valid(model)
+                told = solids(model, t)[0]
+                self.assertTrue(told["cuts"])
+                draw(model, t, {"keep": 0, "cuts": told["cuts"]})  # as they are told they draw the same
+                self.assertAlmostEqual(measure(one)[0] / want, 1.0, delta=0.0005 if "bevel" in edges else 0.008)  # the kernel draws a round as chords
+                draw(model, t, {"keep": 0, "cuts": []})
+                self.assertGreater(measure(one)[0], want * 1.001)
+        model, t, (one, _) = bench("IFC4", solids=[PLATE])
+        draw(model, t, {"keep": 0, "cuts": [POCKET], "edges": [{"radius": 0.04, "sides": [0]}, {"bevel": 0.01, "sides": [1, 3], "at": "start"}]})
+        gone = (1 - math.pi / 4) * 0.04 ** 2 * 1 + 2 * 0.5 * 0.01 ** 2 * 0.5 + 0.3 * 0.3 * 0.04
+        self.assertAlmostEqual(measure(one)[0], 0.05 - gone, 4)
+        draw(model, t, {"keep": 0, "edges": [{"radius": 0.01, "sides": [2]}]})  # beside those it has
+        self.assertAlmostEqual(measure(one)[0], 0.05 - gone - (1 - math.pi / 4) * 0.01 ** 2, 4)
+        self.assertEqual(len(solids(model, t)[0]["cuts"]), 5)
+        obtuse = [[0, 0], [1, 0], [1.3, 0.3], [1.3, 0.6], [0, 0.6]]  # an outer corner whose other side stays sharp is cut all through
+        draw(model, t, {"outline": obtuse, "depth": 0.1, "edges": [{"bevel": 0.05, "sides": [0]}]})
+        self.assertAlmostEqual(measure(one)[0], 0.1 * (1.3 * 0.6 - 0.045) - (0.05 ** 2 / 2 * 1 + 0.05 ** 3 / 6), 6)
+        for words, more in (("give radius", {}), ("one of the two", {"radius": 0.01, "bevel": 0.01}), ("at must be", {"radius": 0.01, "at": "top"}), ("has room for", {"radius": 0.06, "at": "both"}), ("outline has room for", {"radius": 0.3}),
+                            ("numbers of the outline's sides", {"radius": 0.01, "sides": [5]}), ("takes nothing", {"radius": 0.0})):
+            refused(self, model, words if more.get("radius") != 0.0 else "radius", {"tool": "set_type_solids", "type": t.GlobalId, "solids": [dict(PLATE, depth=0.1 if words != "outline has room for" else 0.9, edges=[more])]})
+        refused(self, model, "turned solid has no edges", {"tool": "set_type_solids", "type": t.GlobalId, "solids": [dict(POST, edges=[{"radius": 0.01}])]})
+        refused(self, model, "named twice", {"tool": "set_type_solids", "type": t.GlobalId, "solids": [dict(PLATE, edges=[{"radius": 0.01}, {"radius": 0.02, "sides": [1]}])]})
+
     def near(self, a, b):
         self.assertTrue(len(a) == len(b) and max(abs(x - y) for x, y in zip(a, b)) < 1e-6, (a, b))
 

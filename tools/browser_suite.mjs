@@ -49,6 +49,11 @@ def readable(f):
         return head.replace("\\n#0=", "\\n") + data + rest
     return to_string
 ifcopenshell.file.to_string = readable(ifcopenshell.file.to_string)
+# A browser starts no other program: what a test asks of the command line is left out, and what it asked before that is tried.
+import subprocess, unittest
+def no_program(*a, **k):
+    raise unittest.SkipTest("no other programs in a browser")
+subprocess.Popen = subprocess.run = no_program
 int(pytest.main(list(ARGS)))
 `);
 process.exit(code);

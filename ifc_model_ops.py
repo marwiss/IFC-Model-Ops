@@ -43,7 +43,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.154.0"
+__version__ = "1.155.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1343,7 +1343,7 @@ OPERATION_FIELDS = {
     "create_project_order": "name:200 identification:200 description:2000 long_description predefined_type status:200 ids requests tasks",
     "create_type": "name:200 ifc_class predefined_type object_type:200 description:2000",
     "move_origin": "id point x_axis z_axis",
-    "set_type_solids": "type solids(keep outline holes point x_axis z_axis depth axis angle cuts(outline holes point x_axis z_axis depth axis angle))",
+    "set_type_solids": "type solids(keep outline holes point x_axis z_axis depth axis angle cuts(outline holes point x_axis z_axis depth axis angle) edges(at radius bevel sides holes))",
     "create_run": "storey ifc_class path shape(profile x y radius wall section) bend type bend_type predefined_type object_type:200 name:200 flow system_type from_port to_port",
 }
 # ---- the operations' fields: end ----
@@ -1902,33 +1902,34 @@ def _cs_wall_solid(item):
 
 def _cs_kept_form(element):
     """The form of an upright straight wall that layers_to_parts has built up in parts (1.134.0), as _cs_wall_solid gives a body's: from its FootPrint, one
-    closed IfcPolyline of four corners, and its Box, an IfcBoundingBox, which say it when the body is its parts'. One that leans or curves (1.151.0) has its solid in Reference
-    instead of a Box, as a slab does (_cs_kept_slab). None for a wall with a body or without parts."""
+    closed IfcPolyline of four corners, and its Box, an IfcBoundingBox, which say it when the body is its parts'. One that leans or curves (1.151.0), or that a roof or a slanting
+    end cuts (1.155.0), has its solid in Reference instead of a Box, as a slab does (_cs_kept_slab), with its planes as roofs and ends (_cs_wall_chain). None for a wall with a body or without parts."""
     if not any(r.is_a("IfcRelAggregates") for r in getattr(element, "IsDecomposedBy", None) or ()):
         return None
     reps = {r.RepresentationIdentifier: list(r.Items or ()) for r in (element.Representation.Representations if getattr(element, "Representation", None) is not None else ())}
     foot, box = reps.get("FootPrint") or (), reps.get("Box") or ()
     if "Body" not in reps and len(foot) == 1 and len(reps.get("Reference") or ()) == 1:
-        form = _cs_wall_solid(reps["Reference"][0])
-        return form if form is not None and (form["slant"] or form["arc"] is not None) else None
+        base, roofs, ends = _cs_wall_chain(reps["Reference"][0])
+        form = _cs_wall_solid(base)
+        return dict(form, roofs=roofs, ends=ends) if form is not None and (form["slant"] or form["arc"] is not None or roofs or ends) else None
     if "Body" in reps or len(foot) != 1 or len(box) != 1 or not foot[0].is_a("IfcPolyline") or not box[0].is_a("IfcBoundingBox"):
         return None
     pts = [tuple(float(c) for c in p.Coordinates[:2]) for p in foot[0].Points][:-1]
     if len(pts) != 4:
         return None
     low, high = sorted((sorted(pts[:2]), sorted(pts[2:])), key=lambda f: f[0][1])
-    return {"slant": 0.0, "base": float(box[0].Corner.Coordinates[2]), "height": float(box[0].ZDim), "arc": None,
+    return {"slant": 0.0, "base": float(box[0].Corner.Coordinates[2]), "height": float(box[0].ZDim), "arc": None, "roofs": [], "ends": [],
             "lo": (low[0][0], high[0][0]), "hi": (low[1][0], high[1][0]), "y0": low[0][1], "y1": high[0][1]}
 
 
 def _cs_kept_slab(element):
-    """The representation of a slab that layers_to_parts has built up in parts (1.138.0) that keeps its solid: Reference, one IfcExtrudedAreaSolid, beside
-    a FootPrint and no Body. None for a slab with a body or without parts."""
+    """The representation of a slab that layers_to_parts has built up in parts (1.138.0) that keeps its solid: Reference, one IfcExtrudedAreaSolid, or since 1.155.0 the
+    IfcFacetedBrep of one that falls toward drains, beside a FootPrint and no Body. None for a slab with a body or without parts."""
     if not any(r.is_a("IfcRelAggregates") for r in getattr(element, "IsDecomposedBy", None) or ()):
         return None
     reps = {r.RepresentationIdentifier: r for r in (element.Representation.Representations if getattr(element, "Representation", None) is not None else ())}
     kept = reps.get("Reference")
-    return kept if "Body" not in reps and "FootPrint" in reps and kept is not None and [i.is_a() for i in kept.Items or ()] == ["IfcExtrudedAreaSolid"] else None
+    return kept if "Body" not in reps and "FootPrint" in reps and kept is not None and [i.is_a() for i in kept.Items or ()] in (["IfcExtrudedAreaSolid"], ["IfcFacetedBrep"]) else None
 
 
 def _cs_bodies(element):
@@ -1944,7 +1945,7 @@ def _cs_wall_body(element):
     None when it is of another form."""
     kept = _cs_kept_form(element)
     if kept is not None:
-        return kept
+        return {k: v for k, v in kept.items() if k not in ("roofs", "ends")}
     rep = getattr(element, "Representation", None)
     items = [i for r in (rep.Representations if rep is not None else ()) if (r.RepresentationIdentifier or "") == "Body" for i in (r.Items or ())]
     return _cs_wall_solid(_cs_wall_chain(items[0])[0]) if len(items) == 1 else None
@@ -2059,6 +2060,15 @@ class _WallForms:
             self.drop(old)
         form.update(lo=tuple(lo), hi=tuple(hi), y0=y0, y1=y1)
 
+    def cut_by_planes(self, item, planes):
+        """A solid clipped by planes, (point, normal, AgreementFlag), as nested IfcBooleanClippingResults."""
+        for q, n, flag in planes:
+            xdir = (1.0, 0.0, 0.0) if abs(n[0]) < 0.9 else (0.0, 1.0, 0.0)
+            x = _cs_unit([a - _cs_dot(xdir, n) * b for a, b in zip(xdir, n)])
+            place = self.m.createIfcAxis2Placement3D(self.point(*[round(c, 9) + 0.0 for c in q]), self.direction(*[round(c, 12) + 0.0 for c in n]), self.direction(*[round(c, 12) + 0.0 for c in x]))
+            item = self.m.createIfcBooleanClippingResult("DIFFERENCE", item, self.m.createIfcHalfSpaceSolid(self.m.createIfcPlane(place), flag))
+        return item
+
     def set_wall_planes(self, form, roofs=None, ends=None):
         """Put other half spaces round a wall's swept solid than those it has: the roof's and the ends' planes (_cs_wall_chain), as nested
         IfcBooleanClippingResults, the representation's type Clipping with any and SweptSolid without."""
@@ -2067,11 +2077,7 @@ class _WallForms:
         if roofs is form["roofs"] and ends is form["ends"]:
             return
         old, new = form["outer"], form["item"]
-        for (q, n), flag in [(p, True) for p in ends] + [(p, False) for p in roofs]:
-            xdir = (1.0, 0.0, 0.0) if abs(n[0]) < 0.9 else (0.0, 1.0, 0.0)
-            x = _cs_unit([a - _cs_dot(xdir, n) * b for a, b in zip(xdir, n)])
-            place = self.m.createIfcAxis2Placement3D(self.point(*[round(c, 9) + 0.0 for c in q]), self.direction(*[round(c, 12) + 0.0 for c in n]), self.direction(*[round(c, 12) + 0.0 for c in x]))
-            new = self.m.createIfcBooleanClippingResult("DIFFERENCE", new, self.m.createIfcHalfSpaceSolid(self.m.createIfcPlane(place), flag))
+        new = self.cut_by_planes(new, [(q, n, True) for q, n in ends] + [(q, n, False) for q, n in roofs])
         self.replace_item(form["rep"], old, new)
         form["rep"].RepresentationType = "Clipping" if roofs or ends else "SweptSolid"
         form.update(outer=new, roofs=list(roofs), ends=list(ends))
@@ -20111,7 +20117,9 @@ class _Framing:
         the corner, with a stud where the other's frame meets it, which stops there; under a roof a curved wall's frame lies level below the roof's
         lowest point over it (corner_frames, 1.93.0). The wall keeps its shape, and an IfcRelInterferesElements says that the frame lies within it,
         so that its net volume is counted without the frame (lie_within, 1.132.0). With into the members are parts of the wall
-        itself, for layers_to_parts, and are returned; dry, (the wall's frame, y of the layer's right face, its width, (x from, x to, corner studs)), only gives the layout, [(what, x from, x to, z from, z to)] in metres (1.134.0)."""
+        itself, for layers_to_parts, and are returned with how they lie: {sides: their outlines (shapely; x and z), region: what the frame stands in, holes: [(x from, x to, z from, z to)]
+        of the openings, frame: the matrix of one that leans, else None, y0, width, curve: a curved wall's arc, along whose inner face x runs, else None}, in the frame's coordinates and
+        metres. dry, (the wall's frame, y of the layer's right face, its width, (x from, x to, corner studs)), gives only that and changes nothing (1.134.0; 1.155.0)."""
         wall = self.entity(op.get("id"))
         if not wall.is_a("IfcWall"):
             raise DataspatiumError("id must name a wall, not the %s %s" % (wall.is_a(), self.element_label(wall)))
@@ -20119,11 +20127,14 @@ class _Framing:
             self.join_now("the frame", early=True)
         s = self.scale
         f = self.arc_frame(wall) if dry is None else None
-        curve = None if f is None else dict(f["form"]["arc"])
-        if curve is not None:  # laid out straight, its lengths those of its inner side, where the studs come nearest each other
+        f = dry[0] if dry is not None else f
+        curve = dict(f["form"]["arc"]) if f is not None and f["form"]["arc"] is not None else None
+        if dry is not None:
+            pass
+        elif curve is not None:  # laid out straight, its lengths those of its inner side, where the studs come nearest each other
             f = dict(f, line=[[0.0, 0.0], [1.0, 0.0]], off=self.u(f["off"]), width=f["thickness"], base=_cs_axes(f["form"]["item"].Position)[3][2], slant=0.0)
         else:
-            f = self.wall_frame(wall) if dry is None else dry[0]
+            f = self.wall_frame(wall)
         form = f["form"]
         W = _cs_placement(wall.ObjectPlacement)
         x0, x1 = (max(form["lo"]) * s, min(form["hi"]) * s) if curve is None else (0.0, 0.0)  # the body's, square within its joined ends
@@ -20156,7 +20167,7 @@ class _Framing:
             length, step = x1 - x0, spacing * curve["face"] / curve["middle"]
         lines = [(base + height, 0.0)]  # what the frame ends under: heights (metres) over x = 0, and their slopes along the wall
         level = lambda z: z  # noqa: E731  a height on the wall as one in the frame
-        if f["slant"] or form["roofs"]:
+        if f["slant"] or form["roofs"] and curve is None:  # under a roof a curved wall's frame is level
             frame = self.lean_frame(f["slant"])
             back, sin, cos = _cs_invert(frame), math.sin(f["slant"]), math.cos(f["slant"])
             if f["slant"]:  # in a frame that leans as the wall does, within the wall's level foot and top and its slanting ends
@@ -20314,8 +20325,13 @@ class _Framing:
         if len(parts) > self.MAX_FRAME_PARTS:
             raise DataspatiumError("the frame would have %d parts, at most %d; space the studs wider or split the wall" % (len(parts), self.MAX_FRAME_PARTS))
 
-        if dry is not None:
-            return [(q[0],) + tuple(q[2:6]) for q in parts]
+        if dry is not None or into:
+            top = lines[0][0]
+            whole = ("REGION", "", reach(start, base, top) if start else x0, reach(end, base, top) if end else x1, base, top, [], [w for w in (start, end) if w])
+            told = {"sides": [self.frame_side(q, thick, start) for q in parts], "holes": [h[:4] for h in holes], "frame": frame, "y0": y0, "width": width, "curve": curve,
+                    "region": self.under_lines(self.frame_side(whole, thick, start), lines)}
+            if dry is not None:
+                return told
         if into:
             whole = wall
         else:
@@ -20398,12 +20414,43 @@ class _Framing:
             rel = self.associate(members[0], self.named_material(material, None if self.m.schema == "IFC2X3" else category))
             rel.RelatedObjects = members
         if into:
+            if frame is not None:
+                for e in members:
+                    self.set_local(e.ObjectPlacement, _cs_compose(frame, _cs_axes(e.ObjectPlacement.RelativePlacement)))
             self.notes.extend(notes)
-            return members, [(q[0],) + tuple(q[2:6]) for q in parts]
+            return members, told
         self.notes.append("%s lies in %s of %s: %d studs %g × %g m, %d parts; it does not follow when the wall changes" % (
             self.element_label(whole), where, self.element_label(wall), sum(1 for p in parts if p[0] == "STUD"), thick, round(width, 6), len(parts)))
         self.notes.extend(notes)
         self.lie_within(whole, wall)
+
+    @staticmethod
+    def under_lines(side, lines):
+        """An outline (shapely) as far up as the lowest of the lines, (height over x = 0, slope), goes."""
+        from shapely.geometry import Polygon
+        x0, z0, x1, _ = side.bounds
+        for c, g in lines:
+            a, b = x0 - 1.0, x1 + 1.0
+            low = min(z0, c + g * a, c + g * b) - 1.0
+            side = side.intersection(Polygon([(a, low), (b, low), (b, c + g * b), (a, c + g * a)]))
+        return side
+
+    @classmethod
+    def frame_side(cls, part, thick, start):
+        """The outline (shapely) of a part of frame_wall's layout seen from the side; thick is a stud's thickness and start what slants at the wall's start."""
+        from shapely.geometry import Polygon, box
+        kind, _, a, b, z0, z1, cuts, way = part
+        if kind == "STUD":
+            half = 0.0 if way is None else thick * math.hypot(1.0, way) / 2.0
+            stud = box(a, z0, b, z1) if way is None else Polygon([(a + way * z + k * half, z) for z, k in ((z0, -1.0), (z0, 1.0), (z1, 1.0), (z1, -1.0))])
+            return cls.under_lines(stud, cuts)
+        rise = cuts[0][1] * (b - a) if cuts else 0.0
+        out = Polygon([(a, z0), (b, z0 + rise), (b, z1 + rise), (a, z1)])
+        for w in way or ():  # cut along a slanting end
+            low, high = out.bounds[1] - 1.0, out.bounds[3] + 1.0
+            far = out.bounds[2] + 10.0 if w is start else out.bounds[0] - 10.0
+            out = out.intersection(Polygon([(w[0] + w[1] * low, low), (far, low), (far, high), (w[0] + w[1] * high, high)]))
+        return out
 
     def lie_within(self, whole, wall):
         """What is drawn of its own within a wall's body told apart from it (1.132.0): an IfcRelInterferesElements whose ImpliedOrder TRUE says that
@@ -20648,11 +20695,7 @@ class _LayerParts:
         if usage is None or usage.LayerSetDirection != "AXIS2":
             raise DataspatiumError("wall %s has no layers across it to build up: give it a type with layers first (define_type, then edit_element with type)" % label)
         form = self.wall_form(wall)
-        if form is not None and (form["roofs"] or form["ends"]):
-            raise DataspatiumError("wall %s is cut by a roof or at a slant, and only walls with a level top are built up in parts so far" % label)
-        framed, bent = [n for n, r in rules.items() if r["as"] == "frame"], form is not None and form["arc"] is not None
-        if form is not None and (form["slant"] or bent) and framed:
-            raise DataspatiumError("layer %d: wall %s %s, and the studs of a frame are laid in upright straight walls only so far; give the layer as solid or insulation" % (framed[0], label, "is curved" if bent else "leans"))
+        bent = form is not None and form["arc"] is not None
         f, s = None if bent else self.wall_frame(wall), self.scale
         if bent:
             if self.container(wall) is None or not self.movable(wall):
@@ -20704,8 +20747,6 @@ class _LayerParts:
         import ifcopenshell.guid
         wall, form, s = plan["wall"], plan["form"], self.scale
         label, near, count, bare = self.element_label(wall), 1e-6, {}, []
-        z0, z1 = form["base"], form["base"] + form["height"]
-        at = lambda faces, y: faces[0] + (faces[1] - faces[0]) * (y - form["y0"]) / (form["y1"] - form["y0"])  # noqa: E731
         made = []
         for n, layer, ya, yb in plan["bands"]:
             air = str(getattr(layer, "IsVentilated", None)) in ("True", "1") or layer.Material is None
@@ -20719,32 +20760,22 @@ class _LayerParts:
             if layer.Material is None and not (kind == "frame" and rule.get("material")):
                 raise DataspatiumError("layer %d of wall %s has no material, so nothing can be made of it: give as none" % (n, label))
             title = (_ifc_text(getattr(layer, "Name", None)) or (_ifc_text(layer.Material.Name) if layer.Material is not None else "") or "Layer %d" % n)[:self.IFC_TEXT]
-            low, high = (at(form["lo"], ya), at(form["lo"], yb)), (at(form["hi"], ya), at(form["hi"], yb))
             if kind == "frame":
                 count_side = len(plan["bands"]) + 1 - n if plan["back"] else n
-                members, layout = self.frame_wall(dict({k: rule.get(k) for k in ("spacing", "thickness", "top_plates", "header")}, id=wall.id(), layer=count_side), into=True)
+                members, laid = self.frame_wall(dict({k: rule.get(k) for k in ("spacing", "thickness", "top_plates", "header")}, id=wall.id(), layer=count_side), into=True)
                 name = str(rule.get("material") or "").strip()[:255]
                 own = self.named_material(name, None if self.m.schema == "IFC2X3" else str(rule.get("material_category") or "").strip().lower() or None) if name else layer.Material
                 self.associate(members[0], own).RelatedObjects = members
                 made += members
                 count["studs, plates and headers"] = count.get("studs, plates and headers", 0) + len(members)
                 if rule.get("fill"):
-                    bays = self.frame_bays(wall, layout, ya, yb, z0, z1)
-                    if bays:
-                        solids = [self.across_solid(p, ya, yb) for p in bays]
+                    solids = self.frame_bays(wall, form, laid, ya, yb)
+                    if solids:
                         made.append(self.layer_part(wall, "insulation", title, layer.Material, solids))
                         count["insulation"] = count.get("insulation", 0) + 1
                 continue
-            bent = form["arc"] is not None
-            for i, piece in enumerate(self.ring_strips(self.layer_ring(form["arc"], ya, yb), rule.get("width")) if bent else self.layer_strips(low, high, ya, yb, rule.get("width"))):
-                if bent:
-                    solid = self.m.createIfcExtrudedAreaSolid(self.arc_profile(piece), self.axis3(0, 0, z0), self.direction(0, 0, 1), form["height"])
-                elif form["slant"]:
-                    solid = self.leaning_layer(piece, ya, yb, form)
-                elif len(piece) == 2:
-                    solid = self.across_solid([(piece[0], z0), (piece[1], z0), (piece[1], z1), (piece[0], z1)], ya, yb)
-                else:
-                    solid = self.m.createIfcExtrudedAreaSolid(self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.closed(piece)), self.axis3(0, 0, z0), self.direction(0, 0, 1), form["height"])
+            solids = [x for x in (self.layer_solid(form, piece, ya, yb) for piece in self.layer_pieces(form, ya, yb, rule.get("width"))) if x is not None]
+            for i, solid in enumerate(solids):
                 made.append(self.layer_part(wall, kind, title if rule.get("width") is None else "%s %d" % (title[:240], i + 1), layer.Material, [solid]))
                 count[kind] = count.get(kind, 0) + 1
         if not made:
@@ -20761,6 +20792,50 @@ class _LayerParts:
             label, len(made), ", ".join("%d %s" % (v, k) for k, v in count.items())))
         if bare:
             self.notes.append("layer %s of wall %s is 0 m thick, so it is no part of its own; the type's layers still say it" % (", ".join(map(str, bare)), label))
+
+    def layer_pieces(self, form, ya, yb, width):
+        """The plan of a layer whole or in sheets of `width` metres: arcs (ring_strips) in a curved wall, else as layer_strips gives them."""
+        if form["arc"] is not None:
+            return self.ring_strips(self.layer_ring(form["arc"], ya, yb), width)
+        at = lambda faces, y: faces[0] + (faces[1] - faces[0]) * (y - form["y0"]) / (form["y1"] - form["y0"])  # noqa: E731
+        return self.layer_strips((at(form["lo"], ya), at(form["lo"], yb)), (at(form["hi"], ya), at(form["hi"], yb)), ya, yb, width)
+
+    def layer_solid(self, form, piece, ya, yb):
+        """The solid of a piece of a layer (layer_pieces) from the wall's foot to its top, as the wall's own body is drawn, under its roof and within its slanting ends (1.155.0): an
+        outline across the wall where the planes run straight across, else cut by the planes that reach it. None when they leave nothing of it."""
+        z0, z1, s = form["base"], form["base"] + form["height"], self.scale
+        arc, slant = form["arc"], form["slant"]
+        if arc is not None:
+            around = lambda r, v: (arc["c"][0] + r * math.cos(arc["a0"] + arc["sign"] * v), arc["c"][1] + r * math.sin(arc["a0"] + arc["sign"] * v))  # noqa: E731
+            foot = [around(piece[f], piece["from"][k] + (piece["to"][k] - piece["from"][k]) * i / 48.0) for k, f in enumerate(("right", "left")) for i in range(49)]
+        else:
+            foot = [(piece[0], ya), (piece[1], ya), (piece[1], yb), (piece[0], yb)] if len(piece) == 2 else piece
+        points = [(x, y + (z - z0) * math.tan(slant), z) for x, y in foot for z in (z0, z1)]
+        off = lambda q, n, p: sum(n[k] * (p[k] - q[k]) for k in range(3))  # noqa: E731  how far a point lies on the side that the plane keeps
+        cuts, tiny = [], self.u(1e-5)
+        for q, n, flag in [(q, n, True) for q, n in form["ends"]] + [(q, [-c for c in n], False) for q, n in form["roofs"]]:
+            far = [off(q, n, p) for p in points]
+            if max(far) <= tiny:
+                return None
+            if min(far) < -tiny:
+                cuts.append((q, n, flag))
+        if arc is not None:
+            solid = self.m.createIfcExtrudedAreaSolid(self.arc_profile(piece), self.axis3(0, 0, z0), self.direction(0, 0, 1), form["height"])
+        elif slant:
+            solid = self.leaning_layer(piece, ya, yb, form)
+        elif len(piece) == 2 and all(abs(n[1]) < 1e-9 for _, n, _ in cuts):
+            from shapely.geometry import Polygon
+            side = [(piece[0], z0), (piece[1], z0), (piece[1], z1), (piece[0], z1)]
+            for q, n, _ in cuts:
+                side = _cs_plan_side(side, (q[0], q[2]), (n[0], n[2]))
+            if len(side) < 3 or Polygon(side).area * s * s < 1e-6:
+                return None
+            return self.across_solid(side, ya, yb)
+        elif len(piece) == 2:
+            solid = self.across_solid([(piece[0], z0), (piece[1], z0), (piece[1], z1), (piece[0], z1)], ya, yb)
+        else:
+            solid = self.m.createIfcExtrudedAreaSolid(self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.closed(piece)), self.axis3(0, 0, z0), self.direction(0, 0, 1), form["height"])
+        return self.cut_by_planes(solid, [(q, n if flag else [-c for c in n], flag) for q, n, flag in cuts])
 
     def layer_strips(self, low, high, ya, yb, width):
         """A layer's plan along the wall, whole or in sheets of `width` (metres): (x from, x to) of one that is square, else its corners (x, y); file units."""
@@ -20784,15 +20859,19 @@ class _LayerParts:
                 out.append([(round(x, 9), round(y, 9)) for x, y in list(orient(cut).exterior.coords)[:-1]])
         return out
 
-    def across_solid(self, corners, ya, yb):
-        """An outline (x, z) in a wall's coordinates extruded across it from the face yb to ya, file units: a rectangle's an IfcRectangleProfileDef."""
+    def across_solid(self, corners, ya, yb, frame=None):
+        """An outline (x, z) in a wall's coordinates, or in those of a frame that leans in it, extruded across it from the face yb to ya, file units: a rectangle's an
+        IfcRectangleProfileDef."""
         xs, zs = sorted({round(p[0], 6) for p in corners}), sorted({round(p[1], 6) for p in corners})
         if len(corners) == 4 and len(xs) == 2 and len(zs) == 2:
             a, b, c, d = [round(f(p[k] for p in corners), 9) for k, f in ((0, min), (0, max), (1, min), (1, max))]
             profile = self.m.createIfcRectangleProfileDef("AREA", None, self.m.createIfcAxis2Placement2D(self.point(round((a + b) / 2.0, 9), round((c + d) / 2.0, 9)), None), round(b - a, 9), round(d - c, 9))
         else:
             profile = self.m.createIfcArbitraryClosedProfileDef("AREA", None, self.closed(corners))
-        position = self.m.createIfcAxis2Placement3D(self.point(0.0, round(yb, 9) + 0.0, 0.0), self.direction(0.0, -1.0, 0.0), self.direction(1.0, 0.0, 0.0))
+        if frame is None:
+            position = self.m.createIfcAxis2Placement3D(self.point(0.0, round(yb, 9) + 0.0, 0.0), self.direction(0.0, -1.0, 0.0), self.direction(1.0, 0.0, 0.0))
+        else:
+            position = self.placement_of(_cs_compose(frame, [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0], [0.0, yb, 0.0]]), False)
         return self.m.createIfcExtrudedAreaSolid(profile, position, self.direction(0, 0, 1), round(yb - ya, 9))
 
     def leaning_layer(self, piece, ya, yb, form):
@@ -20805,25 +20884,35 @@ class _LayerParts:
         sin, cos = math.sin(form["slant"]), math.cos(form["slant"])
         return self.m.createIfcExtrudedAreaSolid(profile, self.axis3(0, 0, form["base"]), self.direction(0.0, round(sin, 12), round(cos, 12)), round(form["height"] / cos, 9))
 
-    def frame_bays(self, wall, layout, ya, yb, z0, z1):
-        """The outlines (x, z), file units, that the members of a frame (frame_wall's layout, metres) leave free in the layer they lie in, less the wall's openings."""
+    def frame_bays(self, wall, form, laid, ya, yb):
+        """The solids of what fills the bays that the members of a frame (frame_wall's told) leave free in the layer they lie in, less the wall's openings."""
+        from shapely.affinity import scale
         from shapely.geometry import box
         from shapely.geometry.polygon import orient
         from shapely.ops import unary_union
-        r = lambda v: round(self.u(v), 9)  # noqa: E731
-        taken = [box(r(a), r(b0), r(b), r(b1)) for _, a, b, b0, b1 in layout]
-        for o, side, y in self.openings_across(wall):
-            if y is None or min(y[1], yb) - max(y[0], ya) > self.u(1e-4):
-                taken.append(side)
-        free = box(r(min(p[1] for p in layout)), round(z0, 9), r(max(p[2] for p in layout)), round(z1, 9)).difference(unary_union(taken))
+        big = lambda p: scale(p, self.u(1.0), self.u(1.0), origin=(0.0, 0.0))  # noqa: E731
+        taken = [big(p) for p in laid["sides"]]
+        if form["slant"] or form["arc"] is not None:
+            taken += [big(box(h[0], h[2], h[1], h[3])) for h in laid["holes"] if h[1] > h[0] and h[3] > h[2]]
+        else:
+            taken += [side for _, side, y in self.openings_across(wall) if y is None or min(y[1], yb) - max(y[0], ya) > self.u(1e-4)]
+        r = lambda p: [(round(x, 6), round(z, 6)) for x, z in list(p.exterior.coords)[:-1]]  # noqa: E731
+        free = big(laid["region"]).difference(unary_union(taken))
         out = []
         for p in getattr(free, "geoms", [free]):
             p = p.buffer(-self.u(0.002), join_style=2).buffer(self.u(0.002), join_style=2)  # slivers between members go
-            for q in getattr(p, "geoms", [p]):
-                if q.geom_type == "Polygon" and not q.is_empty:
-                    q = orient(q.simplify(self.u(1e-6)))
-                    out.append([(round(x, 6), round(z, 6)) for x, z in list(q.exterior.coords)[:-1]])
-        return sorted(out)
+            out += [r(orient(q.simplify(self.u(1e-6)))) for q in getattr(p, "geoms", [p]) if q.geom_type == "Polygon" and not q.is_empty]
+        out, curve = sorted(out), laid["curve"]
+        if curve is None:
+            y0, y1 = (ya, yb) if laid["frame"] is None else (self.u(laid["y0"]), self.u(laid["y0"] + laid["width"]))
+            return [self.across_solid(p, y0, y1, laid["frame"]) for p in out]
+        solids, radius = [], lambda y: curve["r"] - curve["sign"] * self.u(y)  # noqa: E731
+        for p in out:  # between the studs of a curved wall a bay is a piece of its ring, and all its corners are square
+            (x0, x1), (z0, z1) = [(min(c), max(c)) for c in zip(*p)]
+            turn = [v * self.scale / curve["face"] for v in (x0, x1)]
+            piece = dict(curve, right=radius(laid["y0"]), left=radius(laid["y0"] + laid["width"]), **{"from": (turn[0],) * 2, "to": (turn[1],) * 2})
+            solids.append(self.m.createIfcExtrudedAreaSolid(self.arc_profile(piece), self.axis3(0, 0, z0), self.direction(0, 0, 1), round(z1 - z0, 9)))
+        return solids
 
     def openings_across(self, wall):
         """[(opening, its side (shapely, x and z in the wall's coordinates, file units), (y from, y to) of a recess or None)]; an opening the app cannot read has no side."""
@@ -20853,6 +20942,8 @@ class _LayerParts:
             self.predefined(e, value)
         e.ObjectPlacement = self.placement(wall.ObjectPlacement, 0, 0, 0)
         e.Representation = self.shape(*solids)
+        if any(x.is_a("IfcBooleanResult") for x in solids):  # cut by a roof or a slanting end
+            e.Representation.Representations[0].RepresentationType = "Clipping"
         self.associate(e, material)
         self.register(e, self.container(wall), ref=False)
         return e
@@ -20880,7 +20971,7 @@ class _LayerParts:
             rel.RelatedObjects = list(rel.RelatedObjects or ()) + [wall]
 
     def keep_form(self, plan):
-        """The wall's Body and layer set usage gone, and its form kept in a FootPrint and a Box, or for a wall that leans or curves its solid in Reference."""
+        """The wall's Body and layer set usage gone, and its form kept in a FootPrint and a Box, or for a wall that leans, curves or is cut by a roof or a slanting end its solid in Reference."""
         import ifcopenshell.api.geometry
         import ifcopenshell.util.element as el
         wall, form, usage = plan["wall"], plan["form"], plan["usage"]
@@ -20897,7 +20988,7 @@ class _LayerParts:
         else:
             foot = self.m.createIfcPolyline(pts + pts[:1])
         foot = self.m.createIfcShapeRepresentation(self.footprint_context(), "FootPrint", "Curve2D", [foot])
-        x0, x1, own = min(form["lo"]), max(form["hi"]), bool(form["slant"]) or arc is not None
+        x0, x1, own = min(form["lo"]), max(form["hi"]), bool(form["slant"] or form["roofs"] or form["ends"]) or arc is not None
         if own:
             kept = form["rep"]
             for i in kept.Items:
@@ -21026,6 +21117,26 @@ class _LayerParts:
             values.update({"Perimeter": ("length", 2.0 * (area / wide + b - a) * s), "GrossVolume": ("volume", volume), "NetVolume": ("volume", volume - taken)})
         return ("Qto_PlateBaseQuantities" if e.is_a("IfcPlate") else "Qto_CoveringBaseQuantities", values if net else {k: v for k, v in values.items() if not k.startswith("Net")})
 
+    def cut_part_quantities(self, e, wall, form):
+        """built_quantities for a sheet or a covering that a roof or a slanting end cuts (1.155.0): its volume as the geometry kernel makes it, and its area that over its thickness."""
+        back = _cs_invert(_cs_placement(wall.ObjectPlacement))
+        at = [_cs_at(back, [c / self.scale for c in q]) for q in self.world_points(e)]
+        if form["arc"] is not None:
+            across = [form["arc"]["sign"] * (form["arc"]["r"] - math.dist(p[:2], form["arc"]["c"])) for p in at]
+        else:
+            across = [(p[1] - (p[2] - form["base"]) * math.tan(form["slant"])) * math.cos(form["slant"]) for p in at]
+        thick, gross, net = (max(across) - min(across)) * self.scale if across else 0.0, _view_volume(e, True), _view_volume(e, False)
+        if not gross or thick <= 0.0:
+            return None
+        values = {"Width": ("length", thick), "GrossArea": ("area", gross / thick)}
+        if e.is_a("IfcPlate"):
+            values["GrossVolume"] = ("volume", gross)
+        if net:
+            values["NetArea"] = ("area", net / thick)
+            if e.is_a("IfcPlate"):
+                values["NetVolume"] = ("volume", net)
+        return ("Qto_PlateBaseQuantities" if e.is_a("IfcPlate") else "Qto_CoveringBaseQuantities", values)
+
     def built_quantities(self, e):
         """(the set's name, base_quantities' values) of a part of a built-up wall, net of what the wall's openings take of it; None for another element."""
         if not (e.is_a("IfcPlate") or e.is_a("IfcCovering") or e.is_a("IfcMember") or e.is_a("IfcBeam")):
@@ -21036,6 +21147,8 @@ class _LayerParts:
         form = self.kept_form(wall) if wall is not None and wall.is_a("IfcWall") else None
         if form is None:
             return None
+        if (e.is_a("IfcPlate") or e.is_a("IfcCovering")) and any(i.is_a("IfcBooleanResult") for r in e.Representation.Representations if r.RepresentationIdentifier == "Body" for i in r.Items):
+            return self.cut_part_quantities(e, wall, form)
         if form["arc"] is not None:
             return self.ring_quantities(e, wall, form)
         solids = self.part_solids(e, wall)
@@ -21114,13 +21227,8 @@ class _LayerParts:
         W = _cs_invert(_cs_placement(wall.ObjectPlacement))
         x0, x1 = min(form["lo"]) - near, max(form["hi"]) + near
         for p in self.direct_parts(wall):
-            pts = [_cs_at(W, [c / s for c in q]) for q in self.world_points(p)]
-            if arc is not None:  # as it would lie along the wall if that were straight
-                turn, mid = math.atan2, (sum(arc["from"]) + sum(arc["to"])) / 4.0
-                pts = [((((arc["sign"] * (turn(y - arc["c"][1], x - arc["c"][0]) - arc["a0"]) - mid + math.pi) % (2.0 * math.pi)) - math.pi + mid) * arc["r"],
-                        arc["sign"] * (arc["r"] - math.dist((x, y), arc["c"])), z) for x, y, z in pts]
-            else:
-                pts = [(x, y - (z - form["base"]) * math.tan(form["slant"]), z) for x, y, z in pts]  # as it would stand if the wall did
+            told = [_cs_at(W, [c / s for c in q]) for q in self.part_corners(p)]
+            pts = [self.unrolled(q, arc, arc["r"]) for q in told] if arc is not None else [(x, y - (z - form["base"]) * math.tan(form["slant"]), z) for x, y, z in told]  # as it would lie if the wall were straight and stood
             box = [(min(c), max(c)) for c in zip(*pts)] if pts else None
             if box is None or box[0][0] < x0 or box[0][1] > x1 or box[1][0] < form["y0"] - near or box[1][1] > form["y1"] + near or box[2][0] < form["base"] - near or box[2][1] > form["base"] + form["height"] + near:
                 self.not_within(p, box, form, lost)
@@ -21133,20 +21241,21 @@ class _LayerParts:
             elif what:
                 lost.append("%s of %s" % (", ".join(what), self.full_label(p)))
             if n is not None:
-                held.setdefault(n, []).append((p, box))
+                held.setdefault(n, []).append((p, box, told))
         studs = set()
         for n, layer, ya, yb in bands:
             parts = held.get(n) or []
-            frame = [(p, b) for p, b in parts if p.is_a("IfcMember") or p.is_a("IfcBeam")]
-            if frame and (form["slant"] or arc is not None):
-                lost.append("the frame of wall %s in layer %d (%s), which the layers do not say" % (label, n, self.count_of(len(frame), "part")))
-            elif frame and not self.frame_as_laid(wall, form, frame, ya, yb):
+            frame = [(p, told) for p, _, told in parts if p.is_a("IfcMember") or p.is_a("IfcBeam")]
+            if frame and not self.frame_as_laid(wall, form, frame, ya, yb):
                 lost.append("the frame of wall %s in layer %d (%s), which is not as the rules lay it" % (label, n, self.count_of(len(frame), "part")))
-            odd = [p for p, _ in parts if (p, _) not in frame and el.get_material(p, should_inherit=False) != layer.Material]
+            rest = [p for p, _, _ in parts if not (p.is_a("IfcMember") or p.is_a("IfcBeam"))]
+            odd = [p for p in rest if el.get_material(p, should_inherit=False) != layer.Material]
             studs |= {m.Name for m in (el.get_material(p, should_inherit=False) for p, _ in frame) if m is not None and m != layer.Material and m.is_a("IfcMaterial")}
             lost += ["the material of %s" % self.full_label(p) for p in odd]
-            rest = [p for p, _ in parts if (p, _) not in frame]
-            if rest and arc is not None:
+            if rest and (form["roofs"] or form["ends"]):
+                if not frame and not self.fills_layer(form, rest, ya, yb):
+                    lost.append("the parts of layer %d of wall %s, which do not fill the layer as it was built" % (n, label))
+            elif rest and not frame and arc is not None:
                 solids, full = [x for p in rest for x in (self.ring_solids(p, wall, arc) or [None])], self.arc_area(self.layer_ring(arc, ya, yb)) * form["height"]
                 if None in solids or abs(sum(self.arc_area(r) * (b - a) for r, a, b in solids) - full) > 0.001 * full:
                     lost.append("the parts of layer %d of wall %s, which do not fill the layer as it was built" % (n, label))
@@ -21190,32 +21299,81 @@ class _LayerParts:
             out.append("description or tag")
         return out
 
-    def frame_as_laid(self, wall, form, frame, ya, yb):
-        """Whether the members in a layer stand as frame_wall lays them with some spacing."""
-        s = self.scale
-        have = sorted(tuple(round(v * s, 3) for v in (b[0][0], b[0][1], b[2][0], b[2][1])) for _, b in frame)
-        kind = lambda p: str(getattr(p, "PredefinedType", None) or getattr(p, "ObjectType", None) or "")  # noqa: E731
-        studs = sorted((b for p, b in frame if kind(p) == "STUD"), key=lambda b: b[0][0])
-        if not studs or any(abs(b[1][0] - ya) > self.u(0.001) or abs(b[1][1] - yb) > self.u(0.001) for _, b in frame):
+    @staticmethod
+    def unrolled(q, arc, radius):
+        """A point in a curved wall's coordinates as (how far along it lies at a radius, y to the left of the Axis, z), file units."""
+        mid = (sum(arc["from"]) + sum(arc["to"])) / 4.0
+        a = arc["sign"] * (math.atan2(q[1] - arc["c"][1], q[0] - arc["c"][0]) - arc["a0"])
+        return ((a - mid + math.pi) % (2.0 * math.pi) - math.pi + mid) * radius, arc["sign"] * (arc["r"] - math.dist(q[:2], arc["c"])), q[2]
+
+    def part_corners(self, p):
+        """world_points of a part, or for one that planes cut the corners that the geometry kernel gives it without its openings, metres."""
+        reps = [r for r in (p.Representation.Representations if getattr(p, "Representation", None) is not None else ()) if r.RepresentationIdentifier == "Body"]
+        if not any(i.is_a("IfcBooleanResult") for r in reps for i in r.Items):
+            return self.world_points(p)
+        got = _uncut_corners(p)
+        at = _cs_placement(p.ObjectPlacement)
+        return [[c * self.scale for c in _cs_at(at, [v / self.scale for v in q])] for q in got] if got else self.world_points(p)
+
+    def fills_layer(self, form, parts, ya, yb):
+        """Whether the parts of a layer that a roof or a slanting end cuts are together as much as the layer drawn anew (1.155.0)."""
+        import ifcopenshell.geom
+        settings, drawn = ifcopenshell.geom.settings(), []
+
+        def volume(item):
+            made = ifcopenshell.geom.create_shape(settings, item)
+            return _plain_volume(getattr(made, "geometry", made))
+        try:
+            drawn = [x for x in (self.layer_solid(form, piece, ya, yb) for piece in self.layer_pieces(form, ya, yb, None)) if x is not None]
+            full = sum(volume(x) for x in drawn)
+            have = sum(volume(i) for p in parts for r in p.Representation.Representations if r.RepresentationIdentifier == "Body" for i in r.Items)
+        except RuntimeError:
             return False
-        thick = round((studs[0][0][1] - studs[0][0][0]) * s, 6)
-        x0, x1 = studs[0][0][0] * s, max(b[0][1] for b in studs) * s
-        corner = [b[0][0] * s for p, b in frame if kind(p) == "STUD" and _ifc_text(p.Name) == "Corner stud"]
-        top = max(b[2][1] for _, b in frame)
-        tops = len({round(b[2][0] * s, 3) for p, b in frame if kind(p) == "PLATE" and b[2][0] > top - self.u(2.0 * thick) - self.u(0.001)})
-        heads = [(b[2][1] - b[2][0]) * s for p, b in frame if kind(p) == "LINTEL"]
-        ways = [spacing for spacing in dict.fromkeys(round((b[0][0] * s - x0 + thick / 2.0) / n, 4) for n in range(1, 40) for b in studs[1:]) if 2.0 * thick <= spacing <= 5.0][:400]
-        width = (form["y1"] - form["y0"]) * s
-        f = {"form": dict(form, roofs=[], ends=[]), "line": [[form["lo"][0], 0.0], [form["hi"][0], 0.0]], "off": (form["y0"] + form["y1"]) / 2.0, "slant": 0.0, "storey": self.container(wall),
-             "base": form["base"], "width": width, "thickness": width, "height": form["height"] * s}
+        finally:
+            for x in drawn:
+                self.drop(x)
+        return abs(have - full) <= 0.001 * full
+
+    def frame_as_laid(self, wall, form, frame, ya, yb):
+        """Whether the members in a layer stand as frame_wall lays them with some spacing; frame is [(member, its corners in the wall's coordinates, file units)]."""
+        s, arc, slant = self.scale, form["arc"], form["slant"]
+        kind = lambda p: str(getattr(p, "PredefinedType", None) or getattr(p, "ObjectType", None) or "")  # noqa: E731
+        cos = math.cos(slant)
+        width = abs(arc["left"] - arc["right"]) if arc is not None else form["y1"] - form["y0"]
+        f = {"form": form, "line": [[form["lo"][0], 0.0], [form["hi"][0], 0.0]], "off": (form["y0"] + form["y1"]) / 2.0, "slant": slant, "storey": self.container(wall),
+             "base": form["base"], "width": width * s, "thickness": width * s * cos, "height": form["height"] * s}
+        y0, wide = (form["y0"] + (ya - form["y0"]) * cos) * s, (yb - ya) * cos * s
+        if arc is not None:
+            face = min(arc["r"] - arc["sign"] * y for y in (ya, yb))
+            turn, step = (lambda q: self.unrolled(q, arc, face)), (arc["r"] - arc["sign"] * (ya + yb) / 2.0) / face
+            f["line"] = [[0.0, 0.0], [1.0, 0.0]]
+        else:
+            back, step = _cs_invert(self.lean_frame(slant)), 1.0
+            turn = lambda q: _cs_at(back, q)  # noqa: E731
+        boxes = [(p, [(min(c) * s, max(c) * s) for c in zip(*[turn(q) for q in corners])]) for p, corners in frame]  # as the frame has them, in metres
+        have = sorted(tuple(round(v, 3) for v in b[0] + b[2]) for _, b in boxes)
+        studs = sorted((b for p, b in boxes if kind(p) == "STUD" and _ifc_text(p.Name) != "End stud"), key=lambda b: b[0][0])
+        if not studs:
+            return False
+        thick = round(studs[0][0][1] - studs[0][0][0], 6 if arc is None else 4)
+        x0, x1 = studs[0][0][0], max(b[0][1] for b in studs)
+        corner = [b[0][0] for p, b in boxes if kind(p) == "STUD" and _ifc_text(p.Name) == "Corner stud"]
+        top = max(b[2][1] for _, b in boxes)
+        tops = len({round(b[2][0], 3) for p, b in boxes if kind(p) == "PLATE" and b[2][0] > top - 2.0 * thick - 0.001})
+        heads = [b[2][1] - b[2][0] for p, b in boxes if kind(p) == "LINTEL"]
+        ways = [spacing for spacing in dict.fromkeys(round((b[0][0] - x0 + thick / 2.0) / n * step, 4) for n in range(1, 40) for b in studs[1:]) if 2.0 * thick <= spacing <= 5.0][:400]
         for spacing in ways + [5.0]:
-            op = {"id": wall.id(), "spacing": spacing, "thickness": thick, "top_plates": max(1, min(2, tops)), "header": max(heads) if heads else None}
-            try:
-                laid = self.frame_wall(op, dry=(f, ya * s, (yb - ya) * s, (x0, x1, corner)))
-            except DataspatiumError:
-                continue
-            if len(laid) == len(have) and all(max(abs(a - b) for a, b in zip(p, q)) <= 0.0021 for p, q in zip(sorted(tuple(round(v, 3) for v in q[1:]) for q in laid), have)):
-                return True
+            for count in (1, 2) if form["roofs"] else (max(1, min(2, tops)),):
+                op = {"id": wall.id(), "spacing": spacing, "thickness": thick, "top_plates": count, "header": max(heads) if heads else None}
+                try:
+                    laid = self.frame_wall(op, dry=(f, y0, wide, (x0, x1, corner)))
+                except DataspatiumError:
+                    continue
+                if any(abs(b[1][0] - laid["y0"]) > 0.001 or abs(b[1][1] - laid["y0"] - laid["width"]) > 0.001 for _, b in boxes):
+                    return False
+                rows = sorted((round(a, 3), round(b, 3), round(c, 3), round(d, 3)) for a, c, b, d in (q.bounds for q in laid["sides"]))
+                if len(rows) == len(have) and all(max(abs(a - b) for a, b in zip(p, q)) <= 0.0021 for p, q in zip(rows, have)):
+                    return True
         return False
 
     def unbuild(self, plan):
@@ -21224,7 +21382,7 @@ class _LayerParts:
         wall, form, back = plan["wall"], plan["form"], plan["back"]
         label, shape = self.element_label(wall), wall.Representation
         square = all(abs(form[k][0] - form[k][1]) < 1e-9 for k in ("lo", "hi"))
-        if form["slant"] or form["arc"] is not None:
+        if form["slant"] or form["arc"] is not None or form["roofs"] or form["ends"]:
             rep = next(r for r in shape.Representations if r.RepresentationIdentifier == "Reference")
             rep.ContextOfItems, rep.RepresentationIdentifier = self.body(), "Body"
         elif square:
@@ -21347,8 +21505,8 @@ class _TypeSolids:
         """One of set_type_solids' solids read and checked: {item: the one that stays, or None; was: drawn_solid of it; form: as plain_solid tells one, or None for one that
         stays as it is; only: the one size of it that changes, or None; cuts: what is cut out of it, forms too, or None for what is cut out of it now}."""
         what = "solids[%d]" % n
-        if not isinstance(given, dict) or any(k not in self.FORM + ("keep", "cuts") for k in given):
-            raise DataspatiumError("%s must be {keep, %s, cuts}" % (what, ", ".join(self.FORM)))
+        if not isinstance(given, dict) or any(k not in self.FORM + ("keep", "cuts", "edges") for k in given):
+            raise DataspatiumError("%s must be {keep, %s, cuts, edges}" % (what, ", ".join(self.FORM)))
         given = {k: v for k, v in given.items() if v is not None}
         keep, item, was = given.pop("keep", None), None, None
         if keep is not None:
@@ -21365,8 +21523,104 @@ class _TypeSolids:
             if not isinstance(cuts, (list, tuple)) or len(cuts) > LIMITS["max_type_cuts"] or any(not isinstance(c, dict) or any(k not in self.FORM for k in c) for c in cuts):
                 raise DataspatiumError("%s: cuts must be at most %d {%s}" % (what, LIMITS["max_type_cuts"], ", ".join(self.FORM)))
             cuts = [self.form_given({k: v for k, v in c.items() if v is not None}, "%s.cuts[%d]" % (what, i), None, back) for i, c in enumerate(cuts)]
+        edges = given.pop("edges", None)
         form = self.form_given(given, what, was[0] if was is not None else None, back) if given or was is None else None
+        if edges is not None:
+            cuts = (cuts if cuts is not None else was[1] if was is not None else []) + self.edge_cuts(form or was[0], edges, what)
+            if len(cuts) > LIMITS["max_type_cuts"]:
+                raise DataspatiumError("%s: with its edges cut the solid would have %d cuts, at most %d: name fewer of its sides, or an outline of fewer" % (what, len(cuts), LIMITS["max_type_cuts"]))
         return {"item": item, "was": was, "form": form, "only": next(iter(given)) if was is not None and list(given) in (["depth"], ["angle"]) and was[0][next(iter(given))] is not None else None, "cuts": cuts}
+
+    def edge_cuts(self, form, edges, what):
+        """What rounds or bevels the edges between an extruded solid's sides and its two ends, as cuts told like plain_solid's forms (1.155.0): along a straight side a strip of
+        the section between the edge and its rounding, along an arc the same turned about the arc's centre, and in an inner corner turned about the corner."""
+        ways = ("at", "radius", "bevel", "sides", "holes")
+        if not isinstance(edges, (list, tuple)) or not edges or any(not isinstance(e, dict) or any(k not in ways for k in e) for e in edges):
+            raise DataspatiumError("%s: edges must be a list of {%s}" % (what, ", ".join(ways)))
+        if form["axis"] is not None:
+            raise DataspatiumError("%s: a turned solid has no edges across an extrusion: round the corners of its outline instead" % what)
+        from shapely.geometry import Polygon
+        out, taken, over = [], [], 1e-4  # over: how far a cut goes on past what it cuts, metres
+        for n, e in enumerate(edges):
+            here = "%s.edges[%d]" % (what, n)
+            at = e.get("at") or "end"
+            if at not in ("start", "end", "both"):
+                raise DataspatiumError("%s: at must be end (where the extrusion ends), start (the outline's own plane) or both" % here)
+            if (e.get("radius") is None) == (e.get("bevel") is None):
+                raise DataspatiumError("%s: give radius, for a rounded edge, or bevel, for one cut at 45 degrees, one of the two" % here)
+            size = _cs_num(e, "radius" if e.get("radius") is not None else "bevel", positive=True)
+            if e.get("holes") not in (None, True, False):
+                raise DataspatiumError("%s: holes is true (the edges round the holes too), false or null" % here)
+            count, sides = len(form["rings"][0]), e.get("sides")
+            if sides is not None and (not isinstance(sides, (list, tuple)) or not sides or any(isinstance(k, bool) or not isinstance(k, int) or not 0 <= k < count for k in sides)):
+                raise DataspatiumError("%s: sides must be numbers of the outline's sides, 0 to %d, side 0 from its first corner to its second" % (here, count - 1))
+            for end in ("start", "end") if at == "both" else (at,):
+                clash = next((k for k in (sides if sides is not None else range(count)) if (end, k) in taken), None)
+                if clash is not None:
+                    raise DataspatiumError("%s: side %d is named twice at the same end" % (here, clash))
+                taken += [(end, k) for k in (sides if sides is not None else range(count))]
+            if size > form["depth"] / (2.0 if at == "both" else 1.0) + 1e-9:
+                raise DataspatiumError("%s: %g m is more than the solid's depth, %g m, has room for" % (here, size, form["depth"]))
+            area = Polygon(_cs_chords(form["rings"][0]), [_cs_chords(h) for h in form["rings"][1:]] if e.get("holes") else [])
+            left = area.buffer(-size, join_style=2)
+            if left.is_empty or left.geom_type != "Polygon":
+                raise DataspatiumError("%s: %g m is more than the outline has room for" % (here, size))
+            for i, ring in enumerate(form["rings"] if e.get("holes") else form["rings"][:1]):
+                named = set(sides) if sides is not None and i == 0 else set(range(len(ring)))
+                ccw = _cs_signed([tuple(c[:2]) for c in _cs_chords(ring)]) > 0
+                if ccw != (i == 0):  # what is solid lies to the left of every side
+                    ring, named = _cs_reversed(ring), {(len(ring) - 2 - k) % len(ring) for k in named}
+                for end in ("start", "end") if at == "both" else (at,):
+                    out += self.ring_edge_cuts(form, ring, named, end, size, e.get("bevel") is None, over)
+        return out
+
+    def ring_edge_cuts(self, form, ring, named, end, size, round_, over):
+        """edge_cuts round one outline, what is solid to its left, at one end of the extrusion."""
+        down = -1.0 if end == "end" else 1.0  # from the end's plane into the solid
+        height = form["depth"] if end == "end" else 0.0
+        mid = size * (1.0 - math.sqrt(0.5))
+        foot = [(size, 0.0, mid, mid) if round_ else (size, 0.0), (0.0, size)]  # in the section: how far in from the side, how far from the end
+        wide, sharp = [(-over, -over), (size, -over)] + foot + [(-over, size)], [(0.0, -over), (size, -over)] + foot
+
+        def cut(origin, inward, section, depth=None, axis=None, angle=None):
+            x, y = [inward[0], inward[1], 0.0], [0.0, 0.0, down]
+            local = [x, y, list(_cs_cross(x, y)), [self.u(origin[0]), self.u(origin[1]), self.u(height)]]
+            return {"plane": _cs_compose(form["plane"], local), "rings": [section], "depth": depth, "axis": axis, "angle": angle}
+        sides, out = _cs_sides(ring), []
+        ways = []  # the directions a side starts and ends in
+        for a, b, arc in sides:
+            if arc is None:
+                d = _cs_unit([b[0] - a[0], b[1] - a[1], 0.0])[:2]
+                ways.append((d, d))
+            else:
+                turn = 1.0 if arc[3] > 0 else -1.0
+                ways.append(tuple((-turn * math.sin(v), turn * math.cos(v)) for v in (arc[2], arc[2] + arc[3])))
+        bend = lambda u, v: math.atan2(u[0] * v[1] - u[1] * v[0], u[0] * v[0] + u[1] * v[1])  # noqa: E731  above 0 at an outer corner
+        for k, (a, b, arc) in enumerate(sides):
+            if k not in named:
+                continue
+            n = (k + 1) % len(sides)
+            if arc is None:
+                (dx, dy), long = ways[k][0], math.dist(a, b)
+                more = []  # an outer corner whose other side stays sharp is cut all the way through it
+                for other, turn in (((k - 1) % len(sides), bend(ways[(k - 1) % len(sides)][1], ways[k][0])), (n, bend(ways[k][1], ways[n][0]))):
+                    more.append(over + (min(size / math.tan(turn), math.dist(*sides[other][:2])) if other not in named and 1e-3 < turn < math.pi / 2.0 else 0.0))
+                p = (a[0] - dx * more[0], a[1] - dy * more[0]) if end == "start" else (b[0] + dx * more[1], b[1] + dy * more[1])
+                out.append(cut(p, (-dy, dx), wide, depth=long + sum(more)))
+            else:
+                c, radius, a0, sweep = arc
+                turn, slack = 1.0 if sweep > 0 else -1.0, over / radius
+                if turn > 0 and size > radius - 1e-9:
+                    raise DataspatiumError("an arc of the outline has the radius %g m, too small for its edge to be cut %g m in" % (radius, size))
+                a1 = a0 - turn * slack
+                way = (0.0, down * turn)  # the plane's y goes down from the end, and the turning goes the way the arc does
+                out.append(cut((c[0] + radius * math.cos(a1), c[1] + radius * math.sin(a1)), (-turn * math.cos(a1), -turn * math.sin(a1)), wide,
+                               axis=((turn * radius, 0.0), way), angle=min(360.0, math.degrees(abs(sweep) + 2.0 * slack))))
+            corner = bend(ways[k][1], ways[n][0])
+            if corner < -1e-6 and n in named:  # an inner corner: about it, from the one side to the other
+                dx, dy = ways[k][1]
+                out.append(cut(b, (-dy, dx), sharp, axis=((0.0, 0.0), (0.0, -down)), angle=math.degrees(-corner)))
+        return out
 
     def form_given(self, given, what, now, back):
         """What draws a solid or a cut, checked, with what is not given as it is now (plain_solid's form, or None for a new one)."""
@@ -22080,7 +22334,17 @@ class _SlabParts:
         return e is not None and e.is_a("IfcSlab") and _cs_kept_slab(e) is not None
 
     def slab_solid(self, slab, item):
-        """How a slab's solid lies: its axes in the slab's coordinates, its extrusion as a unit vector there and in the profile's, and its thickness at right angles."""
+        """How a slab's solid lies: its axes in the slab's coordinates, its extrusion as a unit vector there and in the profile's, and its thickness at right angles. One
+        that falls toward drains (falls_body), with an underside parallel to its top, is told as if it were level and drawn down from the height of its edges, with tops: the
+        height of its top at each corner (1.155.0)."""
+        if item.is_a("IfcFacetedBrep"):
+            f, down = self.falls_body(slab), [0.0, 0.0, -1.0]
+            tops = {}
+            for q in (p for face in item.Outer.CfsFaces for b in face.Bounds for p in b.Bound.Polygon):
+                x, y, z = (float(c) for c in q.Coordinates)
+                tops[x, y] = max(z, tops.get((x, y), z))
+            return {"slab": slab, "item": item, "A": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, f["z"]]], "d": down, "way": down, "depth": f["thickness"], "thick": f["thickness"],
+                    "level": True, "tops": tops, "rings": [[p[:2] for p in list(f["outline"].exterior.coords)[:-1]]] + [[tuple(p[:2]) for p in h] for h in f["holes"]]}
         A, d = _cs_axes(item.Position), _cs_unit([float(c) for c in item.ExtrudedDirection.DirectionRatios])
         return {"slab": slab, "item": item, "A": A, "d": d, "way": _cs_turn(A, d), "depth": float(item.Depth), "thick": float(item.Depth) * abs(d[2]), "level": abs(abs(A[2][2]) - 1.0) < 1e-9}
 
@@ -22099,10 +22363,16 @@ class _SlabParts:
             raise DataspatiumError("slab %s has no layers through it to build up: give it a type with layers first (define_type, then change_type)" % label)
         _, item = self.body_item(slab)
         f = self.slab_plane(slab, refuse=False)
-        why = "falls toward drains" if f is not None and f.get("falls") else "is cut by another element or a plane" if item is not None and item.is_a("IfcBooleanResult") else \
+        falls = self.falls_body(slab) if f is not None and f.get("falls") else None
+        if falls is not None:
+            odd = next((n for n, r in rules.items() if r["as"] == "frame" or r.get("width") is not None), None)
+            if odd is not None:
+                raise DataspatiumError("layer %d: slab %s falls toward drains, so its layers bend along the lines between them, where no joist and no sheet of a width is laid: give the layer whole, "
+                                       "as sheet, insulation, membrane, cladding or solid" % (odd, label))
+        why = "falls toward drains and has a level underside, so that its layers are not of one thickness" if falls is not None and falls["level"] else None if falls is not None else "is cut by another element or a plane" if item is not None and item.is_a("IfcBooleanResult") else \
             "is not one outline drawn through its thickness" if f is None or item.is_a() != "IfcExtrudedAreaSolid" or not self.slab_rings(item) else None
         if why:
-            raise DataspatiumError("slab %s %s, and only slabs of one outline and one thickness, level or sloping one way, are built up in parts so far" % (label, why))
+            raise DataspatiumError("slab %s %s, and only slabs of one outline and one thickness are built up in parts so far" % (label, why))
         layers = list(usage.ForLayerSet.MaterialLayers or ())
         if max(rules) > len(layers):
             raise DataspatiumError("layer %d: slab %s has %d layers" % (max(rules), label, len(layers)))
@@ -22120,12 +22390,12 @@ class _SlabParts:
         if own is not None and own != usage.ForLayerSet and alike(own) != alike(usage.ForLayerSet):
             raise DataspatiumError("slab %s has other layers than its type %s, which keeps the recipe: change its type first" % (label, self.element_label(t)))
         frames = [(n, r) for n, r in rules.items() if r["as"] == "frame"]
-        if (frames or any(r.get("width") is not None for r in rules.values())) and any(_cs_curved(c) for c in self.slab_rings(item)):
+        if falls is None and (frames or any(r.get("width") is not None for r in rules.values())) and any(_cs_curved(c) for c in self.slab_rings(item)):
             raise DataspatiumError("slab %s has a curved edge, along which joists and sheets of a width are not laid so far: make its layers solid, insulation or whole sheets" % label)
         roof = self.roof_of(slab) is not None or str(getattr(slab, "PredefinedType", None) or getattr(t, "PredefinedType", None) or "") == "ROOF"
         plan = {"slab": slab, "g": g, "f": f, "usage": usage, "type": t, "own": own, "roof": roof, "bands": self.slab_bands(layers, g)}
         plan["laid"] = {n: self.slab_joists(plan, r, next(b for b in plan["bands"] if b[0] == n)) for n, r in frames}
-        plan["along"] = self.joist_way(plan, next((r for _, r in frames if r.get("direction") is not None), {}))
+        plan["along"] = None if falls is not None else self.joist_way(plan, next((r for _, r in frames if r.get("direction") is not None), {}))
         return plan
 
     @staticmethod
@@ -22148,6 +22418,23 @@ class _SlabParts:
             out.append((n, x, 1.0 - to, 1.0 - at) if far else (n, x, at, to))
             at = to
         return out
+
+    def rings_of(self, g):
+        """slab_rings of what slab_solid tells of a slab."""
+        return g["rings"] if "tops" in g else self.slab_rings(g["item"])
+
+    def falls_layer(self, g, a, b):
+        """The solid of a layer of a slab that falls toward drains between two shares of its thickness: the slab's own faces, moved."""
+        made, tops = {}, g["tops"]
+
+        def point(q):
+            x, y, z = (float(c) for c in q.Coordinates)
+            at = (x, y, z >= tops[x, y] - g["depth"] / 2.0)
+            if at not in made:
+                made[at] = self.point(x, y, round(tops[x, y] - g["depth"] * (a if at[2] else b), 9) + 0.0)
+            return made[at]
+        faces = [self.m.createIfcFace([self.m.create_entity(k.is_a(), self.m.createIfcPolyLoop([point(q) for q in k.Bound.Polygon]), k.Orientation) for k in face.Bounds]) for face in g["item"].Outer.CfsFaces]
+        return self.m.createIfcFacetedBrep(self.m.createIfcClosedShell(faces))
 
     def slab_heights(self, g, a, b):
         """The offsets along the profile plane's normal between which a band of a slab lies, file units."""
@@ -22204,17 +22491,17 @@ class _SlabParts:
         if (band[3] - band[2]) * g["thick"] * self.scale < 0.02:
             raise DataspatiumError("layer %d is %g m thick, too thin for a frame" % (band[0], (band[3] - band[2]) * g["thick"] * self.scale))
         cuts = [c[1] for c in self.slab_cuts(plan["slab"], g, plan["f"], band[2], band[3], narrow=True)]
-        out = self.joist_layout(self.slab_area(g["item"]), cuts, self.joist_way(plan, rule), self.u(thick), self.u(spacing))
+        out = self.joist_layout(self.slab_area(g), cuts, self.joist_way(plan, rule), self.u(thick), self.u(spacing))
         if len(out) > self.MAX_FRAME_PARTS:
             raise DataspatiumError("the frame of slab %s would have %d parts, at most %d; space the joists wider or split the slab" % (label, len(out), self.MAX_FRAME_PARTS))
         if not out:
             raise DataspatiumError("slab %s is too narrow for joists %g m thick" % (label, thick))
         return out
 
-    def slab_area(self, item):
+    def slab_area(self, g):
         """A slab's profile, holes and all, as a shapely polygon in its plane, arcs as short chords."""
         from shapely.geometry import Polygon
-        rings = [_cs_chords(r, step=math.radians(1.0)) if _cs_curved(r) else [p[:2] for p in r] for r in self.slab_rings(item)]
+        rings = [_cs_chords(r, step=math.radians(1.0)) if _cs_curved(r) else [p[:2] for p in r] for r in self.rings_of(g)]
         area = Polygon(rings[0], rings[1:])
         return area if area.is_valid else area.buffer(0)
 
@@ -22331,7 +22618,7 @@ class _SlabParts:
         from shapely.geometry import box
         slab, g, s = plan["slab"], plan["g"], self.scale
         label, count, bare, made = self.element_label(slab), {}, [], []
-        area = self.slab_area(g["item"])
+        area = self.slab_area(g)
         many = lambda k, n=1: count.__setitem__(k, count.get(k, 0) + n)  # noqa: E731
         for n, layer, a, b in plan["bands"]:
             air = str(getattr(layer, "IsVentilated", None)) in ("True", "1") or layer.Material is None
@@ -22361,7 +22648,7 @@ class _SlabParts:
                         many("insulation")
                 continue
             if rule.get("width") is None:
-                pieces = [el.copy_deep(self.m, g["item"].SweptArea)]
+                pieces = [None if "tops" in g else el.copy_deep(self.m, g["item"].SweptArea)]
             else:
                 u, step = plan["along"], self.u(_cs_num(rule, "width", positive=True))
                 turned = affine_transform(area, [u[0], u[1], -u[1], u[0], 0.0, 0.0])
@@ -22375,7 +22662,9 @@ class _SlabParts:
                     pieces += [self.slab_profile(affine_transform(p, [u[0], -u[1], u[1], u[0], 0.0, 0.0])) for p in getattr(cut, "geoms", [cut]) if p.geom_type == "Polygon" and p.area * s * s > 1e-6]
             upper = ((a + b) / 2.0 > 0.5) == (g["way"][2] > 0)
             for i, profile in enumerate(pieces):
-                e = self.layer_part(slab, kind, title if rule.get("width") is None else "%s %d" % (title[:240], i + 1), layer.Material, [self.slab_slice(g, a, b, profile)])
+                e = self.layer_part(slab, kind, title if rule.get("width") is None else "%s %d" % (title[:240], i + 1), layer.Material, [self.slab_slice(g, a, b, profile) if profile is not None else self.falls_layer(g, a, b)])
+                if profile is None:
+                    e.Representation.Representations[0].RepresentationType = "Brep"
                 if kind == "cladding":
                     value = self.SLAB_SIDES_AS[(upper, plan["roof"])]
                     if e.ObjectType is not None:
@@ -22404,7 +22693,7 @@ class _SlabParts:
         import ifcopenshell.api.geometry
         slab, g, usage, shape = plan["slab"], plan["g"], plan["usage"], plan["slab"].Representation
         rep, _ = self.body_item(slab)
-        flat = [_cs_moved(r if g["level"] else [c[:2] for c in _cs_chords(r)], lambda x, y: tuple(round(c, 9) for c in _cs_at(g["A"], (x, y, 0.0))[:2])) for r in self.slab_rings(g["item"])]
+        flat = [_cs_moved(r if g["level"] else [c[:2] for c in _cs_chords(r)], lambda x, y: tuple(round(c, 9) for c in _cs_at(g["A"], (x, y, 0.0))[:2])) for r in self.rings_of(g)]
         if (_cs_signed([(x, y, 0.0) for x, y in _cs_chords(flat[0])]) > 0) == g["down"]:
             flat[0] = _cs_reversed(flat[0])
         foot = self.m.createIfcShapeRepresentation(self.footprint_context(), "FootPrint", "Curve2D" if len(flat) == 1 else "GeometricCurveSet",
@@ -22429,6 +22718,8 @@ class _SlabParts:
         from shapely.geometry import MultiPoint, Polygon
         P, S = _cs_placement(getattr(part, "ObjectPlacement", None)), _cs_placement(g["slab"].ObjectPlacement)
         reps = [r for r in (part.Representation.Representations if getattr(part, "Representation", None) is not None else ()) if r.RepresentationIdentifier == "Body"]
+        if P is not None and "tops" in g and len(reps) == 1 and [i.is_a() for i in reps[0].Items] == ["IfcFacetedBrep"]:
+            return self.falls_part(g, reps[0].Items[0], _cs_compose(_cs_invert(S), P))
         if P is None or len(reps) != 1 or not all(i.is_a() == "IfcExtrudedAreaSolid" for i in reps[0].Items):
             return None
         rel, out, near = _cs_compose(_cs_invert(_cs_compose(S, g["A"])), P), [], self.u(1e-5)
@@ -22452,6 +22743,20 @@ class _SlabParts:
                     return None
             out.append((area, low, high))
         return out
+
+    def falls_part(self, g, item, rel):
+        """slab_part_solids for a layer of a slab that falls toward drains (falls_layer): how far below the slab's top its two faces lie; None unless it follows that all over."""
+        near, off = self.u(1e-4), {}
+        for q in (p for face in item.Outer.CfsFaces for b in face.Bounds for p in b.Bound.Polygon):
+            x, y, z = _cs_at(rel, [float(c) for c in q.Coordinates])
+            at = next(((a, b) for a, b in g["tops"] if abs(a - x) < near and abs(b - y) < near), None)
+            if at is None:
+                return None
+            off.setdefault(at, []).append(z - g["tops"][at])
+        low, high = [[f(v) for v in off.values()] for f in (min, max)]
+        if set(off) != set(g["tops"]) or max(low) - min(low) > near or max(high) - min(high) > near or low[0] > high[0] - near:
+            return None
+        return [(self.slab_area(g), low[0], high[0])]
 
     def slab_part_quantities(self, e, slab):
         """built_quantities for a part of a built-up slab."""
@@ -22503,12 +22808,12 @@ class _SlabParts:
         if not ring:
             raise DataspatiumError("the FootPrint of slab %s is of another form than layers_to_parts draws, so the app cannot tell which way its layers lie" % label)
         g["down"] = _cs_signed([(x, y, 0.0) for x, y in _cs_chords(ring)]) < 0
-        area, lost, going, held = self.slab_area(rep.Items[0]), [], [], {}
+        area, lost, going, held = self.slab_area(g), [], [], {}
         around, bands = area.buffer(near), [(n, x) + self.slab_heights(g, a, b) for n, x, a, b in self.slab_bands(items, g)]
         low, high = min(b[2] for b in bands), max(b[3] for b in bands)
         for p in self.direct_parts(slab):
             solids, what = self.slab_part_solids(p, g), self.part_facts(p)
-            ours = p.is_a("IfcPlate") or p.is_a("IfcCovering") or p.is_a("IfcMember") or p.is_a("IfcBeam") or p.is_a("IfcBuildingElementPart")
+            ours = mine = p.is_a("IfcPlate") or p.is_a("IfcCovering") or p.is_a("IfcMember") or p.is_a("IfcBeam") or p.is_a("IfcBuildingElementPart")
             if solids is None:  # of another form: by the box round it
                 back = _cs_invert(_cs_compose(_cs_placement(slab.ObjectPlacement), g["A"]))
                 pts = [_cs_at(back, [c / s for c in q]) for q in self.world_points(p)]
@@ -22518,7 +22823,7 @@ class _SlabParts:
                 solids = [(Polygon([(min(xs), min(ys)), (max(xs), min(ys)), (max(xs), max(ys)), (min(xs), max(ys))]).buffer(1e-9), min(zs), max(zs))]
                 ours = False
             if not all(a >= low - near and b <= high + near and around.covers(q) for q, a, b in solids):
-                if ours and any(min(b, high) - max(a, low) > near and q.intersection(area).area > near * near for q, a, b in solids):
+                if mine and any(min(b, high) - max(a, low) > near and q.intersection(area).area > near * near for q, a, b in solids):
                     lost.append("%s, which reaches out of the slab and will stay a part of it, lying partly in its body" % self.full_label(p))
                 continue
             going.append(p)
@@ -22561,7 +22866,7 @@ class _SlabParts:
         u, thick = _cs_unit([q[0] - p[0], q[1] - p[1], 0.0])[:2], math.dist(q, r)
         u = tuple(-c if u[0] < -1e-9 or abs(u[0]) <= 1e-9 and u[1] < 0 else c for c in u)
         across = lambda c: -u[1] * c[0] + u[0] * c[1]  # noqa: E731
-        area = self.slab_area(g["item"])
+        area = self.slab_area(g)
         y0 = min(across(c) for c in area.exterior.coords)
         mids = sorted(across((a.centroid.x, a.centroid.y)) - y0 for a, p in zip(areas, parts) if _ifc_text(p.Name) in ("Joist", "Rafter"))
         ways = list(dict.fromkeys(round(self.scale * y / n, 4) for y in mids for n in range(1, 40) if 2.0 * thick - near <= y / n <= self.u(5.0)))[:400] or [5.0]
@@ -28180,6 +28485,10 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
     Since 1.153.0 (catalogue 1.128.0):
         stair takes more_turns, [{turn, first, winders}]: one or two further quarter turns that wind, after the one of turn, first and winders. An IfcStairFlight that is
             part_of a stair takes turn, first, angle, winders and more_turns too, for a stair with winding steps and a landing.
+
+    Since 1.155.0 (catalogue 1.129.0):
+        layers_to_parts lays frames in walls that lean and walls that curve, and takes walls that a roof or a slanting end cuts, and slabs that fall toward drains.
+        set_type_solids {type, solids}: a solid takes edges, [{at, radius, bevel, sides, holes}]: the edges between its sides and its ends rounded or bevelled, as cuts.
 
     Since 1.148.0 (catalogue 1.123.0):
         create_run {storey, ifc_class, path, shape, bend, type, bend_type, predefined_type, object_type, name, flow, system_type, from_port, to_port}: a whole run of pipe, duct
@@ -50120,7 +50429,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             return self.qto_piece(wall)
         form, kept = self.wall_form(wall), self.kept_form(wall)
         if kept is not None:  # built up in parts: its lengths and areas are its own, the volume its parts' (1.134.0)
-            form = dict(kept, roofs=[], ends=[])
+            form = kept
         if form is None:
             return None
         if form["arc"] is not None:
@@ -50142,7 +50451,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         z1 = z0 + deep_z
         length, width, height = (x1 - x0) * s, deep * s, deep_z * s
         side, foot = length * height, length * width
-        clips = self.wall_clips(wall)
+        clips = form["roofs"]
         if clips:  # under a roof: the area below the lowest of the planes and the top along the wall's middle, exact between crossings
             lines = [(_cs_plane_z(q, n, 0.0, cy), -n[0] / n[2]) for q, n in clips] + [(z1, 0.0)]
             xs = {x0, x1}
@@ -60268,6 +60577,21 @@ def _view_quantities(model):
     return got, without, rows, unsure
 
 
+def _uncut_corners(e):
+    """The corners of an element's body in its own coordinates, in metres, as the geometry kernel makes it without cutting out its openings; [] when it makes none."""
+    import ifcopenshell.geom
+    settings = ifcopenshell.geom.settings()
+    settings.set("disable-opening-subtractions", True)
+    try:
+        _of, own = _by_itself(e)
+        v, k = ifcopenshell.geom.create_shape(settings, own).geometry.verts, _kernel_scale(own)
+    except Exception as exc:
+        import logging
+        logging.getLogger("ifc_model_ops").warning("the corners of %s #%d could not be read: %s: %s", e.is_a(), e.id(), type(exc).__name__, exc)
+        return []
+    return [[float(c) * k for c in v[i:i + 3]] for i in range(0, len(v), 3)]
+
+
 def _view_volume(e, whole):
     """An element's volume in m³ on the kernel's triangles, whole without its openings cut out; None when they are not closed."""
     import ifcopenshell.geom
@@ -61493,12 +61817,14 @@ def compare_versions(a, b, *, whole=None, by_guid=False, entries=VERSION_ENTRIES
 CHECK_REACH = 20000  # the most instances check_changes tries before it leaves the answer to the whole check
 
 
-def broken_rules(model, ids, base=None, limit=CHECK_REACH):
+def broken_rules(model, ids, base=None, limit=CHECK_REACH, also=()):
     """The EXPRESS WHERE rules on a part of a model that IfcOpenShell has open (1.125.0), for a host that knows which instances a change wrote:
     ids their STEP ids; tried with them is what refers to them, as far as the objects they belong to, and the objects a relationship
     among them relates. With base, the model before the change, a rule that was broken there at the same instance is left out. Returns ``{broken: [(rule,
     STEP id)], checked, global_rules, unread}``: global_rules the names of the rules of the file as a whole, which are not tried, and unread (1.126.0)
-    the STEP ids of instances whose row IfcOpenShell cannot read whole, such as one with too few arguments, so that their values were not all tried. None
+    the STEP ids of instances whose row IfcOpenShell cannot read whole, such as one with too few arguments, so that their values were not all tried. also
+    (1.155.0): the STEP ids of what the written instances name or named, unchanged themselves; their own rules are tried, but not what else refers to
+    them, so that a direction or a placement shared by the whole model does not bring all of it. None
     where the rules are not at hand or the change reaches more than `limit` instances."""
     rules = _ifc_where_rules(model.schema_identifier)
     if not rules:
@@ -61519,6 +61845,13 @@ def broken_rules(model, ids, base=None, limit=CHECK_REACH):
         found[e.id()] = e
         turn.append(e)
     own = list(found.values())
+    for i in also:
+        if int(i) in found:
+            continue
+        try:
+            found[int(i)] = model.by_id(int(i))
+        except RuntimeError:
+            continue
     while turn:
         following = []
         for e in turn:

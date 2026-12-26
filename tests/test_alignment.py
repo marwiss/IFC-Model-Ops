@@ -890,11 +890,13 @@ class VolumeTest(Close):
     def test_a_volume_from_before_is_found(self):
         import ifcopenshell.api.pset as pset
         outline, plan, volume = next(self.cases())
+        right = None  # whether the kernel's own volume is
         for at in self.PLACES:
             for ifc_class in ("IfcSlab", "IfcCourse"):
                 model, e = self.swept(at, ifc_class, outline, plan)
                 raw = abs(core._plain_volume(ifcopenshell.geom.create_shape(ifcopenshell.geom.settings(), e).geometry))
-                right = abs(raw - core.ChangeSet.solid_volume(e)) < 1e-6 * raw  # since IfcOpenShell 0.9.1
+                if right is None:  # as at the origin since IfcOpenShell 0.9.1; far from it the raw sum has lost some decimals
+                    right = abs(raw - core.ChangeSet.solid_volume(e)) < 1e-6 * raw
                 for was in (raw, volume * 1.02, volume):
                     pset.edit_qto(model, qto=pset.add_qto(model, product=e, name="Own"), properties={"NetVolume": was, "Count": 1})
                     found = core.volumes_along(model)
