@@ -43,7 +43,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.152.0"
+__version__ = "1.153.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1152,7 +1152,7 @@ OPERATION_FIELDS = {
     "create_slab": "storey outline thickness name:200 type load_bearing status part_of slope(direction angle rise at) falls(drains fall depth underside) top",
     "create_roof": "storey shape outline pitch overhang thickness ridge base name:200 type status lower_pitch break direction pitches",
     "create_opening": "wall_id offset width height sill fill name:200 type side depth diameter operation",
-    "create_element": "storey ifc_class predefined_type object_type:200 name:200 at z rotation shape(profile x y radius path outline wall flange fillet section depth along line outer_fillet edge_radius bend alignment(id from to offset_lateral offset_vertical follow sections(distance outline holes))) stair(risers riser_height tread_length width thickness landing turn first angle rise max_riser end tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders nosing) part_of host type curtain(start end height base bays bay_width rows row_height) part_names(panel:60 mullion:60 transom:60) ramp(length rise width thickness landing) railing(path height rail spacing panel sides inset start end wall(side distance start end rise)) nested_in ports(flow system_type)",
+    "create_element": "storey ifc_class predefined_type object_type:200 name:200 at z rotation shape(profile x y radius path outline wall flange fillet section depth along line outer_fillet edge_radius bend alignment(id from to offset_lateral offset_vertical follow sections(distance outline holes))) stair(risers riser_height tread_length width thickness landing turn first angle rise max_riser end tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders more_turns(turn first winders) nosing) part_of host type curtain(start end height base bays bay_width rows row_height) part_names(panel:60 mullion:60 transom:60) ramp(length rise width thickness landing) railing(path height rail spacing panel sides inset start end wall(side distance start end rise)) nested_in ports(flow system_type)",
     "create_spaces": "storey rooms(at index name:200 long_name:200 number:60 room_type:200 external outline) height default_name",
     "split_space": "id rooms(number:60 name:200)",
     "join_spaces": "ids",
@@ -1161,7 +1161,7 @@ OPERATION_FIELDS = {
     "remove_classification": "ids materials profiles system code name",
     "assign": "ids storey material category container",
     "set_material": "material category density resource(library version:200 date library_uri code name:200 uri) rename:200 description:2000",
-    "edit_element": "id name:200 start end outline thickness height width diameter offset sill base pitch overhang lower_pitch break type slant through pitches slope(direction angle rise at) depth stair(risers riser_height tread_length thickness landing turn first angle rise max_riser tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders nosing) heights top shape(profile x y radius wall flange fillet section depth line outer_fillet edge_radius) falls(drains fall depth underside) level follow straight uncut railing(path height rail spacing panel sides inset start end wall(side distance start end rise))",
+    "edit_element": "id name:200 start end outline thickness height width diameter offset sill base pitch overhang lower_pitch break type slant through pitches slope(direction angle rise at) depth stair(risers riser_height tread_length thickness landing turn first angle rise max_riser tread_thickness riser_thickness stringers(thickness depth sides) spiral(inner_radius outer_radius angle column) winders more_turns(turn first winders) nosing) heights top shape(profile x y radius wall flange fillet section depth line outer_fillet edge_radius) falls(drains fall depth underside) level follow straight uncut railing(path height rail spacing panel sides inset start end wall(side distance start end rise))",
     "transform_elements": "ids dx dy dz follow",
     "delete_elements": "ids confirm contents container",
     "set_site": "latitude longitude elevation crs eastings northings rotation site_name:200 vertical_datum:60",
@@ -4814,7 +4814,7 @@ class _SolidForms:
 
 
     # -- form changes: stairs and terrains (P-74)
-    STAIR_KEYS = ("risers", "riser_height", "tread_length", "thickness", "landing", "turn", "first", "angle", "rise", "max_riser", "tread_thickness", "riser_thickness", "stringers", "spiral", "winders", "nosing")
+    STAIR_KEYS = ("risers", "riser_height", "tread_length", "thickness", "landing", "turn", "first", "angle", "rise", "max_riser", "tread_thickness", "riser_thickness", "stringers", "spiral", "winders", "nosing", "more_turns")
     MAX_HEIGHTS = LIMITS["terrain_max_heights"]  # edit_element's heights, points of a terrain
 
     def stair_frame(self, stair):
@@ -4901,7 +4901,7 @@ class _SolidForms:
         if turned not in ("", "left", "right", "straight"):
             raise DataspatiumError("stair.turn must be left, right, straight or null (as it is)")
         if turned == "straight":
-            st.update(turn=None, first=None, angle=None, spiral=None, winders=None)
+            st.update(turn=None, first=None, angle=None, spiral=None, winders=None, more_turns=None)
         elif turned:
             st["turn"] = turned
         if isinstance(given.get("stringers"), dict):  # 1.60.0: what is given of them, the rest as it is
@@ -4916,7 +4916,7 @@ class _SolidForms:
                 raise DataspatiumError("stair.spiral must be the fields to change: inner_radius, outer_radius, angle, column")
             given["spiral"] = dict(st.get("spiral") or {}, **{k: v for k, v in given["spiral"].items() if v is not None})
             if not st.get("spiral"):
-                st.update(first=None, angle=None, winders=None)
+                st.update(first=None, angle=None, winders=None, more_turns=None)
             if "tread_length" in given and (op["stair"]["spiral"].get("angle") is None):
                 given["spiral"]["angle"] = None
         elif given.get("winders") or given.get("angle"):
@@ -4925,6 +4925,10 @@ class _SolidForms:
             st["spiral"] = dict(st["spiral"], angle=None)
         if "first" not in given and ("winders" in given or "angle" in given and st.get("winders")):
             st["first"] = None
+        if given.get("winders") == 0 or given.get("angle") == 180:
+            st["more_turns"] = None  # the turns after the first wind as it does
+        elif st.get("more_turns") and "more_turns" not in given and ("risers" in given or "winders" in given):
+            st["more_turns"] = [dict(m, first=None) for m in st["more_turns"]]
         st.update(given)
         if st.get("spiral") and st["spiral"].get("angle") is not None and "tread_length" not in given:
             st["tread_length"] = None
@@ -4950,7 +4954,7 @@ class _SolidForms:
         typ = el.get_type(stair)
         own = str(getattr(typ, "PredefinedType", None) or "NOTDEFINED") if typ is not None else "NOTDEFINED"
         kept = own if own != "NOTDEFINED" else str(getattr(stair, "ShapeType" if self.m.schema == "IFC2X3" else "PredefinedType", None) or "")
-        form = (kept if kept in self.SPIRAL_FORMS else "SPIRAL_STAIR") if st.get("spiral") else self.WINDER_FORMS[180 if st["angle"] == 180 else 90] if st.get("winders") else "STRAIGHT_RUN_STAIR" if not st["turn"] else "HALF_TURN_STAIR" if st["angle"] == 180 else "QUARTER_TURN_STAIR"
+        form = (kept if kept in self.SPIRAL_FORMS else "SPIRAL_STAIR") if st.get("spiral") else self.winder_form(180 if st["angle"] == 180 else 90, st.get("more_turns")) if st.get("winders") else "STRAIGHT_RUN_STAIR" if not st["turn"] else "HALF_TURN_STAIR" if st["angle"] == 180 else "QUARTER_TURN_STAIR"
         if own not in ("NOTDEFINED", form):
             raise DataspatiumError("its type %r is %s, so the stair cannot become a %s" % (_ifc_text(typ.Name), own, form))
         made, name = len(self.created), _ifc_text(stair.Name) or "Stair"
@@ -10678,9 +10682,12 @@ class _StairParts:
             raise DataspatiumError("an %s needs %s: %s" % (cls, key, "{length, rise, width, thickness}" if ramp else "{risers, riser_height, tread_length, width, thickness}"))
         if op.get("shape") is not None or op.get(other) is not None or op.get("host") not in (None, ""):
             raise DataspatiumError("an %s takes %s, not shape, %s or host" % (cls, key, other))
-        if st.get("spiral") is not None or st.get("winders") not in (None, 0):
-            raise DataspatiumError("a spiral or winding flight is made with its stair: create_element with ifc_class IfcStair")
-        wrong = [k for k in ("landing", "turn", "first", "angle") if st.get(k) is not None]
+        if st.get("spiral") is not None:
+            raise DataspatiumError("a spiral flight is made with its stair: create_element with ifc_class IfcStair")
+        winding = st.get("winders") not in (None, 0)
+        if winding and (str(st.get("turn") or "").strip().lower() not in ("left", "right") or st.get("angle") not in (None, 90, 180) or isinstance(st.get("angle"), bool)):
+            raise DataspatiumError("stair.winders wind through a turn: give stair.turn left or right, and stair.angle 90 (or null) or 180")
+        wrong = [k for k in (("landing",) if winding else ("landing", "turn", "first", "angle", "more_turns")) if st.get(k) not in (None, [])]
         if wrong:
             raise DataspatiumError("one flight has no %s: make the landing as a slab with part_of (create_slab, predefined_type LANDING), and the next flight by itself" % " or ".join(wrong))
         whole, storey = self.element_storey(op, True)
@@ -10689,7 +10696,7 @@ class _StairParts:
         if whole is not None and sum(p.is_a(cls) for p in self.stair_parts(whole)) >= self.MAX_FLIGHTS:
             raise DataspatiumError("%s has %d flights, the most it may have" % (self.full_label(whole), self.MAX_FLIGHTS))
         z = _cs_num(op, "z", 0.0)
-        typ = self.element_type(op, cls)
+        typ, plan = self.element_type(op, cls), None
         if ramp:
             (x, y), a = _cs_xy(op.get("at"), "at"), math.radians(_cs_num(op, "rotation", 0.0, unit="degrees"))
             length, rise, width, t = self.ramp_measures(st)
@@ -10701,11 +10708,14 @@ class _StairParts:
             build = self.stair_build(st, h, g, width, t)
             if build["stringers"] and whole is None:
                 raise DataspatiumError("stringers are parts of the stair beside its flights: give part_of, or leave stair.stringers null")
-            solids = self.flight_solids(n, h, g, width, t, build)
+            if winding:  # 1.153.0
+                self.turning_build(build)
+                plan = self.winder_plan(st, n, h, g, width, t, build, 1 if str(st["turn"]).strip().lower() == "left" else -1, int(st.get("angle") or 90))
+            solids = self.flight_solids(n, h, g, width, t, build) if plan is None else self.turning_solids(plan)
         e = self.root(cls, str(op.get("name") or "").strip()[:255] or cls[3:])
         if str(op.get("object_type") or "").strip():
             e.ObjectType = str(op["object_type"]).strip()[:255]
-        self.element_predefined(e, typ, op.get("predefined_type") or (None if typ is not None and str(getattr(typ, "PredefinedType", None) or "NOTDEFINED") != "NOTDEFINED" or ramp and self.m.schema == "IFC2X3" else "STRAIGHT"))
+        self.element_predefined(e, typ, op.get("predefined_type") or (None if typ is not None and str(getattr(typ, "PredefinedType", None) or "NOTDEFINED") != "NOTDEFINED" or ramp and self.m.schema == "IFC2X3" else "STRAIGHT" if plan is None else "WINDER"))
         e.ObjectPlacement = self.local_placement(storey, whole, x, y, z, round(math.cos(a), 12) + 0.0, round(math.sin(a), 12) + 0.0)
         e.Representation = self.shape(*solids)
         parts = [e]
@@ -10722,7 +10732,7 @@ class _StairParts:
             slope = math.atan2(rise, length) / self.unit_scale("PLANEANGLEUNIT")
             values = {"Slope": round(slope, 9), "ClearWidth": self.u(width)}
         else:
-            values = self.flight_values(e, n, h, g, t, build)
+            values = dict(self.flight_values(e, n, h, g, t, build), **({} if plan is None else self.turning_values(plan)))
         pset = ifcopenshell.api.pset.add_pset(self.m, product=e, name="Pset_RampFlightCommon" if ramp else "Pset_StairFlightCommon")
         ifcopenshell.api.pset.edit_pset(self.m, pset=pset, properties=values)
         if typ is not None:
@@ -10996,11 +11006,18 @@ class _TurningStairs:
     spiral's centre, or cells of the turn's square cut by rays from its inner corner. A stair is described by its plan, a dict in metres
     and radians in the stair's own coordinates, x the way it rises at its foot: {"kind": "spiral" or "winders", "n" risers, "h", "g",
     "width", "t" (waist), "tread" (a board's thickness or None), "nosing" (metres or 0; 1.100.0), "side" (1 turning left, -1 right), "angle"}, a spiral's "inner" radius
-    about the origin, and the "first" risers before the turn and its "k" winding steps. It is read back from the body and nothing else."""
+    about the origin, and the "first" risers before the turn and its "k" winding steps. A stair that winds through further quarter turns
+    (1.153.0, stair.more_turns) has them in "more": [(side, first, k)], each a stair of one turn in the frame where the turn before it ended
+    (turning_links). It is read back from the body and nothing else."""
 
     MAX_SPIRAL = float(LIMITS["max_spiral"])  # degrees: three turns
     MAX_WINDERS = LIMITS["max_winders"]
     WINDER_FORMS = {90: "QUARTER_WINDING_STAIR", 180: "HALF_WINDING_STAIR"}
+    WINDER_CHAINS = {2: "TWO_QUARTER_WINDING_STAIR", 3: "THREE_QUARTER_WINDING_STAIR"}  # by how many quarter turns
+
+    def winder_form(self, degrees, more):
+        """The IfcStair form of a stair that winds through a turn of so many degrees and the quarter turns after it."""
+        return self.WINDER_CHAINS[1 + len(more)] if more else self.WINDER_FORMS[degrees]
     SPIRAL_FORMS = ("SPIRAL_STAIR", "CURVED_RUN_STAIR")
 
     def spiral_measures(self, st):
@@ -11048,13 +11065,72 @@ class _TurningStairs:
         first = int(first) if isinstance(first, float) and first.is_integer() else first
         if not isinstance(k, int) or isinstance(k, bool) or not least <= k <= min(self.MAX_WINDERS, n - 1):
             raise DataspatiumError("stair.winders must be a whole number from %d to %d for a turn of %d degrees in %d risers, or null for a landing" % (least, min(self.MAX_WINDERS, n - 1), degrees, n))
+        more = st.get("more_turns") or []
+        if more:
+            first, more = self.more_turns(more, first, k, n, 1 if side > 0 else -1, degrees)
         if first is None:
             first = max(1, (n - k) // 2)
         if not isinstance(first, int) or isinstance(first, bool) or not 1 <= first <= n - k:
             raise DataspatiumError("stair.first must be a whole number from 1 to %d with %d winding steps in %d risers" % (n - k, k, n))
-        if build["nosing"] > math.radians(degrees) / k * width / 2.0 - 0.01:
-            raise DataspatiumError("stair.nosing (%g m) must be less than the winding steps' length in the middle of the width (%.4g m)" % (build["nosing"], math.radians(degrees) / k * width / 2.0))
-        return {"kind": "winders", "n": n, "h": h, "g": g, "width": width, "t": t, "tread": build["tread"], "nosing": build["nosing"], "side": side, "angle": math.radians(degrees), "first": first, "k": k}
+        many = max([k] + [m[2] for m in more])
+        if build["nosing"] > math.radians(degrees) / many * width / 2.0 - 0.01:
+            raise DataspatiumError("stair.nosing (%g m) must be less than the winding steps' length in the middle of the width (%.4g m)" % (build["nosing"], math.radians(degrees) / many * width / 2.0))
+        return {"kind": "winders", "n": n, "h": h, "g": g, "width": width, "t": t, "tread": build["tread"], "nosing": build["nosing"], "side": side, "angle": math.radians(degrees), "first": first, "k": k, "more": more}
+
+    def more_turns(self, given, first, k, n, side, degrees):
+        """stair.more_turns checked (1.153.0): (the first turn's `first`, [(side, first, winding steps)] of the quarter turns after it). A turn's first counts the
+        risers from the turn before, the one that ends it too; those that are not given share the straight steps left with the last flight."""
+        def count(v):
+            return int(v) if isinstance(v, float) and v.is_integer() else v
+        if not isinstance(given, (list, tuple)) or not 1 <= len(given) <= 2 or not all(isinstance(m, dict) for m in given):
+            raise DataspatiumError("stair.more_turns must be one or two turns after the first, {turn, first, winders}, or null")
+        if degrees != 90:
+            raise DataspatiumError("stair.more_turns follow a quarter turn: stair.angle 90 or null")
+        turns = [[side, first, k]]
+        for i, m in enumerate(given, 2):
+            way, least = str(m.get("turn") or "").strip().lower(), 2 if turns[-1][0] == (1 if str(m.get("turn") or "").strip().lower() == "left" else -1) else 1
+            f, w = count(m.get("first")), count(m.get("winders"))
+            if way not in ("left", "right"):
+                raise DataspatiumError("stair.more_turns: turn %d must be left or right" % i)
+            if not isinstance(w, int) or isinstance(w, bool) or not 2 <= w <= self.MAX_WINDERS:
+                raise DataspatiumError("stair.more_turns: turn %d needs winders, a whole number from 2 to %d; a stair with a landing is made of flights with part_of" % (i, self.MAX_WINDERS))
+            if f is not None and (not isinstance(f, int) or isinstance(f, bool) or f < least):
+                raise DataspatiumError("stair.more_turns: first of turn %d is a whole number from %d%s, or null" % (i, least, ", as two quarter turns the same way without a step between them are a half turn (stair.angle 180)" if least == 2 else ""))
+            turns.append([1 if way == "left" else -1, f, w])
+        # the straight steps: the first turn's risers, one fewer for each turn after it, and what is left for the last flight
+        left = n - sum(t[2] for t in turns) - sum((t[1] - (i > 0)) for i, t in enumerate(turns) if t[1] is not None)
+        open_ = [i for i, t in enumerate(turns) if t[1] is None]
+        for i in open_:
+            turns[i][1] = max(1, left // (len(open_) + 1)) + (i > 0)
+        used = sum(t[2] + t[1] - (i > 0) for i, t in enumerate(turns))
+        if used > n:
+            raise DataspatiumError("the turns of the stair take %d risers, and it has %d: fewer winding steps, or fewer before each turn" % (used, n))
+        return turns[0][1], [tuple(t) for t in turns[1:]]
+
+    def turning_links(self, p):
+        """The turns of a winding stair, each as a plan of one turn: [(plan, (x, y, dx, dy) of its foot and the way it rises there, the height of its foot)]."""
+        turns, out, base, at = [(p["side"], p["first"], p["k"])] + list(p.get("more") or ()), [], 0, (0.0, 0.0, 1.0, 0.0)
+        for i, (side, first, k) in enumerate(turns):
+            q = dict(p, more=[], side=side, first=first, k=k, n=p["n"] - base if i == len(turns) - 1 else first + k, under=base * p["h"])
+            out.append((q, at, base * p["h"]))
+            (x, y), = self.turn_box(q, p["width"] / 2.0, [p["angle"]])
+            at = self.linked(at, x, y) + self.linked((0.0, 0.0) + at[2:], *self.heading_at(q, p["angle"]))
+            base += first + k - 1
+        return out
+
+    @staticmethod
+    def linked(at, x, y):
+        """A point of a turn's own plan in the stair's (turning_links)."""
+        return at[0] + at[2] * x - at[3] * y, at[1] + at[3] * x + at[2] * y
+
+    def linked_step(self, s, at, z):
+        """A step of a turn's own plan (turning_steps) in the stair's."""
+        on, turn = lambda q: self.linked(at, *q), lambda q: self.linked((0.0, 0.0) + at[2:], *q)  # noqa: E731
+        if s[0] == "plate":
+            return ("plate", [(a, b + z) for a, b in s[1]], on(s[2]), turn(s[3]))
+        if s[0] == "lean":
+            return ("lean", on(s[1]), on(s[2]), turn(s[3]), s[4] + z, s[5] + z)
+        return ("cell", [on(q) for q in s[1]], s[2] + z, s[3] + z)
 
     def turning_build(self, build):
         if build["riser"] is not None or build["stringers"]:
@@ -11100,6 +11176,9 @@ class _TurningStairs:
         With a nosing (1.100.0) a board's front edge lies that far in front of its ray and parallel to it, and a solid's risers lean out as
         far, after the steps: ("lean", back, front, along, z0, z1), what lies between the riser upright at the ray (back its outer end) and
         the one leaning to front at the top, the length of `along` in to the stair's inner side."""
+        if p.get("more"):
+            steps = [self.linked_step(s, at, z) for q, at, z in self.turning_links(p) for s in self.turning_steps(q)]
+            return [s for s in steps if s[0] != "lean"] + [s for s in steps if s[0] == "lean"]
         steps, z, h = self.upright_steps(p), p["nosing"], p["h"]
         if not z or p["tread"] is not None:
             return steps
@@ -11115,7 +11194,7 @@ class _TurningStairs:
     def upright_steps(self, p):
         n, h, g, tread = p["n"], p["h"], p["g"], p["tread"]
         drop = tread if tread is not None else p["t"] * math.hypot(g, h) / g  # the waist measured vertically, as a straight flight's
-        low = lambda i: i * h - drop if tread is not None else max(0.0, i * h - drop)
+        low = lambda i: i * h - drop if tread is not None else max(-p.get("under", 0.0), i * h - drop)
         if p["kind"] == "spiral":
             step = p["angle"] / (n - 1)
             return [("sector", (i - 1) * step, i * step, low(i), i * h) for i in range(1, n)]
@@ -11178,6 +11257,8 @@ class _TurningStairs:
     def turning_walk(self, p, off, fine=math.radians(7.5)):
         """The line `off` metres to the left of the middle of a plan, up along its nosings: [[(x, y, z)]], a piece for each part between
         two corners, in metres."""
+        if p.get("more"):
+            return [[self.linked(at, x, y) + (v + z,) for x, y, v in piece] for q, at, z in self.turning_links(p) for piece in self.turning_walk(q, off, fine)]
         n, h, side = p["n"], p["h"], p["side"]
         if p["kind"] == "spiral":
             r, k = p["inner"] + p["width"] / 2.0 - side * off, (n - 1) * max(1, int(math.ceil(p["angle"] / (n - 1) / fine - 1e-9)))
@@ -11199,11 +11280,17 @@ class _TurningStairs:
     def turning_top(self, p):
         """(x, y, dx, dy) of the middle of the last riser and the way the stair rises there."""
         x, y, _ = self.turning_walk(p, 0.0)[-1][-1]
+        if p.get("more"):
+            q, at, _ = self.turning_links(p)[-1]
+            return (x, y) + tuple(round(v, 12) + 0.0 for v in self.linked((0.0, 0.0) + at[2:], *self.heading_at(q, p["angle"])))
         return (x, y) + self.heading_at(p, p["angle"])
 
     def turning_run(self, p):
         """How long the walking line is on the plan: a spiral's arc, a winding turn's as an arc in the middle of the width."""
-        return p["angle"] * (p["inner"] + p["width"] / 2.0) if p["kind"] == "spiral" else (p["n"] - 1 - p["k"]) * p["g"] + p["angle"] * p["width"] / 2.0
+        if p["kind"] == "spiral":
+            return p["angle"] * (p["inner"] + p["width"] / 2.0)
+        more = p.get("more") or []
+        return (p["n"] - 1 - p["k"] - sum(m[2] for m in more)) * p["g"] + (1 + len(more)) * p["angle"] * p["width"] / 2.0
 
     def turning_foot(self, st):
         """The middle of the first riser of create_element's stair fields, from the stair's place: a spiral's place is its centre."""
@@ -11253,16 +11340,25 @@ class _TurningStairs:
             step = math.atan2(abs(x0 * y1 - x1 * y0), x0 * x1 + y0 * y1) - (math.asin(p["nosing"] / outer) if boards else 0.0)
             p["angle"] = math.radians(round(math.degrees(step * (n - 1)), 5))
         else:
-            first = _cs_profile_points(steps[0][0].SweptArea)
-            last = _cs_profile_points(steps[-1][0].SweptArea)
-            last = last[:-1] if math.dist(last[0], last[-1]) < 1e-9 else last
-            if len(first) < 3 or len(last) < 3:
+            cells = [_cs_profile_points(i.SweptArea) for i, _ in steps]
+            cells = [q[:-1] if q and math.dist(q[0], q[-1]) < 1e-9 else q for q in cells]
+            if any(len(q) < 3 for q in cells):
                 return None
+            turns = [[0]]  # the winding steps about one inner corner, which each of them begins at, are one turn
+            for j in range(1, len(cells)):
+                turns.append([j]) if math.dist(cells[j][0], cells[j - 1][0]) * s > 1e-5 else turns[-1].append(j)
+            first, last = cells[0], cells[turns[0][-1]]
             c, a, b = (first[1], first[2], last[-1]) if boards else (first[0], first[1], last[-1])
             width = math.dist(a, c) * s
             half = abs((a[0] - c[0]) * (b[0] - last[0][0]) + (a[1] - c[1]) * (b[1] - last[0][1])) * s * s > 1e-6
-            p.update(kind="winders", width=width, side=1 if c[1] > a[1] else -1, angle=math.pi if half else math.pi / 2.0, first=int(round(tops[0] / h)), k=len(steps))
-            if not 1 <= p["first"] <= n - p["k"]:
+            p.update(kind="winders", width=width, side=1 if c[1] > a[1] else -1, angle=math.pi if half else math.pi / 2.0, first=int(round(tops[0] / h)), k=len(turns[0]), more=[])
+            base = p["first"] + p["k"] - 1
+            for turn in turns[1:]:
+                q, r = cells[turn[0]], cells[turn[-1]]
+                (ax, ay), (bx, by) = ((v[0] - w[0], v[1] - w[1]) for v, w in ((q[2 if boards else 1], q[1 if boards else 0]), (r[-1], r[0])))
+                p["more"].append((1 if ax * by - ay * bx > 0 else -1, int(round(tops[turn[0]] / h)) - base, len(turn)))
+                base += p["more"][-1][1] + len(turn) - 1
+            if not 1 <= p["first"] <= n - p["k"] or len(turns) > 3 or half and len(turns) > 1 or any(m[1] < 1 for m in p["more"]) or base >= n:
                 return None
         # A waist reaches lower than a riser is high; a board does not. The last step shows it, unless the stair is one block.
         deep = float(steps[-1][0].Depth) * s
@@ -11344,6 +11440,8 @@ class _TurningStairs:
             st["spiral"] = {"inner_radius": round(p["inner"], 9), "angle": round(math.degrees(p["angle"]), 9), "column": t["radius"]}
         else:
             st.update(first=p["first"], angle=int(round(math.degrees(p["angle"]))), winders=p["k"])
+            if p.get("more"):
+                st["more_turns"] = [{"turn": "left" if side > 0 else "right", "first": first, "winders": k} for side, first, k in p["more"]]
         return st, [t["flight"]], {"turn": None, "top": t["landing"]}, {} if t["column"] is None else {"column": t["column"]}
 
     def turning_runs(self, t, rl):
@@ -28078,6 +28176,10 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
 
     Since 1.151.0 (catalogue 1.126.0):
         layers_to_parts and parts_to_layers take walls that lean and walls that curve, whose parts do as they; a frame of studs in one is refused.
+
+    Since 1.153.0 (catalogue 1.128.0):
+        stair takes more_turns, [{turn, first, winders}]: one or two further quarter turns that wind, after the one of turn, first and winders. An IfcStairFlight that is
+            part_of a stair takes turn, first, angle, winders and more_turns too, for a stair with winding steps and a landing.
 
     Since 1.148.0 (catalogue 1.123.0):
         create_run {storey, ifc_class, path, shape, bend, type, bend_type, predefined_type, object_type, name, flow, system_type, from_port, to_port}: a whole run of pipe, duct
@@ -48355,6 +48457,8 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
                 raise DataspatiumError("stair.winders wind through a turn: give stair.turn left or right, and stair.angle 90 (or null) or 180")
             else:
                 plan = self.winder_plan(st, n, h, g, width, t, build, side, int(angle or 90))
+        if st.get("more_turns") and (plan is None or spiral):
+            raise DataspatiumError("stair.more_turns are the turns after one that winds: give stair.turn and stair.winders too, or make a stair with landings of flights with part_of")
         landing = None if st.get("landing") is None else _cs_num(st, "landing", positive=True)
         if turn is None and first is not None:
             raise DataspatiumError("stair.first is the risers before the turn; leave it null for a straight stair")
@@ -48374,7 +48478,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             if not isinstance(first, int) or isinstance(first, bool) or not 2 <= first <= n - 2:
                 raise DataspatiumError("stair.first must be a whole number from 2 to %d, so that each flight has at least two risers" % (n - 2))
         straight = "STRAIGHT_RUN_STAIR" if turn is None else "QUARTER_TURN_STAIR" if angle == 90 else "HALF_TURN_STAIR"
-        forms = (straight,) if plan is None else self.SPIRAL_FORMS if spiral else (self.WINDER_FORMS[int(round(math.degrees(plan["angle"])))],)
+        forms = (straight,) if plan is None else self.SPIRAL_FORMS if spiral else (self.winder_form(int(round(math.degrees(plan["angle"]))), plan["more"]),)
         value = str(op.get("predefined_type") or "").strip().upper() or forms[0]
         if value not in forms:
             if plan is not None:
@@ -48472,7 +48576,9 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             deep = build["tread"] if build["tread"] is not None else t * math.hypot(g, h) / g
             self.notes.append(turns + ("; one turn lies %.4g m above the next, about %.4g m of it free" % (over, over - deep) if plan["angle"] > 2.0 * math.pi + 1e-9 else ""))
         elif plan is not None:
-            self.notes.append("its %d winding steps are %.4g m on an arc in the middle of the width and run out at the inner corner" % (plan["k"], width / 2.0 * plan["angle"] / plan["k"]))
+            self.notes.append("its %d winding steps are %.4g m on an arc in the middle of the width and run out at the inner corner" % (plan["k"], width / 2.0 * plan["angle"] / plan["k"]) if not plan["more"] else
+                              "it winds through %d quarter turns with %s steps, which are %.4g m or more on an arc in the middle of the width and run out at the inner corners"
+                              % (1 + len(plan["more"]), ", ".join(str(k) for k in [plan["k"]] + [m[2] for m in plan["more"]]), width / 2.0 * plan["angle"] / max([plan["k"]] + [m[2] for m in plan["more"]])))
         if typ is not None:
             self.relate_type(stair, typ)
 

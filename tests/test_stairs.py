@@ -760,6 +760,80 @@ class TurningStairTest(unittest.TestCase):
                     st = core.ChangeSet(model).stair_frame(stair)["stair"]
                     self.assertEqual((st["winders"], st["first"], st["angle"], st["landing"]), (more.get("winders", 3), more.get("first", 5), more.get("angle", 90), more.get("landing")))
 
+    def test_more_turns(self):
+        """1.153.0: a stair that winds through two and three quarter turns."""
+        turn = lambda way, first, k=3: {"turn": way, "first": first, "winders": k}  # noqa: E731
+        # what is made, its form, and where the top ends for steps of 0.26 and a width of 1.0 (from [1, 1], upwards along x)
+        cases = (({"first": 4, "more_turns": [turn("left", 4)]}, "TWO_QUARTER_WINDING_STAIR", (-1, 0)),
+                 ({"first": 4, "more_turns": [turn("right", 1)]}, "TWO_QUARTER_WINDING_STAIR", (1, 0)),
+                 ({"first": 3, "turn": "right", "tread_thickness": 0.04, "nosing": 0.03, "more_turns": [turn("right", 3, 4)]}, "TWO_QUARTER_WINDING_STAIR", (-1, 0)),
+                 ({"first": 2, "more_turns": [turn("left", 2), turn("left", 3)]}, "THREE_QUARTER_WINDING_STAIR", (0, -1)),
+                 ({"first": 2, "tread_thickness": 0.04, "more_turns": [turn("right", 2), turn("left", 2, 2)]}, "THREE_QUARTER_WINDING_STAIR", (0, 1)))
+        for schema in SCHEMAS:
+            for more, form, heading in cases:
+                with self.subTest(schema, more=more):
+                    model = house(schema)
+                    cs = run(model, element("IfcStair", at=[1, 1], name="S", stair=dict(self.WINDING, **more)),
+                             element("IfcRailing", storey=None, part_of="new-1", railing={"path": None, "height": 0.9, "sides": "left"}))
+                    stair = cs.refs["new-1"]
+                    flight = self.flight(cs, stair)
+                    self.assertEqual(stair.ShapeType if schema == "IFC2X3" else stair.PredefinedType, form)
+                    self.assertAlmostEqual(quantity(flight, "GrossVolume"), measure(flight)[0], 5)
+                    self.assertAlmostEqual(spans(flight)[2][1], 2.625, 3)
+                    self.assertAlmostEqual(spans(cs.refs["new-2"])[2][1], 3.7, 2)
+                    self.assertEqual(rule_errors(model), [])
+                    again = core.ChangeSet(model)
+                    st = again.stair_frame(stair)["stair"]
+                    given = dict(self.WINDING, **more)
+                    self.assertEqual({k: st[k] for k in ("turn", "first", "winders", "more_turns")}, {k: given[k] for k in ("turn", "first", "winders", "more_turns")})
+                    plan = again.turning_of(stair)["plan"]
+                    near(self, (again.turning_top(plan)[2:],), (heading,))
+                    ks = [plan["k"]] + [m[2] for m in plan["more"]]
+                    self.assertAlmostEqual(again.stair_facts(stair)["run"], (15 - sum(ks)) * 0.26 + len(ks) * math.pi / 4, 5)
+
+    def test_more_turns_edited(self):
+        model = house("IFC4X3_ADD2")
+        cs = run(model, element("IfcStair", at=[4, 4], name="S", stair=dict(self.WINDING, first=None, more_turns=[{"turn": "left", "winders": 3}])))
+        stair = cs.refs["new-1"]
+        st = core.ChangeSet(model).stair_frame(stair)["stair"]
+        self.assertEqual((st["first"], st["more_turns"][0]["first"]), (3, 4), "nine straight steps and the last riser, evenly")
+        ident = self.flight(cs, stair).GlobalId
+        steps = (({"more_turns": [{"turn": "right", "first": 2, "winders": 4}]}, "TWO_QUARTER_WINDING_STAIR", 1), ({"risers": 18, "riser_height": None}, "TWO_QUARTER_WINDING_STAIR", 1),
+                 ({"more_turns": []}, "QUARTER_WINDING_STAIR", 0), ({"more_turns": [{"turn": "left", "winders": 3}, {"turn": "left", "winders": 3}]}, "THREE_QUARTER_WINDING_STAIR", 2),
+                 ({"winders": 0}, "QUARTER_TURN_STAIR", 0), ({"winders": 3, "more_turns": [{"turn": "left", "winders": 3}]}, "TWO_QUARTER_WINDING_STAIR", 1),
+                 ({"turn": "straight"}, "STRAIGHT_RUN_STAIR", 0))
+        for fields, form, many in steps:
+            with self.subTest(form, fields=fields):
+                edit(model, stair, stair=fields)
+                f = core.ChangeSet(model).stair_frame(stair)
+                self.assertEqual((stair.PredefinedType, len(f["stair"].get("more_turns") or [])), (form, many))
+                self.assertIn(ident, [p.GlobalId for p in f["flights"]])
+                self.assertEqual(rule_errors(model), [])
+
+    def test_a_winding_flight_of_a_stair(self):
+        """1.153.0: a flight that winds, with a landing and a straight flight after it in the same stair."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                own = dict(self.WINDING, risers=9, first=3)
+                own.pop("landing")
+                cs = run(model, element("IfcStair", at=None, predefined_type="NOTDEFINED", name="S"), element("IfcStairFlight", storey=None, part_of="new-1", at=[1, 1], name="F", stair=own))
+                flight = cs.refs["new-2"]
+                self.assertEqual("WINDER" if schema == "IFC2X3" else flight.PredefinedType, "WINDER")
+                self.assertAlmostEqual(quantity(flight, "GrossVolume"), measure(flight)[0], 6)
+                near(self, spans(flight), ((1.0, 1 + 2 * 0.26 + 1.0), (0.5, 1.5 + 3 * 0.26), (0.0, 8 * 0.175)))
+                self.assertEqual(rule_errors(model), [])
+
+    def test_more_turns_refused(self):
+        model = house("IFC4")
+        turn = {"turn": "left", "first": 3, "winders": 3}
+        for more, words in (({"more_turns": [dict(turn, first=1)]}, "are a half turn"), ({"more_turns": [turn] * 3}, "one or two turns after the first"),
+                            ({"more_turns": [turn], "angle": 180, "winders": 6}, "follow a quarter turn"), ({"more_turns": [turn], "winders": None}, "the turns after one that winds"),
+                            ({"more_turns": [dict(turn, turn="straight")]}, "must be left or right"), ({"more_turns": [dict(turn, winders=1)]}, "a whole number from 2 to"),
+                            ({"more_turns": [dict(turn, first=9)]}, "and it has 16")):
+            with self.subTest(words):
+                refused(self, model, words, element("IfcStair", at=[1, 1], stair=dict(self.WINDING, **more)))
+
     def test_one_form_becomes_another(self):
         model = house("IFC4X3_ADD2")
         cs = run(model, element("IfcStair", at=[4, 4], rotation=90, name="S", stair=dict(self.FIELDS, width=1.0)))
