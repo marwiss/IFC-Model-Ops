@@ -162,7 +162,9 @@ class CoreTest(unittest.TestCase):
         findings, errors = cs.findings()
         self.assertEqual(errors, 0, findings[:5])
         kinds = {o["name"]: o["ref"] for o in CATALOGUE["operations"]}
-        counted = [(o["tool"], check_catalogue.MAKES.get(o["tool"], "element")) for o in examples() for _ in range(check_catalogue.refs_made(o, kinds[o["tool"]]))]
+        made = [(o["tool"], check_catalogue.refs_made(o, kinds[o["tool"]])) for o in examples()]
+        # a run's last two refs are the ports at its ends
+        counted = [(t, "port" if t == "create_run" and i >= n - 2 else check_catalogue.MAKES.get(t, "element")) for t, n in made for i in range(n)]
         self.assertEqual(len(cs.refs), len(counted), "the refs check_catalogue counts are the ones the core gives")
         what = {"type": "IfcTypeObject", "building": "IfcBuilding", "terrain": "IfcGeographicElement", "annotation": "IfcAnnotation", "phase": "IfcTask", "element": "IfcElement",
                 "site": "IfcSite", "grid": "IfcGrid", "spatial": "IfcSpatialElement", "group": "IfcGroup", "port": "IfcDistributionPort", "schedule": "IfcWorkSchedule",

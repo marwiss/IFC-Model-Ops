@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.122.2",
+  "catalogue": "1.123.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -41,7 +41,7 @@
     "max_cost_values": {"value": 50, "unit": "count", "applies": "both", "where": "create_cost_item and edit_cost_item: values"},
     "max_days": {"value": 36500, "unit": "count", "applies": "both", "where": "create_task and set_task_time: duration, and link_tasks: lag, either way"},
     "terrain_max_heights": {"value": 100, "unit": "count", "applies": "both", "where": "edit_element: the points of heights"},
-    "path_max_points": {"value": 100, "unit": "count", "applies": "both", "where": "create_element: the points of shape.path"},
+    "path_max_points": {"value": 100, "unit": "count", "applies": "both", "where": "create_element: the points of shape.path; create_run: the points of path"},
     "slab_max_drains": {"value": 50, "unit": "count", "applies": "both", "where": "create_slab and edit_element: falls.drains, each at least 0.05 m inside the outline and 0.1 m from the next"},
     "roof_max_sides": {"value": 100, "unit": "count", "applies": "both", "where": "create_roof: the sides of an outline with pitches"},
     "wall_max_arc_radius": {"value": 1000, "unit": "m", "applies": "both", "where": "through of create_wall and edit_element: a flatter arc is a straight wall"},
@@ -368,7 +368,8 @@
   "enums": {
     "bar_surfaces": {"values": ["plain", "textured"], "where": "create_reinforcing_bar and create_stirrups: surface, IfcReinforcingBarSurfaceEnum"},
     "fitting_kinds": {"values": ["bend", "transition", "tee", "cross", "cap"], "where": "create_fitting kind"},
-    "run_flows": {"values": ["along", "against", "both"], "where": "create_element ports.flow"},
+    "run_profiles": {"values": ["circle", "circle_hollow", "rectangle", "rectangle_hollow", "type"], "where": "create_run shape.profile"},
+    "run_flows": {"values": ["along", "against", "both"], "where": "create_element ports.flow; create_run flow"},
     "stringer_sides_edited": {"values": ["left", "right", "both", "none"], "where": "edit_element for an IfcStair: stair.stringers.sides"},
     "stringer_sides": {"values": ["left", "right", "both"], "where": "create_element for an IfcStair or IfcStairFlight: stair.stringers.sides"},
     "fill_flips": {"values": ["side", "hand", "both"], "where": "flip_fill: flip"},
@@ -384,7 +385,7 @@
       "values": [
         "create_wall", "create_opening", "create_slab", "create_slab_opening", "create_element",
         "create_separation_line", "create_geographic_element", "create_annotation", "create_property_line",
-        "create_existing_building", "create_dimension", "create_port", "connect_ports"
+        "create_existing_building", "create_dimension", "create_port", "connect_ports", "create_drawing"
       ],
       "where": "create_elements: operation, the operations that make one thing with one ref, and connect_ports, which gives none"
     },
@@ -10750,7 +10751,7 @@
       "ref": "per_item",
       "server": true,
       "summary": "Make many walls, openings, columns, slabs or the like in one step.",
-      "description": "Make up to max_ids elements of one create operation in one step, such as the walls of a storey read from a drawing, a grid's columns or the openings of a facade: a change set holds max_steps steps, and this is one. operation is the create operation repeated. common holds the fields all of them have, and items one object an element with its own; a field an item gives, also as null, goes before common's. Together they are a step of that operation, held to that operation's own schema and limits, where a required field that may be null and that neither gives is null. Since catalogue 1.77.0 also create_port, and connect_ports, whose items give no ref. Since 1.111.0 also create_annotation, such as a surveyor's points with a name each. The items are made in order and each gives one ref, in the items' order, so an item may name the ref of an earlier one. An item that cannot be made refuses the whole step, and with it the change set: nothing is left half made, and the message names the item by its place in items, counted from 0.",
+      "description": "Make up to max_ids elements of one create operation in one step, such as the walls of a storey read from a drawing, a grid's columns or the openings of a facade: a change set holds max_steps steps, and this is one. operation is the create operation repeated. common holds the fields all of them have, and items one object an element with its own; a field an item gives, also as null, goes before common's. Together they are a step of that operation, held to that operation's own schema and limits, where a required field that may be null and that neither gives is null. Since catalogue 1.77.0 also create_port, and connect_ports, whose items give no ref. Since 1.111.0 also create_annotation, such as a surveyor's points with a name each. Since 1.123.0 also create_drawing, such as a plan of each storey. The items are made in order and each gives one ref, in the items' order, so an item may name the ref of an earlier one. An item that cannot be made refuses the whole step, and with it the change set: nothing is left half made, and the message names the item by its place in items, counted from 0.",
       "operation": {
         "type": "object",
         "description": "common and items[n] together are a step of operation without tool: check them against that operation's schema.",
@@ -10761,7 +10762,7 @@
             "enum": [
               "create_wall", "create_opening", "create_slab", "create_slab_opening", "create_element",
               "create_separation_line", "create_geographic_element", "create_annotation", "create_property_line",
-              "create_existing_building", "create_dimension", "create_port", "connect_ports"
+              "create_existing_building", "create_dimension", "create_port", "connect_ports", "create_drawing"
             ],
             "x-enum": "repeated_operations"
           },
@@ -10784,7 +10785,7 @@
             "enum": [
               "create_wall", "create_opening", "create_slab", "create_slab_opening", "create_element",
               "create_separation_line", "create_geographic_element", "create_annotation", "create_property_line",
-              "create_existing_building", "create_dimension", "create_port", "connect_ports"
+              "create_existing_building", "create_dimension", "create_port", "connect_ports", "create_drawing"
             ],
             "x-enum": "repeated_operations"
           },
@@ -17575,6 +17576,137 @@
         {
           "tool": {"type": "2O2Fr$t4X7Zf8NOew3FLOH", "solids": [{"keep": 0}, {"keep": 2, "depth": 0.05}]},
           "operation": {"tool": "set_type_solids", "type": "2O2Fr$t4X7Zf8NOew3FLOH", "solids": [{"keep": 0}, {"keep": 2, "depth": 0.05}]}
+        }
+      ]
+    },
+    {
+      "name": "create_run",
+      "since": "1.123.0",
+      "effect": "create",
+      "ref": "per_item",
+      "server": true,
+      "summary": "A whole run of pipe, duct or cable along points, with its bends and connected ports.",
+      "description": "Lay a whole run of pipe, duct, cable carrier or cable along points in one step: a segment on each straight stretch, a round bend at each point where the run turns, and ports connected all the way. path is the run's centre line, two to path_max_points points [x, y] or [x, y, z] in metres in the storey's plane and above the storey (z 0 when left out); it must not end where it begins. ifc_class is IfcPipeSegment, IfcDuctSegment, IfcCableCarrierSegment or IfcCableSegment (IfcFlowSegment in IFC2X3), and the bends become IfcPipeFitting, IfcDuctFitting, IfcCableCarrierFitting or IfcCableFitting with predefined_type BEND (or the class's nearest). shape is the section: profile circle or circle_hollow with radius (the outer one), rectangle or rectangle_hollow with x, across, and y, up, or type for the profile of the segment type; wall is a hollow section's thickness, and section its designation. bend is the bends' radius in metres to the centre line, at least half the section's width in the bend (null: 1.5 times that width). Where a point turns the run by less than half a degree the two segments meet there and are connected to each other, so a point in a line divides the run. A bend turns at most 150 degrees and needs its room: between two bends at least 0.01 m stays straight, and where it does not fit the step is refused and says which points, how much is missing and which radius would fit. type is a segment type and bend_type a fitting type without a shape of its own, both null for none. name is given to the segments and the bends alike. flow is along (in at the start, out at the end), against, both or null (not told), and system_type the ports' SystemType, such as DOMESTICCOLDWATER or VENTILATION (IFC4 and later). from_port and to_port are open ports of other elements (a ref, GlobalId or id, null for none) that the run's beginning and end are connected to: the path begins or ends where the port lies, and a flow or system_type left null is taken from them. The section is carried round the bends without twisting, so a rectangular duct that turns both in height and sideways may come to lie on its side, which a note tells. The answer has a ref for each segment, in order along the run, then one for each bend in the same order, and last one for the port at the run's beginning and one for that at its end, so that a later step of the same change set can branch off from a segment (create_fitting) or connect something to an end (connect_ports). An outer port without from_port or to_port is left open. Each part can be changed by itself afterwards, and what is connected follows as it does for other segments.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "create_run"},
+          "storey": {"type": ["string", "null"], "maxLength": 200},
+          "ifc_class": {"type": "string", "maxLength": 60, "pattern": "^[Ii][Ff][Cc][A-Za-z0-9]+$"},
+          "path": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 3}, "minItems": 2, "maxItems": 100},
+          "shape": {
+            "type": "object",
+            "description": "A circle has radius, a rectangle x and y, and the hollow ones wall too; type has none of them.",
+            "properties": {
+              "profile": {"type": "string", "enum": ["circle", "circle_hollow", "rectangle", "rectangle_hollow", "type"], "x-enum": "run_profiles"},
+              "x": {"type": ["number", "null"], "exclusiveMinimum": 0},
+              "y": {"type": ["number", "null"], "exclusiveMinimum": 0},
+              "radius": {"type": ["number", "null"], "exclusiveMinimum": 0},
+              "wall": {"type": ["number", "null"], "exclusiveMinimum": 0},
+              "section": {"type": ["string", "null"], "maxLength": 60}
+            },
+            "required": ["profile"],
+            "additionalProperties": false
+          },
+          "bend": {"type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 200},
+          "type": {"type": ["integer", "string", "null"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "bend_type": {"type": ["integer", "string", "null"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "predefined_type": {"type": ["string", "null"], "pattern": "^[A-Z][A-Z0-9_]*$"},
+          "object_type": {"type": ["string", "null"], "maxLength": 200, "pattern": "\\S"},
+          "name": {"type": ["string", "null"], "maxLength": 200},
+          "flow": {"type": ["string", "null"], "enum": ["along", "against", "both", null], "x-enum": "run_flows"},
+          "system_type": {"type": ["string", "null"], "pattern": "^[A-Z][A-Z0-9_]*$"},
+          "from_port": {"type": ["integer", "string", "null"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+          "to_port": {"type": ["integer", "string", "null"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}
+        },
+        "required": ["tool", "ifc_class", "path", "shape"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "storey": {"type": ["string", "null"]},
+          "ifc_class": {"type": "string"},
+          "path": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+          "shape": {
+            "type": "object",
+            "properties": {
+              "profile": {"type": "string", "enum": ["circle", "circle_hollow", "rectangle", "rectangle_hollow", "type"], "x-enum": "run_profiles"},
+              "x": {"type": ["number", "null"]},
+              "y": {"type": ["number", "null"]},
+              "radius": {"type": ["number", "null"]},
+              "wall": {"type": ["number", "null"]},
+              "section": {"type": ["string", "null"]}
+            }
+          },
+          "bend": {"type": ["number", "null"]},
+          "type": {"type": ["integer", "string", "null"]},
+          "bend_type": {"type": ["integer", "string", "null"]},
+          "predefined_type": {"type": ["string", "null"]},
+          "object_type": {"type": ["string", "null"]},
+          "name": {"type": ["string", "null"]},
+          "flow": {"type": ["string", "null"], "enum": ["along", "against", "both", null], "x-enum": "run_flows"},
+          "system_type": {"type": ["string", "null"]},
+          "from_port": {"type": ["integer", "string", "null"]},
+          "to_port": {"type": ["integer", "string", "null"]}
+        }
+      },
+      "limits": ["path_max_points", "max_depth", "text_length"],
+      "examples": [
+        {
+          "tool": {
+            "storey": "Building/Plan 1",
+            "ifc_class": "IfcPipeSegment",
+            "path": [[30, 0, 2.4], [34, 0, 2.4], [34, 3, 2.4], [34, 3, 0.5]],
+            "shape": {"profile": "circle_hollow", "x": null, "y": null, "radius": 0.027, "wall": 0.0015, "section": null},
+            "bend": 0.08,
+            "type": null,
+            "bend_type": null,
+            "predefined_type": null,
+            "object_type": null,
+            "name": "KV1",
+            "flow": "along",
+            "system_type": "DOMESTICCOLDWATER",
+            "from_port": null,
+            "to_port": null
+          },
+          "operation": {
+            "tool": "create_run",
+            "storey": "Building/Plan 1",
+            "ifc_class": "IfcPipeSegment",
+            "path": [[30, 0, 2.4], [34, 0, 2.4], [34, 3, 2.4], [34, 3, 0.5]],
+            "shape": {"profile": "circle_hollow", "radius": 0.027, "wall": 0.0015},
+            "bend": 0.08,
+            "name": "KV1",
+            "flow": "along",
+            "system_type": "DOMESTICCOLDWATER"
+          }
+        },
+        {
+          "tool": {
+            "storey": "Building/Plan 1",
+            "ifc_class": "IfcDuctSegment",
+            "path": [[30, 5, 2.6], [36, 5, 2.6], [36, 9, 2.6]],
+            "shape": {"profile": "rectangle_hollow", "x": 0.4, "y": 0.2, "radius": null, "wall": 0.001, "section": null},
+            "bend": null,
+            "type": null,
+            "bend_type": null,
+            "predefined_type": null,
+            "object_type": null,
+            "name": "TF1",
+            "flow": null,
+            "system_type": null,
+            "from_port": null,
+            "to_port": null
+          },
+          "operation": {
+            "tool": "create_run",
+            "storey": "Building/Plan 1",
+            "ifc_class": "IfcDuctSegment",
+            "path": [[30, 5, 2.6], [36, 5, 2.6], [36, 9, 2.6]],
+            "shape": {"profile": "rectangle_hollow", "x": 0.4, "y": 0.2, "wall": 0.001},
+            "name": "TF1"
+          }
         }
       ]
     }

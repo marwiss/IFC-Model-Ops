@@ -293,7 +293,7 @@ TAKES_BY_OPERATION = {("move_origin", "id"): ("element", "type"), ("cut_terrain"
                       ("set_group", "ids"): ("element", "terrain", "spatial", "port"), ("add_to_assembly", "whole"): ("element",),
                       ("create_group", "ids"): ("element", "terrain", "spatial", "group", "port"), ("create_group", "parent"): ("group",),
                       ("create_group", "spatial"): ("site", "building", "spatial"), ("create_group", "origin_port"): ("port",),
-                      ("create_port", "element"): ("element",), ("connect_ports", "port"): ("port",), ("connect_ports", "other"): ("port",),
+                      ("create_port", "element"): ("element",), ("connect_ports", "port"): ("port",), ("create_run", "from_port"): ("port",), ("create_run", "to_port"): ("port",), ("connect_ports", "other"): ("port",),
                       ("connect_ports", "realizing_element"): ("element",), ("edit_port", "port"): ("port",), ("set_port_sizes", "ids"): ("element", "port"), ("change_group_class", "ids"): ("group",),
                       **{(op, "ids"): ("element", "terrain", "spatial", "group", "building", "site", "storey") for op in ("create_action_request", "create_project_order")},
                       ("create_project_order", "requests"): ("request",), ("create_project_order", "tasks"): ("phase",),
@@ -352,6 +352,10 @@ def refs_made(operation, ref):
         return len(o.get("rooms") or [])
     if o.get("tool") == "array_along":
         return (o.get("count") or 1) - 1
+    if o.get("tool") == "create_run":  # a segment for each stretch, a bend where it turns, and the two ports at its ends
+        ways = [[y - x for x, y in zip(a + [0] * (3 - len(a)), b + [0] * (3 - len(b)))] for a, b in zip(o.get("path") or [], (o.get("path") or [])[1:])]
+        cosine = lambda d, e: sum(x * y for x, y in zip(d, e)) / (math.hypot(*d) * math.hypot(*e))  # noqa: E731
+        return 2 + len(ways) + sum(cosine(d, e) < math.cos(math.radians(0.5)) for d, e in zip(ways, ways[1:]))
     if o.get("tool") == "split_along":
         return len(o.get("at") or [])
     if o.get("tool") == "create_elements":
@@ -397,6 +401,8 @@ def check_refs(ops):
             if o.get("tool") == "delete_elements":
                 deleted |= {r for r in o.get("ids") or [] if isinstance(r, str)}
             made += [(op.get("name"), MAKES.get(op.get("name"), "element"))] * refs_made(o, op.get("ref"))
+            if o.get("tool") == "create_run":
+                made[-2:] = [(op.get("name"), "port")] * 2
     return out
 
 

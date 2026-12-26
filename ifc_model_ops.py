@@ -43,7 +43,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.147.0"
+__version__ = "1.148.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1340,6 +1340,7 @@ OPERATION_FIELDS = {
     "create_type": "name:200 ifc_class predefined_type object_type:200 description:2000",
     "move_origin": "id point x_axis z_axis",
     "set_type_solids": "type solids(keep outline holes point x_axis z_axis depth)",
+    "create_run": "storey ifc_class path shape(profile x y radius wall section) bend type bend_type predefined_type object_type:200 name:200 flow system_type from_port to_port",
 }
 # ---- the operations' fields: end ----
 
@@ -7210,7 +7211,7 @@ class _Many:
     """create_elements, one step for what would be a step an element, and the rooms create_spaces draws from an outline."""
     # The operations a step may repeat: each makes one element with one ref, so that the n-th item's ref is the step's n-th.
     REPEATED = ("create_wall", "create_opening", "create_slab", "create_slab_opening", "create_element", "create_separation_line", "create_geographic_element", "create_annotation",
-                "create_property_line", "create_existing_building", "create_dimension", "create_port", "connect_ports")
+                "create_property_line", "create_existing_building", "create_dimension", "create_port", "connect_ports", "create_drawing")
 
     def op_create_elements(self, op):
         """Up to MAX_IDS elements of one create operation in one step (1.59.0): each item's fields laid over `common`'s, held to the
@@ -17835,6 +17836,128 @@ class _Pipes:
         t = max(0.0, min(length, sum((p[k] - a[k]) * d[k] for k in range(3))))
         return math.dist(p, [a[k] + d[k] * t for k in range(3)]), t
 
+    # -- a whole run in one step (P-2865, 1.148.0)
+    RUN_PROFILES = ("circle", "circle_hollow", "rectangle", "rectangle_hollow", "type")
+    RUN_STRAIGHT = 0.01  # metres of straight pipe that must be left between two bends of a run
+
+    def op_create_run(self, op):
+        """A run of pipe, duct, cable carrier or cable along `path` (1.148.0): a segment on each straight stretch, a bend fitting at each
+        point where it turns, and ports at every end, connected all along, with the flow and the system given or those of the ports it is
+        connected to (from_port, to_port). Where a point lies in a line the two segments meet there, connected to each other. The segments get the step's first refs, in order along the run,
+        the bends those after them, and the ports at the run's beginning and end the last two. Whether each bend fits its stretches is told before anything is made (run_legs)."""
+        decl = _ifc_declaration(self.schema_def(), self.check_class(self.element_class(op.get("ifc_class"))).name())
+        cls = decl.name()
+        if not self.kind_of(decl, "IfcFlowSegment"):
+            raise DataspatiumError("ifc_class must be a segment, %s, not %s" % ("IfcFlowSegment" if self.m.schema == "IFC2X3" else "IfcPipeSegment, IfcDuctSegment, IfcCableCarrierSegment or IfcCableSegment", cls))
+        shape = op.get("shape")
+        if not isinstance(shape, dict) or shape.get("profile") not in self.RUN_PROFILES:
+            raise DataspatiumError("shape must be an object with profile, one of %s: bends are drawn for round and rectangular sections" % ", ".join(self.RUN_PROFILES))
+        checked = self.element_shape(shape)
+        typ = self.element_type(op, cls)
+        legs, frames, bends = self.run_legs(op, self.run_section(checked, typ))
+        given = {k: v for k, v in checked.items() if k not in ("depth", "along") and v is not None}
+        storey = self.element_home(op.get("storey"))
+        plane = _cs_placement(storey.ObjectPlacement) or _cs_axes(None)
+        ends = [self.run_goal(op, key, plane, op["path"][i]) for key, i in (("from_port", 0), ("to_port", -1))]
+        ports = {"flow": op.get("flow"), "system_type": op.get("system_type")}
+        for port, ways in zip(ends, ({"SOURCE": "along", "SINK": "against"}, {"SOURCE": "against", "SINK": "along"})):
+            if port is not None:
+                ports["flow"] = ports["flow"] or dict(ways, SOURCEANDSINK="both").get(port.FlowDirection or "")
+                system = getattr(port, "SystemType", None)
+                ports["system_type"] = ports["system_type"] or (system if system not in ("NOTDEFINED", "USERDEFINED") else None)
+        runs = []
+        for (start, end), (_, x, _) in zip(legs, frames):
+            self.make_element({"storey": op.get("storey"), "ifc_class": cls, "predefined_type": op.get("predefined_type"), "object_type": op.get("object_type"), "name": op.get("name"),
+                               "type": op.get("type"), "shape": dict(given, path=[start, end]), "ports": ports})
+            run = self.world_run(self.refs["new-%d" % self.n_created])
+            run["was"] = (run["pts"][0], run["pts"][-1])
+            x = _cs_turn(plane, x)
+            if math.dist(run["x"], x) > 1e-6:  # carried round the bends before it, so that the section goes on as it came
+                run["x"] = x
+                self.write_run(run)
+            runs.append(run)
+        for a, b, turns in zip(runs, runs[1:], bends):
+            if turns:
+                self.make_fitting({"radius": op.get("bend"), "name": op.get("name"), "type": op.get("bend_type")}, "bend", [a, b])
+            else:
+                self.link_ports(self.end_port(a["e"], a["pts"][-1]), self.end_port(b["e"], b["pts"][0]))
+        for port, run, i in zip(ends, (runs[0], runs[-1]), (0, -1)):
+            mine = self.end_port(run["e"], run["pts"][i])
+            self.name_ref(mine)
+            if port is not None:
+                self.op_connect_ports({"port": mine.GlobalId, "other": port.GlobalId})
+        aside = [i + 1 for i, (d, x, _) in enumerate(frames) if abs(d[2]) < 0.7 and abs(x[2]) > 0.7]
+        if aside and checked["profile"].startswith("rectangle") and abs(checked["x"] - checked["y"]) > 1e-6:
+            self.notes.append("the run turns both in height and sideways, so its section lies on its side on stretch %s: its x stands up there" % _ifc_list([str(i) for i in aside], 10))
+
+    def run_goal(self, op, key, plane, point):
+        """The port that an end of a run is connected to, from_port or to_port, which lies where the path begins or ends; None without one."""
+        if op.get(key) in (None, ""):
+            return None
+        p, end = self.entity(op.get(key)), "begins" if key == "from_port" else "ends"
+        if not p.is_a("IfcDistributionPort"):
+            raise DataspatiumError("%s must name a port (IfcDistributionPort), not the %s #%d %r" % (key, p.is_a(), p.id(), _ifc_text(getattr(p, "Name", None)) or ""))
+        m = _cs_placement(getattr(p, "ObjectPlacement", None))
+        if m is not None:
+            there = [c * self.scale for c in _cs_at(_cs_invert(plane), m[3])]
+            if math.dist(there, list(point[:2]) + [point[2] if len(point) == 3 else 0.0]) > 0.002:
+                raise DataspatiumError("the path %s %.4g m from %s, which lies at [%s] in the storey's plane; let it %s there" % (
+                    end, math.dist(there, list(point[:2]) + [point[2] if len(point) == 3 else 0.0]), self.port_label(p), ", ".join("%.6g" % (round(c, 6) + 0.0) for c in there), end[:-1]))
+        return p
+
+    def run_section(self, shape, typ):
+        """The section of a run (as section gives it) from its checked shape, or from the profile of its type."""
+        if shape["profile"] == "type":
+            profiles = self.type_material(typ, "IfcMaterialProfileSet") if typ is not None and self.m.schema != "IFC2X3" else None
+            if profiles is None or len(profiles.MaterialProfiles or ()) != 1 or profiles.MaterialProfiles[0].Profile is None:
+                raise DataspatiumError("shape.profile type takes the profile of a type with one; the run's type has none, so give its shape")
+            return self.section(profiles.MaterialProfiles[0].Profile, "type %r" % (_ifc_text(typ.Name) or ""))
+        if shape["profile"].startswith("circle"):
+            return {"round": True, "x": shape["radius"], "y": shape["radius"], "wall": shape.get("wall")}
+        return {"round": False, "x": shape["x"] / 2.0, "y": shape["y"] / 2.0, "wall": shape.get("wall")}
+
+    def run_legs(self, op, section):
+        """A run's path, checked: ([(start, end) of each straight stretch, its bends taken off], [(direction, x, y) of the section on it],
+        [whether the run bends at each point between them]), in metres in the storey's plane. Refused, with what would fit, where a stretch
+        is too short for its bends."""
+        given = op.get("path")
+        if not isinstance(given, (list, tuple)) or not 2 <= len(given) <= self.MAX_PATH_POINTS:
+            raise DataspatiumError("path must be 2 to %d points, [x, y] or [x, y, z] in metres" % self.MAX_PATH_POINTS)
+        pts = []
+        for i, p in enumerate(given):
+            if not isinstance(p, (list, tuple)) or len(p) not in (2, 3):
+                raise DataspatiumError("point %d of path must be [x, y] or [x, y, z] in metres" % (i + 1))
+            pts.append(_cs_xy(p[:2], "path") + ((_cs_num({"z": p[2]}, "z"),) if len(p) == 3 else (0.0,)))
+        for i, (a, b) in enumerate(zip(pts, pts[1:])):
+            if math.dist(a, b) < self.RUN_STRAIGHT:
+                raise DataspatiumError("points %d and %d of path are less than %g m apart" % (i + 1, i + 2, self.RUN_STRAIGHT))
+        if math.dist(pts[0], pts[-1]) < 1e-6:
+            raise DataspatiumError("the path ends where it begins; a run has two ends: end it a point before, and join the ends with another run and create_fitting")
+        radius = None if op.get("bend") is None else _cs_num(op, "bend", positive=True)
+        first = self.path_frames(pts, True)[0][0][1]  # refuses a turn of more than MAX_PATH_TURN too
+        frames = self.run_frames(pts, first)
+        bends, takes, least = [], [], []
+        for i, ((d, x, y), (e, _, _)) in enumerate(zip(frames, frames[1:])):
+            angle = math.acos(max(-1.0, min(1.0, _cs_dot(d, e))))
+            bends.append(math.degrees(angle) >= 0.5)
+            reach = self.bend_reach(section, x, y, _cs_unit([e[k] - math.cos(angle) * d[k] for k in range(3)])) if bends[-1] else 0.0
+            if radius is not None and bends[-1] and (radius < reach - 1e-9 or radius > self.MAX_DEPTH):
+                raise DataspatiumError("bend %.4g m is no radius for the bend at point %d of path: it is measured to the axis and is at least half the section's width there, %.4g m, and at most %g m" % (radius, i + 2, reach, self.MAX_DEPTH))
+            tan = math.tan(angle / 2.0) if bends[-1] else 0.0
+            takes.append((round(3.0 * reach, 6) if radius is None else radius) * tan)
+            least.append((reach, tan))
+        takes, least = [0.0] + takes + [0.0], [(0.0, 0.0)] + least + [(0.0, 0.0)]
+        legs = []
+        for i, (a, b) in enumerate(zip(pts, pts[1:])):
+            length, used, d = math.dist(a, b), takes[i] + takes[i + 1], frames[i][0]
+            if length - used < self.RUN_STRAIGHT - 1e-9:
+                room, tight = length - self.RUN_STRAIGHT, sum(r * t for r, t in least[i:i + 2])
+                fits = math.floor(room / (least[i][1] + least[i + 1][1]) * 1000.0) / 1000.0
+                raise DataspatiumError("the bends do not fit between points %d and %d of path: they are %.4g m apart, and the bends take %.4g m and need %g m straight between them; %s" % (
+                    i + 1, i + 2, length, used, self.RUN_STRAIGHT, "move the points apart" if tight > room or fits < max(r for r, _ in least[i:i + 2]) else "move the points apart, or give bend, the radius, at most %.4g m" % fits))
+            legs.append(([a[k] + d[k] * takes[i] for k in range(3)], [b[k] - d[k] * takes[i + 1] for k in range(3)]))
+        return legs, frames, bends
+
     def op_create_fitting(self, op):
         """A fitting between flow segments, with its own body and ports, connected to theirs (1.62.0; cross and cap 1.89.0): kind bend, a round bend of `radius`
         between two segments whose axes meet; transition, `length` metres between two segments in one line or beside each other with
@@ -18019,7 +18142,7 @@ class _Pipes:
             raise DataspatiumError("%s have different sections at the bend; put a transition between them, or give them one section" % labels)
         inward = _cs_unit([out[k] - math.cos(angle) * da[k] for k in range(3)])
         y = _cs_cross(da, xa)
-        reach = sa["x"] if sa["round"] else abs(_cs_dot(xa, inward)) * sa["x"] + abs(_cs_dot(y, inward)) * sa["y"]
+        reach = self.bend_reach(sa, xa, y, inward)
         radius = _cs_num(op, "radius", positive=True) if op.get("radius") is not None else round(3.0 * reach, 6)
         if radius < reach - 1e-9 or radius > self.MAX_DEPTH:
             raise DataspatiumError("radius must be at least half the segment's width in the bend, %.4g m, and at most %g m; it is measured to the axis" % (reach, self.MAX_DEPTH))
@@ -18031,6 +18154,11 @@ class _Pipes:
         import ifcopenshell.util.element as el
         return {"at": start, "frame": (da, xa, y), "ends": [(a, i, start), (b, j, end)], "angle": angle,
                 "draw": lambda P, V: self.run_shape([P(start), P(corner), P(end)], V(xa), profile or el.copy_deep(self.m, a["profile"]), radius)}
+
+    @staticmethod
+    def bend_reach(section, x, y, inward):
+        """How far (metres) a section, x and y its axes, reaches from its axis toward the middle of a bend."""
+        return section["x"] if section["round"] else abs(_cs_dot(x, inward)) * section["x"] + abs(_cs_dot(y, inward)) * section["y"]
 
     def fit_transition(self, op, runs):
         a, b = runs
@@ -27610,9 +27738,14 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
     Since 1.145.0 (catalogue 1.121.0):
         set_type_solids {type, solids}: a type's form drawn freely, as straight extrusions on planes of their own; those named by keep stay, as they are or changed.
         type_solids tells a form the solids a type has, their outlines, planes and depths, how many elements follow, and why when its form is not drawn so.
+
+    Since 1.148.0 (catalogue 1.123.0):
+        create_run {storey, ifc_class, path, shape, bend, type, bend_type, predefined_type, object_type, name, flow, system_type, from_port, to_port}: a whole run of pipe, duct
+            or cable along points, a segment on each stretch and a bend where it turns, with ports connected all along.
+        create_elements repeats create_drawing too, such as a plan for each storey.
     """
 
-    CREATES = ("create_type", "create_wall", "fill_wall_opening", "create_line", "create_annotation", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "create_surface_layer", "array_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification", "create_action_request", "create_project_order")
+    CREATES = ("create_type", "create_wall", "fill_wall_opening", "create_line", "create_annotation", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "create_surface_layer", "array_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "create_run", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification", "create_action_request", "create_project_order")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -28127,6 +28260,13 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             self.refs[rec["ref"]] = e
         self.created.append(rec)
         return rec
+
+    def name_ref(self, e):
+        """The step's next ref for something it made and registered without one (1.148.0)."""
+        self.n_created += 1
+        ref = "new-%d" % self.n_created
+        self.created.of(e.id())[-1]["ref"] = ref
+        self.refs[ref] = e
 
     def touch(self, e):
         self._step_touched.add(e.id())
