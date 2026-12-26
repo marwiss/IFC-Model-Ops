@@ -19,9 +19,9 @@ notifications/initialized, ping, tools/list and tools/call. Written with the sta
     model_facts {session}                               the facts of the session's model (the core's facts)
     find_elements {session, ifc_class, name, storey, type_name, limit, offset}
                                                         the elements by class, name, storey and type
-    read_element {session, id}                          one element's attributes, properties, quantities and relationships
+    read_element {session, id}                          one element's attributes, properties, quantities, relationships and place
     list_rooms {session, storey, contents, limit, offset}
-                                                        the rooms with their area and height, and what lies in them
+                                                        the rooms with area, height and outline, and what lies in them
     suspect_classes {session, rules, limit}             what in the model seems to have the wrong class, and the steps that would change it
     compare_versions {a, b, by_guid, whole, entries}    what differs between two versions, each a file or a session
     close_model {session}                               the session closed

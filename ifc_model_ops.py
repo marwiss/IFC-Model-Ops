@@ -43,7 +43,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.161.0"
+__version__ = "1.164.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -28658,6 +28658,9 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         layers_to_parts {ids, layers: [{..., taper}]}: a slab that falls toward drains over a level underside, whose layer with taper true takes up the fall; create_slab and
         edit_element give such a slab a type with layers, without a layer set usage.
 
+    Since 1.164.0 (catalogue 1.138.0):
+        list_rooms says where each room lies and which doors and windows it has, and read_element where an element stands; create_element takes what it says.
+
     Since 1.161.0 (catalogue 1.135.0):
         A work schedule keeps a finish somebody gave it too, when that is after its last task.
 
@@ -56485,6 +56488,7 @@ def facts(model, digits=3):
 # ---- reading a model (1.143.0) ------------------------------------------------------------------------------------------------
 READ_MOST = 200  # the most elements or rooms one answer lists
 READ_REFS = 20  # the most elements named of one relationship, and of one class in a room
+READ_CORNERS = 60  # the most corners given of a room
 READ_SETS = 40  # the most property sets, and the most values of one set, that read_element gives
 READ_TEXT = 300  # the longest text given whole
 
@@ -56670,6 +56674,8 @@ def read_element(model, id=None, ref=None):
         "documents" (1.160.0: {"count", "documents": the first 20, each with its name, identification, location, description, revision and
         valid_until}), "tasks" ({"count", "tasks": the 20 latest tasks and logbook entries about it, each with its kind, schedule, status,
         completion, 0 to 1, start, finish, actual_start and actual_finish}) and, of an IfcTask, "task" (the same, and the "elements" it is about)
+        "place" (1.164.0), of what stands somewhere: {"storey", "at" [x, y], "z" (above the storey), "rotation" (degrees counter-clockwise, None when it
+        does not stand upright), "box" {"min", "max"} (the lowest and highest [x, y, z] of its shape, None without one)}, in metres in the storey's plane, as the steps take them
 
     Long texts and lists are cut, and at most 40 sets with 40 values each are given; "cut" says so."""
     if (ref if id is None else id) is None:
@@ -56719,15 +56725,55 @@ def read_element(model, id=None, ref=None):
     out["tasks"] = {"count": len(tasks), "tasks": tasks[:READ_REFS]}
     if e.is_a("IfcTask"):
         out["task"] = _read_task(r, e, elements=True)
+    place = _read_place(model, e, box=True, reader=r)
+    if place is not None:
+        out["place"] = place
+    return out
+
+
+def _read_floor(model, storey):
+    """The way from the model's coordinates, in metres, into a storey's plane, where the steps count from; the model's own without a storey (1.164.0)."""
+    frame = _cs_placement(storey.ObjectPlacement) if storey is not None and storey.ObjectPlacement is not None else None
+    if frame is None:
+        return tuple
+    k, (x, y, z, o) = _read_unit(model), frame
+
+    def into(p):
+        d = [p[i] - o[i] * k for i in range(3)]
+        return tuple(sum(a[i] * d[i] for i in range(3)) for a in (x, y, z))
+    return into
+
+
+def _read_place(model, e, box=False, reader=None):
+    """Where an element or a room stands, as read_element says it, with `box` the bounds of its shape or of its parts' when it has none itself.
+    None for what stands nowhere, and for a storey, which the others are counted from (1.164.0)."""
+    if not e.is_a("IfcProduct") or getattr(e, "ObjectPlacement", None) is None or e.is_a("IfcBuildingStorey"):
+        return None
+    frame = _cs_placement(e.ObjectPlacement)
+    if frame is None:
+        return None
+    k, storey = _read_unit(model), (reader or _Reader(model)).storey(e)
+    into = _read_floor(model, storey)
+    o = into([v * k for v in frame[3]])
+    toward = into([frame[3][i] * k + frame[0][i] for i in range(3)])
+    level = math.hypot(toward[0] - o[0], toward[1] - o[1]) > 1e-6
+    out = {"storey": _read_text(_ifc_text(storey.Name)) if storey is not None else None, "at": [round(o[0], 3) + 0.0, round(o[1], 3) + 0.0], "z": round(o[2], 3) + 0.0,
+           "rotation": round(math.degrees(math.atan2(toward[1] - o[1], toward[0] - o[0])) % 360.0, 2) % 360.0 if level else None}
+    if box:
+        parts = [e] if getattr(e, "Representation", None) is not None else [x for r in getattr(e, "IsDecomposedBy", None) or () for x in r.RelatedObjects or () if getattr(x, "Representation", None) is not None][:50]
+        points = [into(p) for b in _read_bodies(model, parts)[0].values() for p in b.tri.reshape(-1, 3).tolist()]
+        out["box"] = {"min": [round(min(p[i] for p in points), 3) + 0.0 for i in range(3)], "max": [round(max(p[i] for p in points), 3) + 0.0 for i in range(3)]} if points else None
     return out
 
 
 def list_rooms(model, storey=None, contents=False, limit=50, offset=0):
     """The rooms (IfcSpace) of a model, or of one storey (1.143.0): {"count", "rooms": [{"id", "global_id", "name", "long_name",
-    "storey", "predefined_type", "area" (m²: the quantity, else measured on the shape), "height" (m), "contents"}], "more"}, at most `limit`
-    (200) from `offset`, by storey and name. With `contents`, the shapes are read, and "contents" says what lies in each room, by class:
-    {class: {"count", "elements": [{"id", "global_id", "ifc_class", "name"}] (20 at the most)}}: what the file places in the room, and what else has the middle of its shape there. What bounds the
-    rooms (walls, slabs, roofs, doors, windows, columns, beams, coverings) is only among it when the file places it in the room. "unread" counts the shapes that could not be read."""
+    "storey", "predefined_type", "area" (m²: the quantity, else measured on the shape), "height" (m), "outline", "floor", "contents"}], "more"}, at most `limit`
+    (200) from `offset`, by storey and name. "outline" is the room's corners [x, y] (60 at the most) and "floor" its lowest point above the storey, in metres in
+    the storey's plane as the steps take them, None when its shape cannot be read (1.164.0). With `contents`, "contents" says what lies in each room, by class:
+    {class: {"count", "elements": [{"id", "global_id", "ifc_class", "name"}] (20 at the most)}}: what the file places in the room, and what else has the middle of its shape there, and
+    the doors and windows in its walls (1.164.0): those the file's room boundaries name and, of a door or window that none names, those with the room in front of them or behind them. What else bounds
+    the rooms (walls, slabs, roofs, columns, beams, coverings) is only among it when the file places it in the room. "unread" counts the shapes that could not be read."""
     limit, offset = _read_window(limit, offset)
     r = _Reader(model)
     names = [_ifc_text(s.Name) or "" for s in model.by_type("IfcBuildingStorey")]
@@ -56748,8 +56794,7 @@ def list_rooms(model, storey=None, contents=False, limit=50, offset=0):
 
     def quantity(e, *keys):
         return next((quantities[e.id()][k] for k in keys if quantities[e.id()].get(k)), None)
-    measured = [e for _, e in shown if contents or quantity(e, "NetFloorArea", "GrossFloorArea") is None]
-    bodies, unread = _read_bodies(model, measured)
+    bodies, unread = _read_bodies(model, [e for _, e in shown])
     lying = {}
     if contents and bodies:
         bounding = ("IfcWall", "IfcSlab", "IfcRoof", "IfcDoor", "IfcWindow", "IfcColumn", "IfcBeam", "IfcCovering", "IfcCurtainWall", "IfcFeatureElement", "IfcFooting", "IfcPile", "IfcMember", "IfcPlate")
@@ -56764,7 +56809,13 @@ def list_rooms(model, storey=None, contents=False, limit=50, offset=0):
                 if room.lo <= z <= room.hi and room.box[0] <= b.at[0] <= room.box[2] and room.box[1] <= b.at[1] <= room.box[3] and room.cut(min(max(z, room.lo + 0.05), room.hi - 0.05)).covers(shapely.Point(b.at)):
                     lying.setdefault(i, []).append(b.e)
                     break
-    out = []
+    if contents and shown:
+        fills, missed = _read_room_fills(model, [e for _, e in shown], bodies)
+        unread += missed
+        for i, found in fills.items():
+            named = {x.id() for x in placed.get(i, [])}
+            lying.setdefault(i, []).extend(x for x in found if x.id() not in named)
+    out, planes = [], {}
     for s, e in shown:
         b = bodies.get(e.id())
         area, height = quantity(e, "NetFloorArea", "GrossFloorArea"), quantity(e, "Height", "FinishCeilingHeight", "NetHeight", "GrossHeight")
@@ -56773,7 +56824,16 @@ def list_rooms(model, storey=None, contents=False, limit=50, offset=0):
         if height is None and b is not None:
             height = b.height
         row = {**r.name(e), "long_name": _read_text(_ifc_text(getattr(e, "LongName", None))), "predefined_type": _ifc_text(getattr(e, "PredefinedType", None) or getattr(e, "InteriorOrExteriorSpace", None)),
-               "storey": _read_text(_ifc_text(s.Name)) if s is not None else None, "area": round(area, 2) if area is not None else None, "height": round(height, 3) if height is not None else None}
+               "storey": _read_text(_ifc_text(s.Name)) if s is not None else None, "area": round(area, 2) if area is not None else None, "height": round(height, 3) if height is not None else None,
+               "outline": None, "floor": None}
+        section = b.cut(b.lo + min(0.5, b.height / 2)) if b is not None else None
+        if section is not None and not section.is_empty:
+            on = s.id() if s is not None else 0
+            if on not in planes:
+                planes[on] = _read_floor(model, s)
+            into = planes[on]
+            row["outline"] = [[round(v, 2) + 0.0 for v in into((x, y, b.lo))[:2]] for x, y in _read_outline(section)[:READ_CORNERS]]
+            row["floor"] = round(into((b.at[0], b.at[1], b.lo))[2], 3) + 0.0
         if contents:
             by = {}
             for x in placed.get(e.id(), []) + lying.get(e.id(), []):
@@ -56781,6 +56841,55 @@ def list_rooms(model, storey=None, contents=False, limit=50, offset=0):
             row["contents"] = {k: r.many(by[k]) for k in sorted(by)}
         out.append(row)
     return {"count": len(rooms), "rooms": out, "more": max(0, len(rooms) - offset - limit), "unread": unread}
+
+
+def _read_outline(section):
+    """The corners of a body's section, of its largest part, without the hair's width that lies round it (_SuspectBody._cut) and without corners that turn nothing."""
+    whole = max(getattr(section, "geoms", [section]), key=lambda g: g.area)
+    less = whole.buffer(-0.01, join_style=2)
+    less = max(getattr(less, "geoms", [less]), key=lambda g: g.area)
+    return (whole if less.is_empty else less).simplify(0.002).exterior.coords[:-1]
+
+
+def _read_room_fills(model, rooms, bodies):
+    """The doors and windows in the walls of some rooms, by the room's id, and how many shapes could not be read: those that boundaries of rooms name, and of
+    the others those that have the room within 0.7 m of their middle, in front of them or behind them (1.164.0). Only the shapes of those placed near one of the
+    rooms are read, or at the origin of the model or of a storey, as a shape drawn in the model's coordinates is: in a large model that is most of the time."""
+    import shapely
+    found, named = {e.id(): {} for e in rooms}, set()
+    for r in model.by_type("IfcRelSpaceBoundary"):
+        e, room = r.RelatedBuildingElement, r.RelatingSpace
+        if e is not None and room is not None and room.is_a("IfcSpace") and (e.is_a("IfcDoor") or e.is_a("IfcWindow")):
+            named.add(e.id())
+            if room.id() in found:
+                found[room.id()][e.id()] = e
+    loose = [e for c in ("IfcDoor", "IfcWindow") for e in model.by_type(c) if e.id() not in named and getattr(e, "ObjectPlacement", None) is not None]
+    k = _read_unit(model) if loose and bodies else 1.0
+    origins = [(0.0, 0.0, 0.0)] + [tuple(f[3]) for f in (_cs_placement(s.ObjectPlacement) for s in model.by_type("IfcBuildingStorey") if s.ObjectPlacement is not None) if f is not None]
+    boxes = [(x.box[0] - 5, x.box[1] - 5, x.lo - 3, x.box[2] + 5, x.box[3] + 5, x.hi + 3) for x in bodies.values()]
+
+    def near_by(e):
+        frame = _cs_placement(e.ObjectPlacement)
+        if frame is None or any(math.dist(frame[3], o) * k < 1e-3 for o in origins):
+            return True
+        x, y, z = (v * k for v in frame[3])
+        return any(b[0] <= x <= b[3] and b[1] <= y <= b[4] and b[2] <= z <= b[5] for b in boxes)
+    fills, unread = _read_bodies(model, [e for e in loose if near_by(e)]) if loose and bodies else ({}, 0)
+    for b in fills.values():
+        frame = _cs_placement(b.e.ObjectPlacement)
+        n = frame[1] if frame is not None else None  # across the wall, as IFC lays a door and a window
+        if n is None or math.hypot(n[0], n[1]) < 0.5:
+            continue
+        z = (b.lo + b.hi) / 2
+        near = [(i, x) for i, x in bodies.items() if x.lo - 0.05 <= z <= x.hi + 0.05 and x.box[0] - 0.7 <= b.at[0] <= x.box[2] + 0.7 and x.box[1] - 0.7 <= b.at[1] <= x.box[3] + 0.7]
+        for side in (1.0, -1.0) if near else ():
+            for far in range(1, 15):  # out through the wall
+                p = shapely.Point(b.at[0] + side * n[0] * 0.05 * far, b.at[1] + side * n[1] * 0.05 * far)
+                room = next((i for i, x in near if x.box[0] <= p.x <= x.box[2] and x.box[1] <= p.y <= x.box[3] and x.cut(min(max(z, x.lo + 0.05), x.hi - 0.05)).covers(p)), None)
+                if room is not None:
+                    found[room][b.e.id()] = b.e
+                    break
+    return {i: sorted(x.values(), key=lambda e: e.id()) for i, x in found.items()}, unread
 
 
 def _read_bodies(model, elements):

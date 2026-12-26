@@ -99,3 +99,6 @@ What each version of ifc-model-ops brought, the latest last. Notes of earlier ve
   from the tasks or is the time the schedule was made still follows them, and a task before the start still moves it. `read_element` also gives the documents tied to an object, the tasks and logbook entries about it, and of a task its days and elements.
 - **A schedule keeps the finish it was given** (1.161.0, catalogue 1.135.0): as with the start in 1.160.0, a finish after the last task stays when tasks are made, moved, given other days or removed. A finish that came from
   the tasks still follows them, and a task that ends after the finish still moves it.
+- **Where rooms and elements stand** (1.164.0, catalogue 1.138.0): `list_rooms` gives each room's `outline`, its corners, and `floor`, how high it begins, and with `contents` also the doors and windows in its walls: those the
+  file's room boundaries name, and of the others those with the room in front of them or behind them. `read_element` gives `place`: the storey, the origin, the rotation and the bounds of the shape. All are in metres in the storey's
+  plane, as the steps take them. The catalogue says what `z` is in `create_element`: the underside of what stands, and the middle of the profile of what lies.
