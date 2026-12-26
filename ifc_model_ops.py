@@ -43,7 +43,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.156.1"
+__version__ = "1.156.2"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -31057,7 +31057,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             rel.ParentBoundary = parent
         else:
             rel.Name = "1stLevel"
-        if self.owner is not None and rel.OwnerHistory is None:
+        if self.owner is not None and reuse is None:
             rel.OwnerHistory = self.owner
         return rel
 
@@ -53242,9 +53242,10 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             self.restore_owner_settings(previous)
             self.give_void_definitions(void)
         if self.owner is not None:
-            # The API makes some relationships without an owner history; IFC2X3 requires one on every IfcRoot.
+            # The API makes some relationships without an owner history. IFC2X3 requires one on every IfcRoot; in IFC4 and later it is optional,
+            # and what the file had without one stays so: nobody asked for it to change (1.156.2).
             for e in self.m.by_type("IfcRoot"):
-                if e.OwnerHistory is None:
+                if e.OwnerHistory is None and (self.m.schema == "IFC2X3" or e.id() > self._top_before):
                     e.OwnerHistory = self.owner
         self.stamp_history()
         self.guid_changes = self.base_changes()
@@ -53338,28 +53339,24 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         IfcOwnerHistory ADDED, with the change set's time as CreationDate and LastModifiedDate (IFC4's CorrectChangeAction wants the
         latter). Each element it changed gets a MODIFIED copy of the history it had, one per history: the owning user, the owning
         application and the creation date kept, the change set's time as LastModifiedDate and the application as
-        LastModifyingApplication. What is added, and a changed element without a history, is owned by the neutral user
-        (neutral_user), never by the person who made the change, so no personal data comes in. Histories nothing refers to any more
-        are removed, except the file's first, which IFC2X3 lends to new instances."""
+        LastModifyingApplication. What is added is owned by the neutral user (neutral_user), never by the person who made the change,
+        so no personal data comes in. A changed element without a history stays without one (1.156.2; IFC4 and later, where it is
+        optional): IfcOwnerHistory cannot say who changed something without saying who owns it, which application made it and when, and
+        nobody knows that here. Histories nothing refers to any more are removed, except the file's first, which IFC2X3 lends to new
+        instances."""
         if not self.history:
             return
         import time
         now = int(self.history["time"] if self.history["time"] is not None else time.time())
-        app = self.history_application()
-        users = []
-
-        def user():
-            if not users:
-                users.append(self.neutral_user(app.ApplicationDeveloper))
-            return users[0]
-
+        app = None  # made when something is written with it
         old = {}
         added = None
         for e in self.m.by_type("IfcRoot"):
             if e.id() <= self._top_before:
                 continue
             if added is None:
-                added = self.m.create_entity("IfcOwnerHistory", OwningUser=user(), OwningApplication=app, State="READWRITE", ChangeAction="ADDED",
+                app = self.history_application()
+                added = self.m.create_entity("IfcOwnerHistory", OwningUser=self.neutral_user(app.ApplicationDeveloper), OwningApplication=app, State="READWRITE", ChangeAction="ADDED",
                                              LastModifiedDate=now, LastModifyingApplication=app, CreationDate=now)
             if e.OwnerHistory is not None and e.OwnerHistory != added:
                 old[e.OwnerHistory.id()] = e.OwnerHistory
@@ -53373,16 +53370,15 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             if e.id() <= 0 or e.id() > self._top_before or not e.is_a("IfcRoot"):
                 continue
             was = e.OwnerHistory
-            key = was.id() if was is not None else 0
-            if key not in modified:
-                modified[key] = self.m.create_entity(
-                    "IfcOwnerHistory", OwningUser=was.OwningUser if was is not None else user(),
-                    OwningApplication=was.OwningApplication if was is not None else app, State="READWRITE", ChangeAction="MODIFIED",
-                    LastModifiedDate=now, LastModifyingApplication=app,
-                    CreationDate=was.CreationDate if was is not None and was.CreationDate is not None else now)
-            if was is not None:
-                old[was.id()] = was
-            e.OwnerHistory = modified[key]
+            if was is None:
+                continue
+            if was.id() not in modified:
+                app = app or self.history_application()
+                modified[was.id()] = self.m.create_entity(
+                    "IfcOwnerHistory", OwningUser=was.OwningUser, OwningApplication=was.OwningApplication, State="READWRITE", ChangeAction="MODIFIED",
+                    LastModifiedDate=now, LastModifyingApplication=app, CreationDate=was.CreationDate if was.CreationDate is not None else now)
+            old[was.id()] = was
+            e.OwnerHistory = modified[was.id()]
         for h in old.values():
             if h != self.owner and h not in modified.values() and not self.m.get_total_inverses(h):
                 self.m.remove(h)

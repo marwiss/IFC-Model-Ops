@@ -82,3 +82,7 @@ What each version of ifc-model-ops brought, the latest last. Notes of earlier ve
   the path's first point, which buildingSMART's rule GEM111 refuses. It ends on the point itself now.
 - **A typed slab with falls over a level underside follows its type** (1.156.1): `edit_type` draws it anew when the layers get another thickness, and refuses the change when a drain would go through it.
   Its base quantities no longer keep the `Width` from before the falls, since it is not of one thickness.
+- **Only what was asked for is written** (1.156.2): from the second change set on, with `history`, every object of the file that had no owner history was given one, though nobody had touched it: a change of one
+  description wrote hundreds of rows, said that the application owned them, and made merges conflict. In IFC4 and later, where an owner history is optional, what had none has none now, also an element that is
+  changed: IfcOwnerHistory cannot say who changed something without saying who owns it, which application made it and when. One that has a history gets it updated as before, what is made gets one, and in
+  IFC2X3 every object has one. The application and the user are written only when a history names them.
