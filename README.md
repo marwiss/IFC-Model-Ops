@@ -20,7 +20,7 @@ Build and change IFC models (building information models in the open standard IF
 the rooms. One catalogue names the operations, and one Python core carries them out with
 [IfcOpenShell](https://ifcopenshell.org/). Use it from Python, from the command line, or let an AI agent use it through MCP.
 
-Version 1.152.0 has 199 operations (catalogue 1.127.0). The core uses no network, and writes what the IFC standard prescribes.
+Version 1.153.0 has 199 operations (catalogue 1.128.0). The core uses no network, and writes what the IFC standard prescribes.
 
 ## Install
 
@@ -42,10 +42,10 @@ Then, on all three:
 
 ```sh
 python -m pip install ifcopenshell
-python -m pip install "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.152.0"
+python -m pip install "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.153.0"
 ```
 
-In a project that uses uv: `uv add ifcopenshell "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.152.0"`.
+In a project that uses uv: `uv add ifcopenshell "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.153.0"`.
 
 ## A small house in Python
 
@@ -130,7 +130,7 @@ The exit code is 0 when all went well, 1 when a step or a model was refused, and
 [uv](https://docs.astral.sh/uv/) nothing has to be installed first:
 
 ```sh
-uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.152.0" ifc-model-ops-mcp
+uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.153.0" ifc-model-ops-mcp
 ```
 
 | Tool | What it does |
@@ -256,6 +256,8 @@ up to 1.137.0 are in [that version's README](https://github.com/marwiss/IFC-Mode
 - **Two versions paired by one rule** (1.152.0, catalogue 1.127.0): `compare_versions` pairs parts with new GlobalIds as Dataspatium's own comparison does. The same surface in the same place is certain
   however the file writes it, the name tells apart what the Tag does not, and in a file whose GlobalIds are nearly all new the Tag pairs for certain and the name as unsure. `replaced` says `why`.
 - **The same comparison with IfcOpenShell 0.9.1** (1.152.0): placements are read from their rows alone. 0.9.1 asks its geometry kernel, which could not place anything in a file whose units are unreadable.
+- **Stairs that wind through several turns** (1.153.0, catalogue 1.128.0): `stair.more_turns` gives one or two further quarter turns with winding steps, so that a stair can wind through two or three
+  corners in one flight; `edit_element` reads, changes and removes them. An `IfcStairFlight` that is a part of a stair can wind too, so a stair may have winding steps in one turn and a landing in the next.
 
 ## Contributing
 
