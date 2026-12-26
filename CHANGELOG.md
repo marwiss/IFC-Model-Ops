@@ -93,3 +93,5 @@ What each version of ifc-model-ops brought, the latest last. Notes of earlier ve
   keeps its GlobalId; `get_parameters` reads it. When a level slab is made, moved or changed so that rooms below reach into it, a note says how far, and the height that ends under it. Nothing is changed by itself.
 - **Walls follow their roof** (1.158.0, catalogue 1.132.0): when `edit_element` changes a roof, the walls that `extend_walls` connected to it are fitted under it in the same step, and keep their GlobalIds, openings, joins and
   connection. A note names them. A wall that cannot follow keeps its shape, with a note that says why and gives the step that fits it; so do the walls of a roof moved with `transform_elements`.
+- **Walls follow their slab, and what is moved** (1.159.0, catalogue 1.133.0): the walls that `extend_walls` connected to a slab follow it as those of a roof do, when its thickness, top, outline or type changes. When a roof or a slab is moved, its
+  walls follow at the end of the change set, unless they moved with it or got another height there. In 1.158.0 a moved roof left its walls, with a note.

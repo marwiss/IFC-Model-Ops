@@ -43,7 +43,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.158.0"
+__version__ = "1.159.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -28636,6 +28636,9 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         layers_to_parts {ids, layers: [{..., taper}]}: a slab that falls toward drains over a level underside, whose layer with taper true takes up the fall; create_slab and
         edit_element give such a slab a type with layers, without a layer set usage.
 
+    Since 1.159.0 (catalogue 1.133.0):
+        The walls that extend_walls connected to a slab follow it as those of a roof do, and both follow what transform_elements and the other moves do with it.
+
     Since 1.158.0 (catalogue 1.132.0):
         The walls that extend_walls connected to a roof follow it when edit_element changes the roof, and a note names them, or says why one could not.
 
@@ -28734,7 +28737,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         self.measured = set()  # ids of elements whose only change is their base quantities (compute_quantities); see reshaped
         self._hands = {}  # door and window type id -> its type of the other hand, made once (hand_type, 1.36.0)
         self.undone = {}  # frozenset of two walls' ids -> what their joins were that a change of the walls undid (keep_join)
-        self.moved_roofs = set()  # ids of the roofs transform_elements moved, for tell_moved_roofs
+        self.moved_above = {}  # id of a roof or slab that moved: its walls as they were, for follow_moved
         self.heightened = set()  # ids of the spaces that edit_element gave a height, for tell_high_rooms
         self.asked_rooms = {}  # space id -> its boundaries when compute_space_boundaries named it, while nothing else has touched it (untouch_rooms)
         self.join_kinds = {}  # frozenset of two walls' ids -> (mitre or butt, the relating wall's id) of a join undone (note_kind)
@@ -32996,7 +32999,6 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         added = {e.id() for e in along}
         loose = [p for e in flow + along for p in self.own_ports(e) if self.movable(p) and not self.placed_in(p, e)]  # placed in the storey by another program
         moved += [e for e in along + loose if all(e.id() != x.id() for x in moved)]
-        self.moved_roofs.update(e.id() for e in moved if e.is_a("IfcRoof"))
         self.relocate(moved, lambda e, plane: self.shift(e, base if e.id() in added or e.is_a("IfcPort") else plane, d), "move", 0.0)
         self.set_ends(ends)
         for run in runs:
@@ -33207,7 +33209,9 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         """Move the elements of relocating by place(e, plane), each that is not placed in another of them, in the absolute matrix of
         its plane (plane_of): a wall's joins undone first (unjoin, draw_out), so that join_walls makes them anew, and its spaces fitted
         afterwards (moving_wall, fit_spaces). An opening that moves without its wall must stay within the wall's body; with angle, how far place
-        turns (radians, 0 for a move), it goes along a curved wall (lay_along, 1.130.0)."""
+        turns (radians, 0 for a move), it goes along a curved wall (lay_along, 1.130.0). The walls connected to a roof or a slab that moves
+        follow it at the end of the change set (follow_moved, 1.159.0)."""
+        self.moving_above(moved)
         for e in moved:
             self.seat(e)
         ids = {e.id() for e in moved}
@@ -35251,10 +35255,11 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         first point (GEM111); thickness keeps its top where it is; a new type types it with the layers down from its top as create_slab
         lays them; a typed slab takes its thickness from its layers. fit is edit_type's (thickness, rise) in metres (1.43.0): the new
         thickness of its layers, and how far its top moves up, as the layers' place about its reference plane asks. What is nested in it follows
-        the face it sits on (settle_nested, 1.93.0)."""
-        held = self.hold_nested([slab])
+        the face it sits on (settle_nested, 1.93.0), and the walls connected to it follow it (walls_follow, 1.159.0)."""
+        held, under = self.hold_nested([slab]), self.walls_under(slab)
         self.change_slab(slab, op, fit)
         self.settle_nested(held, [slab])
+        self.walls_follow(slab, under)
 
     def change_slab(self, slab, op, fit=None):
         """edit_slab without what is nested in the slab."""
@@ -35477,12 +35482,12 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         self.settle_nested(held, [o for r in (roof.IsDecomposedBy or ()) for o in r.RelatedObjects if o.is_a("IfcSlab")])
         self.walls_follow(roof, under)
 
-    # -- walls that follow the roof they are connected to (1.158.0)
-    def walls_under(self, roof):
-        """The walls extend_walls connected to a roof, with the height of its own that one with a level top below the roof has: [(wall,
-        own top in metres or None)]."""
-        walls = [r.RelatingElement for r in (getattr(roof, "ConnectedFrom", None) or ()) if r.is_a() == "IfcRelConnectsElements" and r.Name != self.CLIPPING]
-        out, faces = [], None
+    # -- walls that follow the roof (1.158.0) or the slab (1.159.0) they are connected to
+    def walls_under(self, target):
+        """The walls extend_walls connected to a roof or a slab, with the height of its own that one with a level top below it has:
+        [(wall, own top in metres or None)]."""
+        walls = [r.RelatingElement for r in (getattr(target, "ConnectedFrom", None) or ()) if r.is_a() == "IfcRelConnectsElements" and r.Name != self.CLIPPING]
+        out, under = [], None
         for w in walls:
             if not w.is_a("IfcWall") or self.edit_kind(w) != "wall":
                 continue
@@ -35490,73 +35495,92 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             try:
                 own = self.own_top(w)
                 if own is None and not self.wall_clips(w):  # under a level underside nothing is cut
-                    faces = faces if faces is not None else self.roof_faces(roof)
+                    under = under if under is not None else self.underside(target)
                     height = (self.arc_frame(w) or self.wall_frame(w))["height"]
-                    own = height if height < self.roof_fit(w, roof, faces)[0] - 0.001 else None
+                    own = height if height < self.fit_under(w, target, under)[0] - 0.001 else None
             except DataspatiumError:
                 pass  # why it cannot follow is told by walls_follow
             out.append((w, own))
         return out
 
-    def under_roof(self, wall, own, roof, faces):
-        """Whether a wall is cut as the roof's faces are now: along the same planes, its top at the underside or at its own height."""
-        height, cuts = self.roof_fit(wall, roof, faces)
+    def underside(self, target):
+        """What a roof's or a slab's underside is read from once for all its walls: roof_faces, or slab_frame."""
+        return self.roof_faces(target) if target.is_a("IfcRoof") else self.slab_frame(target, True)
+
+    def fit_under(self, wall, target, under):
+        """(the height in metres that takes a wall up to a roof or a slab, the planes that cut it there): roof_fit, or slab_fit."""
+        return self.roof_fit(wall, target, under) if target.is_a("IfcRoof") else (self.slab_fit(wall, target, under), [])
+
+    def is_under(self, wall, own, target, under):
+        """Whether a wall is as the roof or the slab is now: cut along the same planes, its top at the underside or at its own height."""
+        height, cuts = self.fit_under(wall, target, under)
         clips = self.wall_clips(wall)
         near = lambda a, b: math.dist(a[1], b[1]) < 1e-6 and abs(sum((x - y) * n for x, y, n in zip(a[0], b[0], b[1]))) < self.u(0.0005)  # noqa: E731
         if len(cuts) != len(clips) or not all(any(near(c, k) for k in clips) for c in cuts):
             return False
-        return own is not None or abs((self.arc_frame(wall) or self.wall_frame(wall))["height"] - height) < 0.001
+        now = (self.arc_frame(wall) or self.wall_frame(wall))["height"]
+        return now < height + 0.001 if own is not None else abs(now - height) < 0.001
 
-    def walls_follow(self, roof, under):
-        """The walls connected to a roof (walls_under) fitted under it as edit_element left it: each keeps its GlobalId, its openings, its
-        joins and its connection, and a level top of its own below the roof. One that cannot follow keeps its shape, with a note that
-        says why and gives the step that fits it."""
-        if not under:
+    def walls_follow(self, target, walls, join=True):
+        """The walls connected to a roof or a slab (walls_under) fitted under it as it is now: each keeps its GlobalId, its openings, its
+        joins and its connection, and a level top of its own below it. One that cannot follow keeps its shape, with a note that says
+        why and gives the step that fits it."""
+        if not walls:
             return
-        self.join_now("the walls followed the roof", early=True)
-        done, left, faces = [], {}, None
-        for w, own in under:
+        if join:
+            self.join_now("the walls followed what they are connected to", early=True)
+        done, left, under, roof = [], {}, None, target.is_a("IfcRoof")
+        for w, own in walls:
             try:
-                faces = faces if faces is not None else self.roof_faces(roof)
-                self.valley_fit(w, roof, faces)
-                if self.under_roof(w, own, roof, faces):
+                under = under if under is not None else self.underside(target)
+                if roof:
+                    self.valley_fit(w, target, under)
+                if self.is_under(w, own, target, under):
                     continue
-                self.fit_to_roof(w, roof, faces, connected=True)
+                if roof:
+                    self.fit_to_roof(w, target, under, connected=True)
+                else:
+                    self.edit_wall(w, {"height": round(self.slab_fit(w, target, under), 9)}, fitted=True)
+                    self.touch(w)
                 if own is not None:
                     self.keep_top(w, own)
                 done.append(w)
             except DataspatiumError as why:
                 left.setdefault(str(why), []).append(w)
+        kind = "roof" if roof else "slab"
         if done:
             dressed = [w for w in done if any(c.is_a("IfcCovering") for c in self.coverings_of(w))]
-            self.note_once("wall%s %s follow%s roof %s, which changed%s" % (
-                "s" if len(done) > 1 else "", _ifc_list([self.element_label(w) for w in done]), "" if len(done) > 1 else "s", self.element_label(roof),
+            self.note_once("wall%s %s follow%s %s %s, which changed%s" % (
+                "s" if len(done) > 1 else "", _ifc_list([self.element_label(w) for w in done]), "" if len(done) > 1 else "s", kind, self.element_label(target),
                 "; update_coverings fits the coverings on %s" % _ifc_list([self.element_label(w) for w in dressed]) if dressed else ""))
-        for why, walls in left.items():
-            self.tell_left(roof, walls, why)
+        for why, kept in left.items():
+            self.note_once("wall%s %s keep%s the shape %s had under %s %s before it changed: %s. Fit %s with {\"tool\": \"extend_walls\", \"ids\": [%s], \"to\": \"%s\"}" % (
+                "s" if len(kept) > 1 else "", _ifc_list([self.element_label(w) for w in kept]), "" if len(kept) > 1 else "s", "they" if len(kept) > 1 else "it", kind,
+                self.element_label(target), why, "them" if len(kept) > 1 else "it", ", ".join('"%s"' % w.GlobalId for w in kept), target.GlobalId))
 
-    def tell_left(self, roof, walls, why):
-        """The note for walls connected to a roof that are not fitted under it as it is now, with the step that does it."""
-        self.note_once("wall%s %s keep%s the shape %s had under roof %s before it changed: %s. Fit %s with {\"tool\": \"extend_walls\", \"ids\": [%s], \"to\": \"%s\"}" % (
-            "s" if len(walls) > 1 else "", _ifc_list([self.element_label(w) for w in walls]), "" if len(walls) > 1 else "s", "they" if len(walls) > 1 else "it", self.element_label(roof),
-            why, "them" if len(walls) > 1 else "it", ", ".join('"%s"' % w.GlobalId for w in walls), roof.GlobalId))
+    def wall_top(self, wall):
+        """The top of a wall's body in its own coordinates, in metres; None for a wall of another form."""
+        try:
+            f = self.arc_frame(wall) or self.wall_frame(wall)
+        except DataspatiumError:
+            return None
+        return f["form"]["base"] * self.scale + f["height"]
 
-    def tell_moved_roofs(self):
-        """At the end of apply: a note for the walls connected to a roof that transform_elements moved, which are not under it as they were
-        (1.158.0). They are not changed: they may be meant to move too, or to stay."""
-        for i in self.moved_roofs:
-            roof = self.space_by_id(i)
-            under = self.walls_under(roof) if roof is not None else []
-            apart, faces = [], None
-            for w, own in under:
-                try:
-                    faces = faces if faces is not None else self.roof_faces(roof)
-                    if not self.under_roof(w, own, roof, faces):
-                        apart.append(w)
-                except DataspatiumError:
-                    apart.append(w)
-            if apart:
-                self.tell_left(roof, apart, "the roof moved without them" if len(apart) > 1 else "the roof moved without it")
+    def moving_above(self, moved):
+        """Before roofs and slabs move (relocate): the walls connected to them as they are, for follow_moved."""
+        for e in moved:
+            if (e.is_a("IfcRoof") or e.is_a("IfcSlab")) and e.id() not in self.moved_above:
+                self.moved_above[e.id()] = [(w, own, self.wall_top(w)) for w, own in self.walls_under(e)]
+
+    def follow_moved(self):
+        """At the end of apply: the walls connected to a roof or a slab that moved fitted under it where it is now, unless they moved with it
+        or the change set gave them another height (1.159.0)."""
+        for i, walls in self.moved_above.items():
+            target = self.space_by_id(i)
+            if target is None:
+                continue
+            still = {w.id() for w, _ in self.walls_under(target)}
+            self.walls_follow(target, [(w, own) for w, own, top in walls if w.id() in still and top is not None and abs((self.wall_top(w) or 0.0) - top) < 1e-6], join=False)
 
     def redraw_roof(self, roof, op, held):
         """edit_element on a roof (roof_frame): base (the eaves' height above the storey) lifts it, and pitch and overhang make its faces
@@ -36009,9 +36033,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             return
         if kind != "slab":
             raise DataspatiumError("%s #%d %r is not a slab: extend_walls extends walls to a slab" % (slab.is_a(), slab.id(), _ifc_text(getattr(slab, "Name", None)) or ""))
-        from shapely.geometry import Polygon
         g = self.slab_frame(slab, True)
-        P = _cs_placement(slab.ObjectPlacement)
         walls = self.elements(op)
         if len({w.id() for w in walls}) != len(walls):
             raise DataspatiumError("ids must not name a wall twice")
@@ -36019,22 +36041,29 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         for w in walls:
             if self.edit_kind(w) != "wall":
                 raise DataspatiumError("%s #%d %r is not a wall: extend_walls extends walls" % (w.is_a(), w.id(), _ifc_text(getattr(w, "Name", None)) or ""))
-            f = self.arc_frame(w) or self.wall_frame(w)
-            B = _cs_compose(_cs_compose(_cs_invert(f["S"]), P), _cs_axes(g["item"].Position))  # the slab's body in the wall's storey
-            under = B[3][2]
-            T = _cs_compose(_cs_invert(f["S"]), _cs_placement(self.container(slab).ObjectPlacement))
-            there = lambda r: [(q[0] * self.scale, q[1] * self.scale) for q in (_cs_at(T, (x / self.scale, y / self.scale, 0.0)) for x, y in _cs_chords(r))]  # noqa: E731
-            outline = there(g["corners"])
-            mid = f.get("through") or ((f["start"][0] + f["end"][0]) / 2.0, (f["start"][1] + f["end"][1]) / 2.0)
-            if not _cs_in_or_near(outline, mid, f["thickness"] / 2.0 + 0.001) or any(Polygon(there(h)).contains(_cs_shapely_point(mid)) for h in g["holes"]):
-                raise DataspatiumError("wall #%d does not stand under slab #%d" % (w.id(), slab.id()))
-            height = (under - f["z"] - f["form"]["base"]) * self.scale
-            if height < self.MIN_WALL:
-                raise DataspatiumError("slab #%d does not lie above wall #%d: its underside is %.4g m above the wall's base" % (slab.id(), w.id(), height))
-            plan.append((w, height))
+            plan.append((w, self.slab_fit(w, slab, g)))
         for w, height in plan:
             self.edit_wall(w, {"height": height}, fitted=True)
             self.connect_to(w, slab)
+
+    def slab_fit(self, w, slab, g):
+        """The height in metres that takes a wall's top to the underside of a slab over it (slab_frame's g); refused for a wall that does not
+        stand under the slab, or that the slab does not lie above."""
+        from shapely.geometry import Polygon
+        P = _cs_placement(slab.ObjectPlacement)
+        f = self.arc_frame(w) or self.wall_frame(w)
+        B = _cs_compose(_cs_compose(_cs_invert(f["S"]), P), _cs_axes(g["item"].Position))  # the slab's body in the wall's storey
+        under = B[3][2]
+        T = _cs_compose(_cs_invert(f["S"]), _cs_placement(self.container(slab).ObjectPlacement))
+        there = lambda r: [(q[0] * self.scale, q[1] * self.scale) for q in (_cs_at(T, (x / self.scale, y / self.scale, 0.0)) for x, y in _cs_chords(r))]  # noqa: E731
+        outline = there(g["corners"])
+        mid = f.get("through") or ((f["start"][0] + f["end"][0]) / 2.0, (f["start"][1] + f["end"][1]) / 2.0)
+        if not _cs_in_or_near(outline, mid, f["thickness"] / 2.0 + 0.001) or any(Polygon(there(h)).contains(_cs_shapely_point(mid)) for h in g["holes"]):
+            raise DataspatiumError("wall #%d does not stand under slab #%d" % (w.id(), slab.id()))
+        height = (under - f["z"] - f["form"]["base"]) * self.scale
+        if height < self.MIN_WALL:
+            raise DataspatiumError("slab #%d does not lie above wall #%d: its underside is %.4g m above the wall's base" % (slab.id(), w.id(), height))
+        return height
 
     def valley_fit(self, wall, roof, faces):
         """roof_fit of a wall, which refuses one that a valley crosses. Where that is only the corner of two walls joined end to end, one of
@@ -50087,11 +50116,10 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         (base_quantities) and last the space boundaries near it (space_boundaries), after the spaces have been fitted. A fault in any
         becomes a note in the report, and the operations stand."""
         for step, what in ((self.settle_joins, "the wall joins"), (self.join_walls, "the wall joins"), (self.check_openings, "the check of the openings in the joined walls"),
-                           (self.fit_spaces, "the spaces along the moved walls"),
+                           (self.fit_spaces, "the spaces along the moved walls"), (self.follow_moved, "the walls under what moved"),
                            (self.fit_coverings, "the coverings of the rooms"), (self.fit_symbols, "the plan symbols of the doors and windows"),
                            (self.fit_casings, "the casings of the doors"), (self.base_quantities, "the base quantities"), (self.part_costs, "the quantities of the cost items"),
                            (self.settle_bodies, ""), (self.space_boundaries, "the space boundaries"), (self.tell_rooms, "the reading of the divided rooms"),
-                           (self.tell_moved_roofs, "the reading of the walls under the moved roofs"),
                            (self.tell_high_rooms, "the reading of the rooms under the slabs"), (self.second_boundaries, "the second-level space boundaries")):
             try:
                 step()
