@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.136.0",
+  "catalogue": "1.137.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -132,7 +132,7 @@
       "applies": "both",
       "where": "set_document: name and identification"
     },
-    "location_length": {"value": 2000, "unit": "characters", "applies": "both", "where": "set_document: location"},
+    "location_length": {"value": 2000, "unit": "characters", "applies": "both", "where": "set_document and set_library_information: location"},
     "library_length": {"value": 2000, "unit": "characters", "applies": "core", "where": "append_type, update_type and lift_type: library, the name of a library the host has opened"},
     "max_rooms": {"value": 200, "unit": "count", "applies": "both", "where": "create_spaces: rooms"},
     "min_outline_corners": {
@@ -16586,6 +16586,67 @@
       ]
     },
     {
+      "name": "set_library_information",
+      "since": "1.163.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Say the name, version, date, publisher, address and license of the library that this file is.",
+      "description": "Say what the library this file is, is called and which version it is, so that the file can be shared as it stands: name, description, version (a text such as 3 or 2026-B), date (the version's day, YYYY-MM-DD), publisher (the organisation's name, never a person's), location (the address the library is published at, https alone, without a user name or password in it; left out when there is none) and license: {id, name, location}, where id is the license's SPDX id, such as CC-BY-4.0, or LicenseRef-... for one without, and location the address of its text. Never guessed: a license is given only when the publisher has said it. Written in IFC as an IfcLibraryInformation and, for the license, an IfcDocumentInformation whose Purpose is License, both related to the file's IfcProjectLibrary, which is made, and named so, when there is none; in IFC2X3, which has no project library, to its IfcProject, and there a description has no place. What the library says already is changed in place, unless it is related to types or anything else too, which then keep it while the library gets its own; the same step twice changes nothing. A library that says more than once what it is, or has several licenses, is refused with a list of them. A person who was the publisher is replaced by the organisation. A field left out or null keeps what it has, and an empty text takes it off; license is given whole, and {} takes it off. project_library, the GlobalId of an IfcProjectLibrary, is needed only when the file has several. Where the types in the library came from (append_type, set_library) is not changed. read_library_information reads it all.",
+      "operation": {
+        "type": "object",
+        "description": "At least one of name, description, version, date, publisher, location and license is given.",
+        "properties": {
+          "tool": {"const": "set_library_information"},
+          "name": {"type": ["string", "null"], "maxLength": 255, "pattern": "\\S"},
+          "description": {"type": ["string", "null"], "maxLength": 2000},
+          "version": {"type": ["string", "null"], "maxLength": 255},
+          "date": {"type": ["string", "null"], "maxLength": 10, "pattern": "^([0-9]{4}-[0-9]{2}-[0-9]{2})?$"},
+          "publisher": {"type": ["string", "null"], "maxLength": 255},
+          "location": {"type": ["string", "null"], "maxLength": 2000, "pattern": "^(https://[^\\s/?#@\\\\]+([/?#]\\S*)?)?$"},
+          "license": {
+            "type": ["object", "null"],
+            "properties": {
+              "id": {"type": "string", "maxLength": 255, "pattern": "^[A-Za-z0-9][A-Za-z0-9.+-]*$"},
+              "name": {"type": "string", "maxLength": 255, "pattern": "\\S"},
+              "location": {"type": ["string", "null"], "maxLength": 2000, "pattern": "^(https://[^\\s/?#@\\\\]+([/?#]\\S*)?)?$"}
+            },
+            "additionalProperties": false
+          },
+          "project_library": {"type": ["string", "null"], "pattern": "^[0-9A-Za-z_$]{22}$"}
+        },
+        "required": ["tool"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "name": {"type": ["string", "null"]},
+          "description": {"type": ["string", "null"]},
+          "version": {"type": ["string", "null"]},
+          "date": {"type": ["string", "null"]},
+          "publisher": {"type": ["string", "null"]},
+          "location": {"type": ["string", "null"]},
+          "license": {
+            "type": ["object", "null"],
+            "properties": {
+              "id": {"type": "string"},
+              "name": {"type": "string"},
+              "location": {"type": ["string", "null"]}
+            }
+          },
+          "project_library": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["document_text_length", "location_length", "description_length"],
+      "examples": [
+        {
+          "tool": {"name": "Example wall types", "description": null, "version": "2026-B", "date": "2026-12-26", "publisher": "Example Ltd", "location": "https://example.org/walls.ifc", "license": {"id": "CC-BY-4.0", "name": "Creative Commons Attribution 4.0", "location": "https://creativecommons.org/licenses/by/4.0/"}, "project_library": null},
+          "operation": {"tool": "set_library_information", "name": "Example wall types", "version": "2026-B", "date": "2026-12-26", "publisher": "Example Ltd", "location": "https://example.org/walls.ifc", "license": {"id": "CC-BY-4.0", "name": "Creative Commons Attribution 4.0", "location": "https://creativecommons.org/licenses/by/4.0/"}}
+        }
+      ]
+    },
+    {
       "name": "create_line",
       "since": "1.108.0",
       "effect": "create",
@@ -18425,6 +18486,71 @@
         "additionalProperties": false
       },
       "examples": [{"tool": {"rules": null, "limit": null}}, {"tool": {"rules": ["name_says", "slab_stands"], "limit": 20}}]
+    },
+    {
+      "name": "read_library_information",
+      "since": "1.163.0",
+      "effect": "read",
+      "takes": "model",
+      "summary": "Say what a library's file says of itself: name, version, date, publisher, address and license.",
+      "description": "What a file that is a library says of itself, as set_library_information writes it: one row for each IfcProjectLibrary, or for the IfcProject when there is none, as always in IFC2X3, with its name, description, version, date, publisher, location and license, and in missing which of name, version, date, publisher and license it does not say. No license said is not the same as free to use. Only what is related to the library itself counts, not where a type in it came from. When a library says it more than once nothing is chosen: those fields are null, and information and licenses list what it says; information also when it has another name than the IfcProjectLibrary, whose name is the one given. An address is given as the file has it, and is not checked. All of it is the file's own claim, and is to be shown as such. Nothing is changed.",
+      "tool": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "returns": {
+        "type": "object",
+        "properties": {
+          "schema": {"type": "string"},
+          "count": {"type": "integer"},
+          "libraries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "global_id": {"type": "string"},
+                "ifc_class": {"type": "string", "enum": ["IfcProjectLibrary", "IfcProject"]},
+                "name": {"type": ["string", "null"]},
+                "description": {"type": ["string", "null"]},
+                "version": {"type": ["string",
+                "null"]},
+                "date": {"type": ["string",
+                "null"],
+                "description": "As YYYY-MM-DD, or the file's own text when it is no such date."},
+                "publisher": {"type": ["string",
+                "null"]},
+                "publisher_is_person": {"type": "boolean"},
+                "location": {"type": ["string",
+                "null"]},
+                "license": {"type": ["object", "null"], "properties": {"id": {"type": ["string", "null"]}, "name": {"type": ["string", "null"]}, "location": {"type": ["string", "null"]}}, "required": ["id", "name", "location"], "additionalProperties": false},
+                "missing": {"type": "array", "items": {"type": "string", "enum": ["name", "version", "date", "publisher", "license"]}},
+                "information": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {"name": {"type": ["string", "null"]}, "version": {"type": ["string", "null"]}, "date": {"type": ["string", "null"], "description": "As YYYY-MM-DD, or the file's own text when it is no such date."}, "publisher": {"type": ["string", "null"]}, "publisher_is_person": {"type": "boolean"}, "location": {"type": ["string", "null"]}},
+                    "required": ["name", "version", "date", "publisher", "publisher_is_person", "location"],
+                    "additionalProperties": false
+                  },
+                  "description": "Only there when the library says what it is more than once, or by another name than the library's, which is the one given in name."
+                },
+                "licenses": {
+                  "type": "array",
+                  "items": {"type": "object", "properties": {"id": {"type": ["string", "null"]}, "name": {"type": ["string", "null"]}, "location": {"type": ["string", "null"]}}, "required": ["id", "name", "location"], "additionalProperties": false},
+                  "description": "Only there when it has several."
+                }
+              },
+              "required": ["global_id", "ifc_class", "name", "description", "version", "date", "publisher", "publisher_is_person", "location", "license", "missing"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["schema", "count", "libraries"],
+        "additionalProperties": false
+      },
+      "examples": [{"tool": {}}]
     },
     {
       "name": "compare_versions",

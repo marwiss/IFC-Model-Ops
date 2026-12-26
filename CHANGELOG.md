@@ -101,3 +101,7 @@ What each version of ifc-model-ops brought, the latest last. Notes of earlier ve
   the tasks still follows them, and a task that ends after the finish still moves it.
 - **Footings lie under the slab on ground** (1.162.0, catalogue 1.136.0): `create_footings` without `below` puts the top of a footing at the underside of a slab that the wall stands on, where the footing would otherwise lie in the slab,
   and a note says how far down; `below` 0 keeps it at the wall's base, and a note says when a given `below` puts it in a slab. The end of a footing that meets no other of the step reaches as far as the wall's body, so that nothing is missing in a corner.
+- **What a library's file says of itself** (1.163.0, catalogue 1.137.0): `set_library_information` writes the library's name, description, version, date, publisher, address and license in one step, in IFC's own
+  entities, so that the file can be shared as it stands. `read_library_information` reads them, in Python, on the command line and in the MCP server, and says what is missing. `append_type` and `update_type` take them for
+  a type's origin when the program that opened the library does not say them. The same step twice changes nothing. What types have too is left to them, a library that says
+  something more than once is refused with a list of it, and an address must begin with https:// and have no user name or password in it.
