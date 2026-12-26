@@ -384,6 +384,30 @@ class LeftBehindTest(unittest.TestCase):
             self.assertEqual((set(got), got["Area"]), ({"Area", "Volume"}, 3.0))
             self.assertAlmostEqual(got["Volume"], core.ChangeSet.solid_volume(shaft), 4)
 
+    def test_an_opening_whose_host_changes(self):
+        """Its wall gets another thickness, another type and an arc, its slab another thickness: the opening is drawn anew, and says so."""
+        for _schema, _bare, m in self.each():
+            wall, door = named(m, "Wall"), self.opening(m)
+            core.ChangeSet(m).apply([{"tool": "create_slab", "storey": "Plan 1", "outline": [[0, 0], [6, 0], [6, 4], [0, 4]], "thickness": 0.25, "name": "Floor"},
+                                     {"tool": "create_slab_opening", "slab_id": "new-1", "outline": [[1, 1], [3, 1], [3, 2], [1, 2]], "name": "Shaft"},
+                                     {"tool": "define_type", "kind": "wall", "name": "EW2", "layers": [LAYERS[1]]},
+                                     {"tool": "create_wall", "storey": "Plan 1", "start": [0, 9], "end": [6, 9], "thickness": 0.2, "height": 2.5, "name": "Plain"},
+                                     {"tool": "create_opening", "wall_id": "new-4", "offset": 2, "width": 1.0, "height": 1.0, "sill": 0.5, "fill": None, "name": "Gap"}])
+            thin = next(t for t in m.by_type("IfcWallType") if t.Name == "EW2")
+            for o in (door, self.opening(m, "Shaft"), self.opening(m, "Gap")):
+                self.write(m, o, OPENING, core.ChangeSet(m).opening_values(o))
+            for o, step in ((self.opening(m, "Gap"), {"tool": "edit_element", "id": named(m, "Plain").GlobalId, "thickness": 0.3}),
+                            (self.opening(m, "Gap"), {"tool": "edit_element", "id": named(m, "Plain").GlobalId, "through": [3, 9.8]}),
+                            (door, {"tool": "change_type", "ids": [wall.GlobalId], "type": thin.GlobalId}),
+                            (self.opening(m, "Shaft"), {"tool": "edit_element", "id": named(m, "Floor").GlobalId, "thickness": 0.4})):
+                was = self.said(m, o, OPENING)
+                core.ChangeSet(m).apply([step])
+                cs = core.ChangeSet(m)
+                now = self.said(m, o, OPENING)
+                self.assertNotEqual(now, was, step)
+                self.assertAlmostEqual(now["Volume"], core.ChangeSet.solid_volume(o), 4)
+                self.assertEqual(now, {k: round(v, 5) for k, (_, v) in cs.opening_values(o).items()}, step)
+
     def test_an_opening_in_another_wall(self):
         for _schema, _bare, m in self.each():
             hole = self.opening(m, "Hole")
@@ -435,6 +459,33 @@ class LeftBehindTest(unittest.TestCase):
             self.assertNotIn("NetArea", self.said(m, other, SLAB))
             self.assertNotIn("NetArea", self.said(m, roof, ROOF))
             self.assertAlmostEqual(self.said(m, other, SLAB)["NetVolume"], core.ChangeSet.solid_volume(other), 4)
+
+    def test_a_roof_window(self):
+        """The net area of the whole roof when an opening is made in one of its slabs, and when it gets another outline (1.169.0): the sum of its slabs', and none where there was none."""
+        for _schema, _bare, m in self.each():
+            roof = m.by_type("IfcRoof")[0]
+            slabs = [o for r in roof.IsDecomposedBy for o in r.RelatedObjects]
+            nets = lambda: round(sum(self.said(m, s, SLAB)["NetArea"] for s in slabs), 3)  # noqa: E731
+            whole = self.said(m, roof, ROOF)
+            low = min(slabs, key=lambda s: core.ChangeSet(m).slab_plane(s)["world"][3][1])
+            made = {"tool": "create_slab_opening", "slab_id": low.GlobalId, "outline": [[2, 1], [3, 1], [3, 2], [2, 2]], "name": "Roof window"}
+            core.ChangeSet(m).apply([made])
+            first = self.said(m, roof, ROOF)
+            self.assertLess(nets(), whole["NetArea"] - 1)
+            self.assertAlmostEqual(first["NetArea"], nets(), 3)
+            self.assertEqual({k: v for k, v in first.items() if k != "NetArea"}, {k: v for k, v in whole.items() if k != "NetArea"})
+            window = self.opening(m, "Roof window")
+            core.ChangeSet(m).apply([{"tool": "edit_element", "id": window.GlobalId, "outline": [[2, 1], [5, 1], [5, 2], [2, 2]]}])
+            self.assertLess(nets(), first["NetArea"] - 2)
+            self.assertAlmostEqual(self.said(m, roof, ROOF)["NetArea"], nets(), 3)
+            core.ChangeSet(m).apply([{"tool": "delete_elements", "ids": [window.GlobalId], "confirm": True}])
+            self.assertAlmostEqual(self.said(m, roof, ROOF)["NetArea"], whole["NetArea"], 3)
+            core.ChangeSet(m).apply([made])
+            window = self.opening(m, "Roof window")
+            cs = core.ChangeSet(m)
+            cs.edit_qto(cs.qto_rels(roof, ROOF)[0].RelatingPropertyDefinition, {"NetArea": None})
+            cs.apply([dict(made, outline=[[7, 1], [8, 1], [8, 2], [7, 2]]), {"tool": "edit_element", "id": window.GlobalId, "outline": [[2, 1], [3, 1], [3, 2], [2, 2]]}])
+            self.assertNotIn("NetArea", self.said(m, roof, ROOF))
 
 
 if __name__ == "__main__":

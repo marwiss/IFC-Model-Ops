@@ -44,7 +44,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.168.0"
+__version__ = "1.169.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -4804,8 +4804,8 @@ class _SolidForms:
             if h["depth"] >= abs(f["faces"][1] - f["faces"][0]) - self.u(0.001):
                 raise DataspatiumError("a recess %g m deep does not stop inside slab %s, %g m thick" % (op["depth"], self.element_label(slab), abs(f["faces"][1] - f["faces"][0]) * self.scale))
         self.refit_slab_holes(slab, [h])
-        self.leave_behind(opening, *self.OPENING_KEYS)
         self.leave_behind(slab, "NetArea", "NetVolume")
+        self.roof_left_behind(slab)
         self.touch(slab)
 
     def edit_recess(self, f, op):
@@ -4820,7 +4820,6 @@ class _SolidForms:
         lo, hi = y + hole["y"][0], y + hole["y"][1]
         lo, hi = (form["y1"] - depth, hi) if hi > form["y1"] else (lo, form["y0"] + depth)
         self.set_hole(hole, y=(lo - y, hi - y))
-        self.leave_behind(opening, "Depth", "Volume")
         self.leave_behind(wall, "NetVolume")
 
 
@@ -9239,7 +9238,6 @@ class _FillMoves:
                 self.put_common(x, "IsExternal", external[1])  # it went by its wall and goes by its new one
                 self.written.add((x.id(), self.common_set(x), "IsExternal"))
             self.slid.add(x.id())  # the spaces it bounds now (fit_spaces)
-        self.leave_behind(opening, *self.OPENING_KEYS)
         for x in (wall, to):
             self.leave_behind(x, *self.WALL_NETS)
         for x in [opening] + fillings + [wall, to]:
@@ -13898,9 +13896,15 @@ class _Alignments:
         for key in [k for k in self.given if k[0] == e.id()]:
             del self.given[key]
 
+    def roof_left_behind(self, slab):
+        """The net area of the roof that a slab is a part of, which is less by an opening in the slab (count_left, 1.169.0)."""
+        roof = self.roof_of(slab)
+        if roof is not None:
+            self.leave_behind(roof, "NetArea")
+
     def count_left(self):
         """The quantities of leave_behind that base_quantities has not written: each that the element's own set has is counted anew, from the opening's form
-        (opening_values), by ifc5d when the host has it, or a volume by the kernel, and taken away with a note when none can. None is written that was not there, and
+        (opening_values) or the roof's slabs (qto_roof), by ifc5d when the host has it, or a volume by the kernel, and taken away with a note when none can. None is written that was not there, and
         a set that is shared, or measured by another method, is left alone (1.168.0)."""
         rest, left = [], self.left_behind
         self.left_behind = {}
@@ -13917,7 +13921,7 @@ class _Alignments:
                     continue
                 done = {k.lower() for k in self.given.get((i, name), ())}
                 old = [q.Name for q in qto.Quantities or () if q.Name.lower() in names and q.Name.lower() not in done]
-                own = self.qto_props(name, self.opening_values(e)) if opening and old else {}
+                own = self.qto_props(name, self.opening_values(e) if opening else self.qto_roof(e) or {}) if old and (opening or e.is_a("IfcRoof")) else {}
                 if old:
                     rest.append((e, name, qto, old, own))
         shapes = [e for e, _name, _qto, old, own in rest if set(old) - set(own) and not e.is_a("IfcSlab") and getattr(e, "Representation", None) is not None]
@@ -13936,7 +13940,10 @@ class _Alignments:
             if volume in old and volume not in now and getattr(e, "Representation", None) is not None:
                 made = self.solid_volume(e)
                 now.update(self.qto_props(name, {volume: ("volume", made)}) if made else {})
-            new, gone = {k: now[k] for k in old if k in now}, [k for k in old if k not in now]
+            has = {q.Name: q[3] for q in qto.Quantities}
+            new, gone = {k: now[k] for k in old if k in now and abs(now[k] - has[k]) > 1e-6 * abs(now[k])}, [k for k in old if k not in now]
+            if not new and not gone:
+                continue
             if new:
                 self.edit_qto(qto, new)
             if gone:
@@ -31089,6 +31096,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         self.predefined(opening, "RECESS" if recess else "OPENING")
         ifcopenshell.api.feature.add_feature(self.m, feature=opening, element=slab)
         self.touch(slab)
+        self.roof_left_behind(slab)
         self.register(opening, f["storey"])
 
     def slab_opening_plan(self, op):
@@ -31293,6 +31301,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             old = o.Representation
             o.Representation = self.shape(self.slab_hole_body(f, self.plane_outline(f, h["plan"]), h["kind"], h["depth"]))
             self.drop(old)
+            self.leave_behind(o, *self.OPENING_KEYS)
             self.touch(o)
 
     # -- spaces and their boundaries
@@ -35647,7 +35656,6 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             self.follow(opening, before, loose)
             self.slid.update(x.id() for x in fillings)  # the spaces they bound (fit_spaces)
         if resize:
-            self.leave_behind(opening, *self.OPENING_KEYS)
             self.leave_behind(wall, *self.WALL_NETS)
             h = self.hole(opening)
             self.set_hole(h, x=(h["x"][0], h["x"][0] + self.u(new["width"])), z=(h["z"][0], h["z"][0] + self.u(new["height"])))
@@ -51174,6 +51182,9 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             if built is not None:  # a part of a wall that is built up in parts (1.134.0)
                 self.write_qto(e, built[0], self.not_taken(e, *built))
                 continue
+            roof = self.roof_of(e) if e.is_a("IfcSlab") else None
+            if roof is not None and roof.id() not in self.left_behind and "NetArea" in (self.qto_roof(roof) or {}):
+                self.leave_behind(roof, "NetArea")  # the sum of its slabs', this one's too (1.169.0)
             for ifc_class, name, method in self.QUANTITIES:
                 if e.is_a(ifc_class):
                     if self.clip_rels(e):  # catalogue 1.48.0
@@ -51645,14 +51656,14 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
     @staticmethod
     def hole(opening):
         """The body of an opening as create_opening draws it in a wall: a box along it (wall_box) or, since 1.87.0, a circle extruded across
-        it: {"item", "round", "x", "y", "z": (from, to) along the wall, across it and up, in the opening's own coordinates, file units};
+        it: {"opening", "item", "round", "x", "y", "z": (from, to) along the wall, across it and up, in the opening's own coordinates, file units};
         None for another form."""
         item = _ChangeSet.wall_box(opening)
         if item is not None:
             q, low = item.SweptArea, _cs_axes(item.Position)[3][2]
             cx, cy = [float(c) for c in q.Position.Location.Coordinates][:2]
             hx, hy = float(q.XDim) / 2.0, float(q.YDim) / 2.0
-            return {"item": item, "round": False, "x": (cx - hx, cx + hx), "y": (cy - hy, cy + hy), "z": (low, low + float(item.Depth))}
+            return {"opening": opening, "item": item, "round": False, "x": (cx - hx, cx + hx), "y": (cy - hy, cy + hy), "z": (low, low + float(item.Depth))}
         rep = getattr(opening, "Representation", None)
         bodies = [r for r in (rep.Representations if rep is not None else ()) if (r.RepresentationIdentifier or "") == "Body"]
         items = list(bodies[0].Items or ()) if len(bodies) == 1 else []
@@ -51665,12 +51676,13 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             return None
         c, r = _cs_at(m, _cs_axes(getattr(item.SweptArea, "Position", None))[3]), float(item.SweptArea.Radius)
         ends = sorted((c[1], c[1] + d[1] * float(item.Depth)))
-        return {"item": item, "round": True, "x": (c[0] - r, c[0] + r), "y": tuple(ends), "z": (c[2] - r, c[2] + r)}
+        return {"opening": opening, "item": item, "round": True, "x": (c[0] - r, c[0] + r), "y": tuple(ends), "z": (c[2] - r, c[2] + r)}
 
     def set_hole(self, h, x=None, y=None, z=None):
         """The body of an opening (hole) drawn to other extents (from, to), file units; what is None stays. A circle's size is its extent along
         the wall, and it keeps its lowest point when z is None."""
         item, x, y = h["item"], x or h["x"], y or h["y"]
+        self.leave_behind(h["opening"], *self.OPENING_KEYS)
         if not h["round"]:
             q = self.own(item, "SweptArea")
             q.XDim, q.YDim = round(x[1] - x[0], 9), round(y[1] - y[0], 9)
