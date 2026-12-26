@@ -58,6 +58,47 @@ class SlabPartsTest(unittest.TestCase):
         cs = run(model, {"tool": "layers_to_parts", "ids": [guid], "layers": rules}, *more)
         return model, model.by_guid(guid), cs, before, errors
 
+    def test_falls_toward_drains(self):
+        """Each layer of a slab that falls toward its drains follows its top, as thick as the type says, and the slab comes back as it was; joists and strips are refused (1.155.0)."""
+        rules = [{"layer": 1, "as": "membrane"}, {"layer": 2, "as": "sheet"}, {"layer": 3, "as": "insulation"}, {"layer": 4, "as": "cladding"}]
+        for schema in SCHEMAS:
+            for drains, holes, unit in (([[1.5, 2], [4.5, 2]], None, None), ([[3, 1]], [[[4, 2.5], [5, 2.5], [5, 3.5], [4, 3.5]]], "mm")):
+                with self.subTest(schema, unit=unit):
+                    falls = {"drains": drains, "fall": 1.5, "underside": "parallel"}
+                    model = house(schema)
+                    if unit:
+                        run(model, {"tool": "set_units", "length": unit, "convert": True})
+                    guid = run(model, TYPE, slab(falls=falls), *([] if holes else [HOLE])).refs["new-2"].GlobalId
+                    if holes:  # in the profile itself, as another program may draw them
+                        cs, rep = core.ChangeSet(model), next(r for r in model.by_guid(guid).Representation.Representations if r.RepresentationIdentifier == "Body")
+                        rep.Items = [cs.fall_solid(falls, FLOOR, THICK, holes)[0]]
+                        run(model, {"tool": "edit_element", "id": guid, "name": "Deck"})  # measured anew
+                    before, errors = state(model.by_guid(guid)), rule_errors(model)
+                    run(model, {"tool": "layers_to_parts", "ids": [guid], "layers": rules})
+                    e = model.by_guid(guid)
+                    volume, net = before[-1], before[-1] / THICK
+                    self.assertEqual(rule_errors(model), errors)
+                    self.assertEqual(len(parts(e)), 4)
+                    for p in parts(e):
+                        thick = dict(LAYERS)[material(p)]
+                        self.assertAlmostEqual(measure(p)[0], net * thick, 5, material(p))
+                        if not p.is_a("IfcBuildingElementPart"):
+                            values = core._ChangeSet(model).built_quantities(p)[1]
+                            self.assertAlmostEqual(values["Width"][1], thick, 6)
+                            self.assertAlmostEqual(values["NetArea"][1], net, 4)
+                    self.assertAlmostEqual(sum(measure(p)[0] for p in parts(e)), volume, 5)
+                    self.assertAlmostEqual(max(box(p)[1][2] for p in parts(e)), 0.0, 6)
+                    kept = model.to_string()
+                    self.back(model, e, before, errors)
+                    model = ifcopenshell.file.from_string(kept)
+                    e = model.by_guid(e.GlobalId)
+                    run(model, {"tool": "transform_elements", "ids": [parts(e)[1].GlobalId], "dx": 0.01, "dy": 0})
+                    refused(self, model, "would be lost", {"tool": "parts_to_layers", "ids": [e.GlobalId]})
+        model = house("IFC4")
+        guid = run(model, TYPE, slab(falls={"drains": [[3, 2]], "fall": 1.5, "underside": "parallel"})).refs["new-2"].GlobalId
+        refused(self, model, "falls toward drains, so its layers bend", {"tool": "layers_to_parts", "ids": [guid], "layers": RULES})
+        refused(self, model, "falls toward drains, so its layers bend", {"tool": "layers_to_parts", "ids": [guid], "layers": [FRAME]})
+
     def back(self, model, e, before, errors):
         guid = e.GlobalId
         run(model, {"tool": "parts_to_layers", "ids": [guid]})
