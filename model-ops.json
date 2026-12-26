@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.123.0",
+  "catalogue": "1.124.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -22,6 +22,7 @@
     "max_alignment_segments": {"value": 500, "unit": "count", "applies": "both", "where": "create_alignment and edit_alignment: the segments of horizontal, of vertical and of cant"},
     "max_alignment_length": {"value": 1000000, "unit": "m", "applies": "core", "where": "create_alignment and edit_alignment: the length of the line in plan"},
     "min_alignment_radius": {"value": 1, "unit": "m", "applies": "core", "where": "create_alignment and edit_alignment: a radius, either way"},
+    "min_bend_angle": {"value": 0.5, "unit": "deg", "applies": "both", "where": "create_run: the least turn at a point of path that gets a bend, and a ref for it; at a lesser one the two segments are joined as they are"},
     "max_metrics": {"value": 50, "unit": "count", "applies": "both", "where": "create_objective and edit_objective: metrics"},
     "max_referents": {"value": 1000, "unit": "count", "applies": "both", "where": "set_stationing: referents; set_line_events: superelevation and width, each"},
     "max_faces": {"value": 100000, "unit": "count", "applies": "both", "where": "set_face_style: the faces named in one step"},
@@ -17586,7 +17587,7 @@
       "ref": "per_item",
       "server": true,
       "summary": "A whole run of pipe, duct or cable along points, with its bends and connected ports.",
-      "description": "Lay a whole run of pipe, duct, cable carrier or cable along points in one step: a segment on each straight stretch, a round bend at each point where the run turns, and ports connected all the way. path is the run's centre line, two to path_max_points points [x, y] or [x, y, z] in metres in the storey's plane and above the storey (z 0 when left out); it must not end where it begins. ifc_class is IfcPipeSegment, IfcDuctSegment, IfcCableCarrierSegment or IfcCableSegment (IfcFlowSegment in IFC2X3), and the bends become IfcPipeFitting, IfcDuctFitting, IfcCableCarrierFitting or IfcCableFitting with predefined_type BEND (or the class's nearest). shape is the section: profile circle or circle_hollow with radius (the outer one), rectangle or rectangle_hollow with x, across, and y, up, or type for the profile of the segment type; wall is a hollow section's thickness, and section its designation. bend is the bends' radius in metres to the centre line, at least half the section's width in the bend (null: 1.5 times that width). Where a point turns the run by less than half a degree the two segments meet there and are connected to each other, so a point in a line divides the run. A bend turns at most 150 degrees and needs its room: between two bends at least 0.01 m stays straight, and where it does not fit the step is refused and says which points, how much is missing and which radius would fit. type is a segment type and bend_type a fitting type without a shape of its own, both null for none. name is given to the segments and the bends alike. flow is along (in at the start, out at the end), against, both or null (not told), and system_type the ports' SystemType, such as DOMESTICCOLDWATER or VENTILATION (IFC4 and later). from_port and to_port are open ports of other elements (a ref, GlobalId or id, null for none) that the run's beginning and end are connected to: the path begins or ends where the port lies, and a flow or system_type left null is taken from them. The section is carried round the bends without twisting, so a rectangular duct that turns both in height and sideways may come to lie on its side, which a note tells. The answer has a ref for each segment, in order along the run, then one for each bend in the same order, and last one for the port at the run's beginning and one for that at its end, so that a later step of the same change set can branch off from a segment (create_fitting) or connect something to an end (connect_ports). An outer port without from_port or to_port is left open. Each part can be changed by itself afterwards, and what is connected follows as it does for other segments.",
+      "description": "Lay a whole run of pipe, duct, cable carrier or cable along points in one step: a segment on each straight stretch, a round bend at each point where the run turns, and ports connected all the way. path is the run's centre line, two to path_max_points points [x, y] or [x, y, z] in metres in the storey's plane and above the storey (z 0 when left out); it must not end where it begins. ifc_class is IfcPipeSegment, IfcDuctSegment, IfcCableCarrierSegment or IfcCableSegment (IfcFlowSegment in IFC2X3), and the bends become IfcPipeFitting, IfcDuctFitting, IfcCableCarrierFitting or IfcCableFitting with predefined_type BEND (or the class's nearest). shape is the section: profile circle or circle_hollow with radius (the outer one), rectangle or rectangle_hollow with x, across, and y, up, or type for the profile of the segment type; wall is a hollow section's thickness, and section its designation. bend is the bends' radius in metres to the centre line, at least half the section's width in the bend (null: 1.5 times that width). Where a point turns the run by less than min_bend_angle degrees the two segments meet there and are connected to each other, so a point in a line divides the run. A bend turns at most 150 degrees and needs its room: between two bends at least 0.01 m stays straight, and where it does not fit the step is refused and says which points, how much is missing and which radius would fit. type is a segment type and bend_type a fitting type without a shape of its own, both null for none. name is given to the segments and the bends alike. flow is along (in at the start, out at the end), against, both or null (not told), and system_type the ports' SystemType, such as DOMESTICCOLDWATER or VENTILATION (IFC4 and later). from_port and to_port are open ports of other elements (a ref, GlobalId or id, null for none) that the run's beginning and end are connected to: the path begins or ends where the port lies, and a flow or system_type left null is taken from them. The section is carried round the bends without twisting, so a rectangular duct that turns both in height and sideways may come to lie on its side, which a note tells. The answer has a ref for each segment, in order along the run, then one for each bend in the same order, and last one for the port at the run's beginning and one for that at its end, so that a later step of the same change set can branch off from a segment (create_fitting) or connect something to an end (connect_ports). An outer port without from_port or to_port is left open. Each part can be changed by itself afterwards, and what is connected follows as it does for other segments.",
       "operation": {
         "type": "object",
         "properties": {
@@ -17651,7 +17652,7 @@
           "to_port": {"type": ["integer", "string", "null"]}
         }
       },
-      "limits": ["path_max_points", "max_depth", "text_length"],
+      "limits": ["min_bend_angle", "path_max_points", "max_depth", "text_length"],
       "examples": [
         {
           "tool": {
@@ -18343,7 +18344,7 @@
       "effect": "read",
       "takes": "versions",
       "summary": "Compare two versions of a model, element by element.",
-      "description": "Compare two versions of an IFC file by GlobalId: the elements only b has (added), only a has (removed) and those that differ (changed), with what differs, how far in metres and degrees an element moved, and the wall that an opening, a door or a window is in. replaced names the elements that were removed and added again under another GlobalId, by class, place and shape, and by Tag where several stand so; they are in added and removed all the same. When every GlobalId both have has the same STEP id (by is step), the rows that say each change are named too. Nothing is changed in either file.",
+      "description": "Compare two versions of an IFC file by GlobalId: the elements only b has (added), only a has (removed) and those that differ (changed), with what differs, how far in metres and degrees an element moved, and the wall that an opening, a door or a window is in. replaced names the elements that were removed and added again under another GlobalId, by class, place and shape, and by Tag where several stand so, and replaced_unsure those that probably are one part though its shape or place changed too, which a person has to say; both are in added and removed all the same. When every GlobalId both have has the same STEP id (by is step), the rows that say each change are named too. Nothing is changed in either file.",
       "tool": {
         "type": "object",
         "properties": {
@@ -18485,6 +18486,33 @@
             "description": "GlobalIds."
           },
           "replaced_count": {"type": "integer"},
+          "replaced_unsure": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "old": {"type": "string"},
+                "new": {"type": "string"},
+                "why": {
+                  "type": "string",
+                  "enum": ["shape", "moved"],
+                  "description": "shape: another shape in nearly the same room; moved: the same shape at another place."
+                },
+                "shared": {
+                  "type": ["number", "null"],
+                  "description": "How much of the room the two take up together both take up, 0 to 1; null when the same shape is what paired them."
+                }
+              },
+              "required": ["old", "new", "why", "shared"],
+              "additionalProperties": false
+            },
+            "description": "GlobalIds of what probably is the same part, changed; only there when there are any."
+          },
+          "replaced_unsure_count": {"type": "integer"},
+          "undrawn": {
+            "type": "integer",
+            "description": "How many elements were not looked at for replaced_unsure, since they are too many or cannot be drawn; only there when there are any."
+          },
           "truncated": {"type": "boolean", "description": "Whether a list was cut."},
           "unplaced": {
             "type": "array",

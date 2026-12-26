@@ -43,7 +43,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.148.0"
+__version__ = "1.149.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1041,6 +1041,7 @@ LIMITS = {
     "max_alignment_segments": 500,
     "max_alignment_length": 1000000,
     "min_alignment_radius": 1,
+    "min_bend_angle": 0.5,
     "max_metrics": 50,
     "max_referents": 1000,
     "max_faces": 100000,
@@ -4377,7 +4378,7 @@ class _SolidForms:
             of, x = _by_itself(e)
             made = ifcopenshell.geom.create_shape(settings, x)  # held while its geometry is read
             mesh = _kernel_mesh(made.geometry, _solids_along(of))
-            return _mesh_volume(*mesh) * _kernel_scale(e) ** 3 if x is e or not _mesh_open(*mesh) else None
+            return _mesh_volume(*mesh) * _kernel_scale(x) ** 3 if x is e or not _mesh_open(*mesh) else None
         except Exception as exc:
             import logging
             logging.getLogger("ifc_model_ops").warning("the volume of %s #%d could not be counted: %s: %s", e.is_a(), e.id(), type(exc).__name__, exc)
@@ -17578,8 +17579,8 @@ class _Pipes:
 
     @staticmethod
     def straight_on(da, db):
-        """Whether two outward directions that meet make a turn of less than half a degree, which needs no bend."""
-        return _cs_dot(da, db) < -math.cos(math.radians(0.5))
+        """Whether two outward directions that meet make a turn of less than RUN_TURN degrees, which needs no bend."""
+        return _cs_dot(da, db) < -math.cos(math.radians(ChangeSet.RUN_TURN))
 
     def turning_joint(self, e, p, q, other, ids):
         """Where e, one of those that turn (ids), is connected at its port p to the port q of another that does not turn: the segments a, which
@@ -17839,6 +17840,7 @@ class _Pipes:
     # -- a whole run in one step (P-2865, 1.148.0)
     RUN_PROFILES = ("circle", "circle_hollow", "rectangle", "rectangle_hollow", "type")
     RUN_STRAIGHT = 0.01  # metres of straight pipe that must be left between two bends of a run
+    RUN_TURN = LIMITS["min_bend_angle"]  # degrees: a lesser turn gets no bend, the two segments are joined as they are (1.149.0)
 
     def op_create_run(self, op):
         """A run of pipe, duct, cable carrier or cable along `path` (1.148.0): a segment on each straight stretch, a bend fitting at each
@@ -17939,7 +17941,7 @@ class _Pipes:
         bends, takes, least = [], [], []
         for i, ((d, x, y), (e, _, _)) in enumerate(zip(frames, frames[1:])):
             angle = math.acos(max(-1.0, min(1.0, _cs_dot(d, e))))
-            bends.append(math.degrees(angle) >= 0.5)
+            bends.append(math.degrees(angle) >= self.RUN_TURN)
             reach = self.bend_reach(section, x, y, _cs_unit([e[k] - math.cos(angle) * d[k] for k in range(3)])) if bends[-1] else 0.0
             if radius is not None and bends[-1] and (radius < reach - 1e-9 or radius > self.MAX_DEPTH):
                 raise DataspatiumError("bend %.4g m is no radius for the bend at point %d of path: it is measured to the axis and is at least half the section's width there, %.4g m, and at most %g m" % (radius, i + 2, reach, self.MAX_DEPTH))
@@ -26382,10 +26384,11 @@ class _Origins:
                 pts += [[c * s for c in _cs_at(m, p)] for f in found for p in f]
                 continue
             try:
-                v = ifcopenshell.geom.create_shape(ifcopenshell.geom.settings(), r).verts
+                _of, own = _by_itself(r)
+                v = ifcopenshell.geom.create_shape(ifcopenshell.geom.settings(), own).verts
             except Exception:
                 return None
-            k = _kernel_scale(x) / s
+            k = _kernel_scale(own) / s
             pts += [[c * s for c in _cs_at(m, [q * k for q in v[i:i + 3]])] for i in range(0, len(v), 3)]
         for p in self.own_parts(x):
             box = self.own_box(p if getattr(p, "Representation", None) is not None or not _is_placeholder(p) else el.get_type(p)) if el.get_type(p) is not None or not _is_placeholder(p) else None
@@ -27743,6 +27746,8 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         create_run {storey, ifc_class, path, shape, bend, type, bend_type, predefined_type, object_type, name, flow, system_type, from_port, to_port}: a whole run of pipe, duct
             or cable along points, a segment on each stretch and a bend where it turns, with ports connected all along.
         create_elements repeats create_drawing too, such as a plan for each storey.
+    Since 1.149.0 (catalogue 1.124.0):
+        create_run bends at a turn of min_bend_angle degrees or more, a value of the catalogue's limits.
     """
 
     CREATES = ("create_type", "create_wall", "fill_wall_opening", "create_line", "create_annotation", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "create_surface_layer", "array_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "create_run", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification", "create_action_request", "create_project_order")
@@ -49568,7 +49573,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         kinds = qto.get_quantity_measures(rules)
         per = {"length": self.scale, "area": self.unit_scale("AREAUNIT"), "volume": self.unit_scale("VOLUMEUNIT")}
         # ifc5d takes the kernel's lengths for metres, which they are not where _kernel_scale says so (a file with a project library).
-        kernel = _kernel_scale(elements[0])
+        kernel = _kernel_scale(drawn.by_id(elements[0].id()))
         kernel = {"length": kernel, "area": kernel ** 2, "volume": kernel ** 3}
         read = {(name, key) for queries in rules["calculators"].values() for sets in queries.values() for name, quantities in sets.items()
                 for key, formula in quantities.items() if str(formula or "").endswith("get_segment_length")}  # from the file, in its units
@@ -50798,7 +50803,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             return []
         geometry, along = getattr(shape, "geometry", shape), _solids_along(of)
         v, f = geometry.verts, _kernel_mesh(geometry, along)[1].ravel().tolist() if along else geometry.faces
-        k = _kernel_scale(inst)
+        k = _kernel_scale(x)
         pts = [(float(v[i]) * k, float(v[i + 1]) * k, float(v[i + 2]) * k) for i in range(0, len(v), 3)]
         return [(pts[f[i]], pts[f[i + 1]], pts[f[i + 2]]) for i in range(0, len(f), 3)]
 
@@ -52866,17 +52871,37 @@ def _kernel_reads_past():
     return _KERNEL_READS_PAST[0]
 
 
-def _kernel_scale(e):
-    """What the geometry kernel's lengths are multiplied by to be metres: 1, but in a file with more than one context (a project and a
-    project library, IfcProjectLibrary) IfcOpenShell reads no units and gives the lengths in the file's own. Since 0.9.1 it reads past
-    the libraries that have no units of their own."""
-    contexts = [] if e.file.schema == "IFC2X3" else e.file.by_type("IfcContext")
+def _kernel_unread(model):
+    """Whether the geometry kernel reads no units of a file: one with more than one context (a project and a project library, IfcProjectLibrary).
+    Since 0.9.1 it reads past the libraries that have no units of their own."""
+    contexts = [] if model.schema == "IFC2X3" else model.by_type("IfcContext")
     if len(contexts) < 2:
-        return 1.0
+        return False
     with_units = [c for c in contexts if not (c.is_a("IfcProjectLibrary") and not (c.UnitsInContext and c.UnitsInContext.Units))]
-    if len(with_units) == 1 and _kernel_reads_past():
-        return 1.0
-    return _read_unit(e.file)
+    return not (len(with_units) == 1 and _kernel_reads_past())
+
+
+def _kernel_scale(e):
+    """What the geometry kernel's lengths of an instance, drawn in the file it is in, are multiplied by to be metres: 1, but in a file whose units it
+    does not read (_kernel_unread) it gives the lengths in the file's own. It has no unit of angle there either and turns the shapes with one
+    the wrong way, by whatever size, so that those are drawn in a copy without the library (_by_itself, _csg_copy), whose scale is asked for then."""
+    return _read_unit(e.file) if _kernel_unread(e.file) else 1.0
+
+
+_ANGLED = {}  # by schema: the classes of _angled
+
+
+def _angled(model):
+    """The classes of shapes that hold an angle or a parameter of a curve, where the kernel reads no units of this file (1.149.0): a revolved
+    solid, a profile with sloping flanges, a trimmed circle or ellipse. None in most files, which it reads as they are."""
+    if not _kernel_unread(model):
+        return frozenset()
+    schema = model.schema_identifier
+    if schema not in _ANGLED:
+        measures = {"IfcPlaneAngleMeasure", "IfcPositivePlaneAngleMeasure", "IfcParameterValue"}
+        _ANGLED[schema] = frozenset(d.name() for d in _ifc_schema(schema).entities() if any(ChangeSet.kind_of(d, c) for c in ("IfcRepresentationItem", "IfcProfileDef"))
+                                    and any(measures & set(_ifc_measures(a.type_of_attribute())) for a in d.all_attributes()))
+    return _ANGLED[schema]
 
 
 # -- the kernel's triangles, without the faces it leaves inside a solid along an alignment (1.99.0)
@@ -53138,7 +53163,7 @@ def volumes_along(model, ids=None, unread=None):
         if not stated:
             continue
         reckoned, drawn = reckoned or _Reckoned(model), drawn or _csg_copy(model)
-        per, k, holed = reckoned.unit_scale("VOLUMEUNIT"), _kernel_scale(e) ** 3, bool(getattr(e, "HasOpenings", None)) or reckoned.whole_openings(e)
+        per, k, holed = reckoned.unit_scale("VOLUMEUNIT"), _kernel_scale(drawn.by_id(i)) ** 3, bool(getattr(e, "HasOpenings", None)) or reckoned.whole_openings(e)
         try:
             exact = (reckoned.qto_along(e) or {}).get("GrossVolume")
         except Exception:
@@ -53185,12 +53210,17 @@ def _csg_copy(model):
     written as a solid it makes (as engines/ifc/csg-solids does for the 3D view): the cylinder as an extruded circle, the cone as a body of 48 plane sides. What has a number keeps it, so an
     element is found in the copy by its id. Measure in the copy and write in the model: the model is never changed.
     A solid along an alignment (IfcSectionedSolidHorizontal) that a Boolean result takes is one that is closed there as well (1.123.0): with the two faces
-    that 0.9.0 leaves inside it (_stray_caps), what the kernel cuts out of it has a wrong volume and a wrong shape."""
+    that 0.9.0 leaves inside it (_stray_caps), what the kernel cuts out of it has a wrong volume and a wrong shape.
+    Where the kernel reads no units and a shape has an angle (_angled), a copy without the project's libraries, whose units it reads (1.149.0)."""
     import ifcopenshell
+    turned = any(model.by_type(n, False) for n in _angled(model))
     names, cut = ("IfcRightCircularCylinder", "IfcRightCircularCone"), [i for i in _solids_along(model) if any(x.is_a("IfcBooleanResult") for x in model.get_inverse(model.by_id(i)))]
-    if not cut and not any(model.by_type(n) for n in names):
+    if not turned and not cut and not any(model.by_type(n) for n in names):
         return model
     copy = ifcopenshell.file.from_string(model.to_string())
+    if turned:
+        for library in copy.by_type("IfcProjectLibrary"):
+            copy.remove(library)
     _closed_solids(copy, names, cut)
     return copy
 
@@ -53211,8 +53241,8 @@ def _by_itself(inst):
     made of and its openings, where its shape takes what the kernel makes wrong (_csg_copy; 1.123.0)."""
     import ifcopenshell
     model = inst.file
-    cut = _cut_along(model)
-    if not cut and not model.by_type("IfcRightCircularCylinder") and not model.by_type("IfcRightCircularCone"):
+    cut, angled = _cut_along(model), _angled(model)
+    if not cut and not angled and not model.by_type("IfcRightCircularCylinder") and not model.by_type("IfcRightCircularCone"):
         return model, inst
     openings, up = [], inst
     while up is not None:  # the openings of what it is a part of are cut out of it as well
@@ -53220,10 +53250,10 @@ def _by_itself(inst):
         whole = next((r for r in getattr(up, "Decomposes", None) or () if r.is_a("IfcRelAggregates") and r.RelatingObject.is_a("IfcElement")), None)
         openings, up = openings + got + ([whole] if whole is not None else []), whole.RelatingObject if whole is not None else None
     openings = openings if any(r.is_a("IfcRelVoidsElement") for r in openings) else []
-    if not any(x.id() in cut or x.is_a("IfcRightCircularCylinder") or x.is_a("IfcRightCircularCone") for r in [inst] + openings for x in model.traverse(r)):
+    if not any(x.id() in cut or x.is_a() in angled or x.is_a("IfcRightCircularCylinder") or x.is_a("IfcRightCircularCone") for r in [inst] + openings for x in model.traverse(r)):
         return model, inst
     alone = ifcopenshell.file(schema_version=model.schema_version)
-    for p in model.by_type("IfcProject" if model.schema == "IFC2X3" else "IfcContext"):
+    for p in model.by_type("IfcProject"):  # its libraries are left out, beside which the kernel reads no units
         alone.add(p)
     x = alone.add(inst)
     for r in openings:
@@ -53298,7 +53328,7 @@ def _topo_footprint(wall, settings):
     import shapely
     _of, own = _by_itself(wall)
     made = ifcopenshell.geom.create_shape(settings, own)  # held, with its file, while its geometry is read
-    verts = shape_util.get_vertices(made.geometry) * _kernel_scale(wall)
+    verts = shape_util.get_vertices(made.geometry) * _kernel_scale(own)
     if len(verts) < 2:
         return None, None
     rect = shapely.oriented_envelope(shapely.MultiPoint([(float(v[0]), float(v[1])) for v in verts]))
@@ -53492,7 +53522,7 @@ class _Yards:
                     _of, own = _by_itself(e)
                     made = ifcopenshell.geom.create_shape(self.settings, own)  # held, with its file, while its geometry is read
                     g = made.geometry
-                    out = shape_util.get_vertices(g)[shape_util.get_faces(g)] * _kernel_scale(e)
+                    out = shape_util.get_vertices(g)[shape_util.get_faces(g)] * _kernel_scale(own)
                 except Exception:
                     out = None
             self.meshes[e.id()] = out if out is not None and len(out) else None
@@ -55358,8 +55388,9 @@ def _read_bodies(model, elements):
         if getattr(e, "Representation", None) is None:
             continue
         try:
-            held = ifcopenshell.geom.create_shape(settings, e)  # held while its geometry is read
-            v = np.array(held.geometry.verts, dtype=float).reshape(-1, 3)
+            _of, own = _by_itself(e)
+            held = ifcopenshell.geom.create_shape(settings, own)  # held, with its file, while its geometry is read
+            v = np.array(held.geometry.verts, dtype=float).reshape(-1, 3) * _kernel_scale(own)
             f = np.array(held.geometry.faces, dtype=int).reshape(-1, 3)
             if len(f):
                 out[e.id()] = _SuspectBody(e, v[f])
@@ -55537,8 +55568,9 @@ class _Suspects:
                     continue
                 seen.add(e.id())
                 try:
-                    held = ifcopenshell.geom.create_shape(settings, e)  # held while its geometry is read
-                    v = np.array(held.geometry.verts, dtype=float).reshape(-1, 3)
+                    _of, own = _by_itself(e)
+                    held = ifcopenshell.geom.create_shape(settings, own)  # held, with its file, while its geometry is read
+                    v = np.array(held.geometry.verts, dtype=float).reshape(-1, 3) * _kernel_scale(own)
                     f = np.array(held.geometry.faces, dtype=int).reshape(-1, 3)
                     if len(f):
                         out[e.id()] = _SuspectBody(e, v[f])
@@ -55547,8 +55579,9 @@ class _Suspects:
         for e in (x for k in ("IfcElement",) for x in self.m.by_type(k)):  # what fills an opening, of any class
             if e.id() in self.fills and e.id() not in seen and getattr(e, "Representation", None):
                 try:
-                    held = ifcopenshell.geom.create_shape(settings, e)
-                    v, f = np.array(held.geometry.verts, dtype=float).reshape(-1, 3), np.array(held.geometry.faces, dtype=int).reshape(-1, 3)
+                    _of, own = _by_itself(e)
+                    held = ifcopenshell.geom.create_shape(settings, own)
+                    v, f = np.array(held.geometry.verts, dtype=float).reshape(-1, 3) * _kernel_scale(own), np.array(held.geometry.faces, dtype=int).reshape(-1, 3)
                     if len(f):
                         out[e.id()] = _SuspectBody(e, v[f])
                 except Exception:
@@ -59210,7 +59243,7 @@ class _ReferenceCopy:
         except Exception:
             return []
         g = getattr(held, "geometry", held)
-        k = _kernel_scale(inst) / self.scale
+        k = _kernel_scale(self.drawn(inst)) / self.scale
         verts, faces, of, looks = list(g.verts), list(g.faces), list(g.material_ids), list(g.materials)
         parts = {}
         for i in range(len(faces) // 3):
@@ -59723,7 +59756,7 @@ def _view_volume(e, whole):
         held = ifcopenshell.geom.create_shape(settings, own)
     except Exception:
         return None
-    v, f, k = held.geometry.verts, held.geometry.faces, _kernel_scale(e)
+    v, f, k = held.geometry.verts, held.geometry.faces, _kernel_scale(own)
     p = [[float(c) * k for c in v[i:i + 3]] for i in range(0, len(v), 3)]
     at = [tuple(round(c, 5) for c in q) for q in p]  # a corner that the kernel gives twice, as round a hole it cut, is one
     edges = {}
@@ -59807,6 +59840,9 @@ VERSION_ENTRIES = 10000  # the most elements each list of compare_versions names
 VERSION_STEP_IDS = 1000  # and the most STEP ids an element names
 VERSION_OWNERS = 100  # an instance that reaches more objects is shared, and brought to none
 VERSION_DANGLING = 1000
+VERSION_MEASURED = 1000  # the most elements of each version whose shapes are drawn to find those that changed and got a new GlobalId (1.149.0)
+VERSION_REACH = 25.0  # metres: how far such a one is looked for when its shape is the same
+VERSION_SHARED = 0.5  # the least share of the room two shapes take up together that both take up, for them to be one part changed
 _VERSION_DEPTH, _VERSION_REACH = 4, 12  # how deep a value is compared, and how far back an instance's objects are looked for
 _VERSION_SKIPPED = ("type", "GlobalId", "OwnerHistory", "ObjectPlacement", "Representation")
 
@@ -60502,6 +60538,103 @@ def _version_replaced(removed, added, units):
     return [{"old": a, "new": b} for a, b in sorted(found)]
 
 
+def _version_boxes(model, elements):
+    """{GlobalId: (low corner, high corner)} of elements' bodies without their openings taken away, in metres in the project's coordinates."""
+    import ifcopenshell.geom
+    settings, out = _topo_settings(), {}
+    for e in elements:
+        try:
+            _of, own = _by_itself(e)
+            held = ifcopenshell.geom.create_shape(settings, own)  # held, with its file, while its geometry is read
+            v, k = held.geometry.verts, _kernel_scale(own)
+            box = tuple(tuple(k * end(v[i::3]) for i in range(3)) for end in (min, max))
+        except Exception:
+            continue
+        if all(math.isfinite(c) for p in box for c in p):
+            out[_version_guid(e)] = box
+    return out
+
+
+def _version_shared(a, b, thin=0.005):
+    """The room two boxes share, of the room they take up together; a thin sheet counts as 5 mm."""
+    both, one, two = 1.0, 1.0, 1.0
+    for al, ah, bl, bh in zip(*a, *b):
+        both *= max(0.0, min(ah, bh) - max(al, bl) + thin)
+        one, two = one * (ah - al + thin), two * (bh - bl + thin)
+    return both / (one + two - both)
+
+
+def _version_unsure(removed, added, units, boxes):
+    """([{old, new, why, shared}], how many were not drawn): the parts of a that b probably has under another GlobalId though their shape or their
+    place is another (1.149.0), by the rules of Dataspatium's own comparison (data/diff-pairs). shape and moved: of one class and not of two names,
+    each the one that shares most room with the other, at least VERSION_SHARED, where nothing else shares half as much. moved also: the same
+    shape elsewhere, one left of it in each version (or one of its name), with one Tag or at most VERSION_REACH metres off."""
+    def left(some):
+        return {who["guid"]: (who["type"], who["name"] or "", paths.get("Representation"), paths.get("ObjectPlacement"), paths.get("Tag"))
+                for who, paths in some if who["guid"] and paths.get("Representation")}
+
+    def by(some, key):
+        out = {}
+        for g, x in some.items():
+            out.setdefault(key(x), []).append(g)
+        return out
+    old, new, found, undrawn = left(removed), left(added), [], 0
+    # Drawn are the classes left on both sides, those with the fewest first, as far as VERSION_MEASURED reaches.
+    classes, theirs, drawn = by(old, lambda x: x[0]), by(new, lambda x: x[0]), []
+    for cls in sorted(set(classes) & set(theirs), key=lambda c: (max(len(classes[c]), len(theirs[c])), c)):
+        if all(sum(len(x[c]) for c in drawn + [cls]) <= VERSION_MEASURED for x in (classes, theirs)):
+            drawn.append(cls)
+        else:
+            undrawn += len(classes[cls]) + len(theirs[cls])
+    at = [boxes(side, [g for c in drawn for g in some[c]]) if drawn else {} for side, some in (("a", classes), ("b", theirs))]
+    undrawn += sum(1 for c in drawn for some, have in ((classes, at[0]), (theirs, at[1])) for g in some[c] if g not in have)
+
+    def take(a, b, why, shared=None):
+        found.append({"old": a, "new": b, "why": why, "shared": None if shared is None else round(shared, 3)})
+        del old[a], new[b]
+    for cls in drawn:
+        best = {}
+        others = sorted((g for g in theirs[cls] if g in at[1]), key=lambda g: at[1][g][0][0])
+        starts = [at[1][g][0][0] for g in others]
+        wide = max((at[1][g][1][0] - at[1][g][0][0] for g in others), default=0.0)
+        for a in (g for g in classes[cls] if g in at[0]):
+            box = at[0][a]
+            for i in range(bisect.bisect_left(starts, box[0][0] - wide - 0.01), bisect.bisect_right(starts, box[1][0] + 0.01)):
+                b = others[i]
+                if old[a][1] and new[b][1] and old[a][1] != new[b][1]:
+                    continue
+                share = _version_shared(box, at[1][b])
+                if share > 0:
+                    best.setdefault(("a", a), []).append((share, b))
+                    best.setdefault(("b", b), []).append((share, a))
+        for a in [g for g in classes[cls] if ("a", g) in best]:
+            mine = sorted(best["a", a], reverse=True)
+            share, b = mine[0]
+            back = sorted(best["b", b], reverse=True)
+            if share >= VERSION_SHARED and back[0][1] == a and max([x for x, _g in mine[1:2] + back[1:2]], default=0.0) <= share / 2:
+                take(a, b, "moved" if old[a][2] == new[b][2] else "shape", share)
+
+    def near(a, b):
+        if old[a][4] and old[a][4] == new[b][4]:
+            return True
+        p, q = old[a][3], new[b][3]
+        if None in units or any(m is None or any(c is None for row in m for c in row) for m in (p, q)):
+            return False
+        return math.dist([row[3] * units[0] for row in p[:3]], [row[3] * units[1] for row in q[:3]]) <= VERSION_REACH
+    here, there = by(old, lambda x: (x[0], x[2])), by(new, lambda x: (x[0], x[2]))
+    for key in [k for k in here if k in there]:
+        mine, other = here[key], there[key]
+        if len(mine) > 1 or len(other) > 1:
+            names = [by({g: some[g] for g in held}, lambda x: x[1]) for some, held in ((old, mine), (new, other))]
+            pairs = [(held[0], names[1][name][0]) for name, held in names[0].items() if name and len(held) == 1 and len(names[1].get(name, ())) == 1]
+        else:
+            pairs = [(mine[0], other[0])]
+        for a, b in pairs:
+            if near(a, b):
+                take(a, b, "moved")
+    return sorted(found, key=lambda x: (x["old"], x["new"])), undrawn
+
+
 def _version_object(model, guid):
     """The object with a GlobalId, also one that IfcOpenShell does not look up since it is no true GlobalId."""
     try:
@@ -60580,9 +60713,10 @@ def _version_steps(before, after, ids, entries):
     return by_guid, answer
 
 
-def _version_answer(before, after, steps, guids, entries, units, part=False):
+def _version_answer(before, after, steps, guids, entries, units, part=False, boxes=None):
     """What compare_versions says of two models, or of their parts: `steps` the STEP ids added, removed and changed, None for a comparison
-    by GlobalId alone, `guids` (the elements of a, of b, those to compare) and `units` the metres of each one's unit of length."""
+    by GlobalId alone, `guids` (the elements of a, of b, those to compare) and `units` the metres of each one's unit of length. `boxes` gives the
+    room of elements of a side by their GlobalIds (_version_boxes), when the models here are parts."""
     old, new, both = guids
     given, loose = _version_steps(before, after, steps, entries) if steps is not None else ({}, {"unplaced": [], "shared": []})
     lost = []
@@ -60598,6 +60732,9 @@ def _version_answer(before, after, steps, guids, entries, units, part=False):
         return [read(side, _version_object(model, g)) for g in sorted(some)]
     added, removed, changed = who("b", after, new), who("a", before, old), []
     replaced = _version_replaced(removed, added, units)
+    boxes = boxes or (lambda side, some: _version_boxes({"a": before, "b": after}[side], [_version_object({"a": before, "b": after}[side], g) for g in some]))
+    gone, come = ({x[k] for x in replaced} for k in ("old", "new"))
+    unsure, undrawn = _version_unsure([x for x in removed if x[0]["guid"] not in gone], [x for x in added if x[0]["guid"] not in come], units, boxes)
     added, removed = ([one for one, _paths in some] for some in (added, removed))
     for g in sorted(both):
         x, y = _version_object(before, g), _version_object(after, g)
@@ -60612,8 +60749,8 @@ def _version_answer(before, after, steps, guids, entries, units, part=False):
     for entry in (*added, *removed):
         entry.update(given.get(entry["guid"], {}))
     return {"by": "guid" if steps is None else "step", "unit_scale": dict(zip("ab", units)), "added": added[:entries], "removed": removed[:entries], "changed": changed[:entries],
-            **_version_capped(replaced, entries, "replaced"), **(_version_capped(lost, entries, "unread") if lost else {}), "changes": len(changed),
-            "truncated": any(len(x) > entries for x in (added, removed, changed, replaced)) or "unplaced_count" in loose or "shared_count" in loose, **loose}
+            **_version_capped(replaced, entries, "replaced"), **(_version_capped(unsure, entries, "replaced_unsure") if unsure else {}), **({"undrawn": undrawn} if undrawn else {}), **(_version_capped(lost, entries, "unread") if lost else {}), "changes": len(changed),
+            "truncated": any(len(x) > entries for x in (added, removed, changed, replaced, unsure)) or "unplaced_count" in loose or "shared_count" in loose, **loose}
 
 
 def _version_open(source):
@@ -60654,6 +60791,10 @@ def compare_versions(a, b, *, whole=None, by_guid=False, entries=VERSION_ENTRIES
     ``ObjectPlacement`` are in; ``moved`` ``{vector, distance, turned}`` on a changed element how it went, in metres in the project's coordinates and degrees, there only when it
     did; ``host`` on an opening, a door or a window the GlobalId of the element it is in; and ``replaced`` ``[{old, new}]`` the parts removed that were added again under
     another GlobalId: the same class, place and shape, and where several stand so the Tag decides. These are in ``added`` and ``removed`` all the same.
+    ``replaced_unsure`` (1.149.0; there only when there are any) ``[{old, new, why, shared}]`` those that probably are one part though it changed as well: ``why`` is
+    ``shape`` (another shape in nearly the same room) or ``moved`` (the same shape elsewhere), and ``shared`` how much of the room they take up together both take up, None
+    where that was not what paired them. A person says whether they are. Their shapes are drawn for it, of at most VERSION_MEASURED elements of each
+    version, the classes with the fewest first; ``undrawn`` says how many were left or could not be drawn.
 
     The rows of the files are compared first, and only the elements that the changed rows can say something of are read (``read`` is
     ``part``). The whole files are read (``read`` is ``whole``, and ``why`` says for what) when a GlobalId has another STEP id (``guid``), when the
@@ -60701,7 +60842,13 @@ def compare_versions(a, b, *, whole=None, by_guid=False, entries=VERSION_ENTRIES
             try:
                 before, after = (_version_open(x) for x in parts[1])
                 units = [_version_unit(_version_open(f.part(f.projects, set(), 10 ** 12))) for f in rows]
-                answer = _version_answer(before, after, steps, (text(objects[0] - both), text(objects[1] - both), text(both & parts[0])), entries, units, part=True)
+
+                def boxes(side, some):  # with the project, whose units the kernel reads
+                    f = rows["ab".index(side)]
+                    named = {g.decode("ascii") if isinstance(g, bytes) else g: r for g, r in f.guid.items()}
+                    small = _version_open(f.part({named[g] for g in some} | set(f.projects), set(), 10 ** 12))
+                    return _version_boxes(small, [_version_object(small, g) for g in some])
+                answer = _version_answer(before, after, steps, (text(objects[0] - both), text(objects[1] - both), text(both & parts[0])), entries, units, part=True, boxes=boxes)
             except Exception:  # a row that IfcOpenShell cannot read in the part, such as one with too few arguments
                 parts, why = None, "unread"
         if answer is None:

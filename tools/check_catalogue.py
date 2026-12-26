@@ -7,6 +7,7 @@ Prints each problem and exits 1, or exits 0 when the catalogue is clean. Python 
 
 import json
 import math
+import os
 import re
 import sys
 from pathlib import Path
@@ -354,8 +355,10 @@ def refs_made(operation, ref):
         return (o.get("count") or 1) - 1
     if o.get("tool") == "create_run":  # a segment for each stretch, a bend where it turns, and the two ports at its ends
         ways = [[y - x for x, y in zip(a + [0] * (3 - len(a)), b + [0] * (3 - len(b)))] for a, b in zip(o.get("path") or [], (o.get("path") or [])[1:])]
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "model-ops.json"), encoding="utf-8") as f:
+            least = json.load(f)["limits"]["min_bend_angle"]["value"]
         cosine = lambda d, e: sum(x * y for x, y in zip(d, e)) / (math.hypot(*d) * math.hypot(*e))  # noqa: E731
-        return 2 + len(ways) + sum(cosine(d, e) < math.cos(math.radians(0.5)) for d, e in zip(ways, ways[1:]))
+        return 2 + len(ways) + sum(cosine(d, e) <= math.cos(math.radians(least)) for d, e in zip(ways, ways[1:]))
     if o.get("tool") == "split_along":
         return len(o.get("at") or [])
     if o.get("tool") == "create_elements":

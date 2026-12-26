@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A whole run of pipe, duct or cable in one step (create_run), and many drawings in one, 1.148.0, catalogue 1.123.0."""
 import importlib.util
+import json
 import math
 import os
 import sys
@@ -9,6 +10,8 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools"))
+import check_catalogue  # noqa: E402
 import ifc_model_ops as core  # noqa: E402
 if importlib.util.find_spec("ifcopenshell") is None:
     raise unittest.SkipTest("needs IfcOpenShell")
@@ -40,6 +43,21 @@ class RunTest(unittest.TestCase):
                 self.assertLess(math.dist(a[2], [way * c for c in b[2]]), 1e-6)
                 self.assertLess(math.dist(a[0], b[0]), 1e-6)
         self.assertEqual(len(free), 2)
+
+    def test_the_least_turn_that_gets_a_bend(self):
+        """min_bend_angle is in the catalogue's limits, since the app and the server count a run's refs from its path before the model is made (P-2889).
+        Another value changes which refs a saved change set names, so it is not changed without them: 0.5 stands here on purpose."""
+        with open(os.path.join(os.path.dirname(HERE), "model-ops.json"), encoding="utf-8") as f:
+            catalogue = json.load(f)
+        limit = catalogue["limits"]["min_bend_angle"]
+        self.assertEqual((limit["value"], limit["unit"], core.ChangeSet.RUN_TURN), (0.5, "deg", 0.5))
+        self.assertIn("min_bend_angle", next(o for o in catalogue["operations"] if o["name"] == "create_run")["limits"])
+        for angle, bends in ((0.49, 0), (0.51, 1)):
+            a = math.radians(angle)
+            op = laid([(0, 0, 2), (4, 0, 2), (4 + 4 * math.cos(a), 4 * math.sin(a), 2)])
+            cs = run(house("IFC4"), op)
+            self.assertEqual((len(cs.refs), len(cs.m.by_type("IfcPipeFitting"))), (4 + bends, bends), angle)
+            self.assertEqual(check_catalogue.refs_made(op, "per_item"), len(cs.refs), angle)
 
     def test_a_pipe(self):
         for schema in SCHEMAS:

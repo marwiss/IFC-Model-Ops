@@ -50,6 +50,21 @@ class SmallFaultsTest(unittest.TestCase):
             self.assertIn("SOLIDWALL", kinds[s])
         self.assertIn("STANDARD", kinds["IFC2X3"])
 
+    def test_a_wall_type_takes_no_deprecated_kind(self):
+        """ELEMENTEDWALL, which IFC4 deprecates (IFC102), is refused for a type that is made and for one that is changed, and IFC4X3 takes it (P-2675)."""
+        make = {"tool": "create_type", "ifc_class": "IfcWallType", "name": "T", "predefined_type": "ELEMENTEDWALL"}
+        layered = {"tool": "define_type", "kind": "wall", "name": "T", "predefined_type": "ELEMENTEDWALL", "layers": [{"material": "Wood", "thickness": 0.2}]}
+        change = {"tool": "edit_type", "id": "new-1", "predefined_type": "ELEMENTEDWALL"}
+        for schema, takes in (("IFC4", False), ("IFC4X3", True)):
+            self.assertEqual("ELEMENTEDWALL" in core._cs_type_values(house(schema), "IfcWallType", None), takes)
+            for steps in ([make], [layered], [dict(layered, predefined_type="SOLIDWALL"), change]):
+                with self.subTest(schema=schema, steps=[x["tool"] for x in steps]):
+                    if takes:
+                        self.assertEqual(run(house(schema), *steps).refs["new-1"].PredefinedType, "ELEMENTEDWALL")
+                    else:
+                        with self.assertRaisesRegex(core.ModelOpsError, "ELEMENTEDWALL"):
+                            run(house(schema), *steps)
+
     # The cases of the app's own test of the rule (data/counted-once, object-parts.test.js), so that the two answer alike.
     def test_the_rule_of_the_app(self):
         def e(i, cls, parent, volume=None, body=True):
