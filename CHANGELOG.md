@@ -89,3 +89,5 @@ What each version of ifc-model-ops brought, the latest last. Notes of earlier ve
 - **Space boundaries that are as they were stay** (1.156.2): when a wall moves, the boundaries of the rooms beside it keep their instances and GlobalIds, and those whose face is the same their geometry.
 - **The joins of walls stay when they are the same** (1.156.3): a wall that moves or gets another thickness keeps the IfcRelConnectsPathElements to the walls it still meets, with
   their GlobalIds, rows, names and owner histories; they were made anew before. A room named in `compute_space_boundaries` whose boundaries came out as they were is no longer among the changed.
+- **A room's height** (1.157.0, catalogue 1.131.0): `edit_element` takes `height` for an IfcSpace, from its floor up. Its body, its base quantities that follow the height and its boundaries go along, and it
+  keeps its GlobalId; `get_parameters` reads it. When a level slab is made, moved or changed so that rooms below reach into it, a note says how far, and the height that ends under it. Nothing is changed by itself.
