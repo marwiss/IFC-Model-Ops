@@ -43,7 +43,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.157.0"
+__version__ = "1.158.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -4696,8 +4696,6 @@ class _SolidForms:
                 roof.ShapeType = kind
         elif getattr(roof, "PredefinedType", None) is not None:
             self.predefined(roof, kind)
-        if any(r.is_a() == "IfcRelConnectsElements" and r.Name != self.CLIPPING for r in (getattr(roof, "ConnectedFrom", None) or ())):
-            self.note_once("walls fitted under roof %s keep the shape they had; extend_walls fits them again" % self.element_label(roof))
         self.touch(roof)
 
 
@@ -28638,6 +28636,9 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         layers_to_parts {ids, layers: [{..., taper}]}: a slab that falls toward drains over a level underside, whose layer with taper true takes up the fall; create_slab and
         edit_element give such a slab a type with layers, without a layer set usage.
 
+    Since 1.158.0 (catalogue 1.132.0):
+        The walls that extend_walls connected to a roof follow it when edit_element changes the roof, and a note names them, or says why one could not.
+
     Since 1.157.0 (catalogue 1.131.0):
         edit_element takes height for a space: its body, its base quantities and its boundaries follow, and a note names the rooms that reach into a slab made or moved.
 
@@ -28733,6 +28734,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         self.measured = set()  # ids of elements whose only change is their base quantities (compute_quantities); see reshaped
         self._hands = {}  # door and window type id -> its type of the other hand, made once (hand_type, 1.36.0)
         self.undone = {}  # frozenset of two walls' ids -> what their joins were that a change of the walls undid (keep_join)
+        self.moved_roofs = set()  # ids of the roofs transform_elements moved, for tell_moved_roofs
         self.heightened = set()  # ids of the spaces that edit_element gave a height, for tell_high_rooms
         self.asked_rooms = {}  # space id -> its boundaries when compute_space_boundaries named it, while nothing else has touched it (untouch_rooms)
         self.join_kinds = {}  # frozenset of two walls' ids -> (mitre or butt, the relating wall's id) of a join undone (note_kind)
@@ -32994,6 +32996,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         added = {e.id() for e in along}
         loose = [p for e in flow + along for p in self.own_ports(e) if self.movable(p) and not self.placed_in(p, e)]  # placed in the storey by another program
         moved += [e for e in along + loose if all(e.id() != x.id() for x in moved)]
+        self.moved_roofs.update(e.id() for e in moved if e.is_a("IfcRoof"))
         self.relocate(moved, lambda e, plane: self.shift(e, base if e.id() in added or e.is_a("IfcPort") else plane, d), "move", 0.0)
         self.set_ends(ends)
         for run in runs:
@@ -35460,8 +35463,9 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
 
     def edit_roof(self, roof, op):
         """edit_element on a roof: redraw_roof, and what is nested in the roof or its slabs keeps its place in the plan and moves up or
-        down with the face it sits on (settle_nested, 1.82.0)."""
+        down with the face it sits on (settle_nested, 1.82.0). The walls connected to the roof follow it (walls_follow, 1.158.0)."""
         slabs = [o for r in (getattr(roof, "IsDecomposedBy", None) or ()) for o in r.RelatedObjects if o.is_a("IfcSlab")]
+        under = self.walls_under(roof)
         held = [h for x in slabs for h in self.hold_nested([x])] + self.hold_nested([roof], slabs)
         if any(self.built_slab(x) for x in slabs):  # it can be lifted, and no more (1.138.0)
             if any(op.get(k) is not None for k in self.EDITS["roof"] if k != "base"):
@@ -35471,6 +35475,88 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         else:
             self.redraw_roof(roof, op, held)
         self.settle_nested(held, [o for r in (roof.IsDecomposedBy or ()) for o in r.RelatedObjects if o.is_a("IfcSlab")])
+        self.walls_follow(roof, under)
+
+    # -- walls that follow the roof they are connected to (1.158.0)
+    def walls_under(self, roof):
+        """The walls extend_walls connected to a roof, with the height of its own that one with a level top below the roof has: [(wall,
+        own top in metres or None)]."""
+        walls = [r.RelatingElement for r in (getattr(roof, "ConnectedFrom", None) or ()) if r.is_a() == "IfcRelConnectsElements" and r.Name != self.CLIPPING]
+        out, faces = [], None
+        for w in walls:
+            if not w.is_a("IfcWall") or self.edit_kind(w) != "wall":
+                continue
+            own = None
+            try:
+                own = self.own_top(w)
+                if own is None and not self.wall_clips(w):  # under a level underside nothing is cut
+                    faces = faces if faces is not None else self.roof_faces(roof)
+                    height = (self.arc_frame(w) or self.wall_frame(w))["height"]
+                    own = height if height < self.roof_fit(w, roof, faces)[0] - 0.001 else None
+            except DataspatiumError:
+                pass  # why it cannot follow is told by walls_follow
+            out.append((w, own))
+        return out
+
+    def under_roof(self, wall, own, roof, faces):
+        """Whether a wall is cut as the roof's faces are now: along the same planes, its top at the underside or at its own height."""
+        height, cuts = self.roof_fit(wall, roof, faces)
+        clips = self.wall_clips(wall)
+        near = lambda a, b: math.dist(a[1], b[1]) < 1e-6 and abs(sum((x - y) * n for x, y, n in zip(a[0], b[0], b[1]))) < self.u(0.0005)  # noqa: E731
+        if len(cuts) != len(clips) or not all(any(near(c, k) for k in clips) for c in cuts):
+            return False
+        return own is not None or abs((self.arc_frame(wall) or self.wall_frame(wall))["height"] - height) < 0.001
+
+    def walls_follow(self, roof, under):
+        """The walls connected to a roof (walls_under) fitted under it as edit_element left it: each keeps its GlobalId, its openings, its
+        joins and its connection, and a level top of its own below the roof. One that cannot follow keeps its shape, with a note that
+        says why and gives the step that fits it."""
+        if not under:
+            return
+        self.join_now("the walls followed the roof", early=True)
+        done, left, faces = [], {}, None
+        for w, own in under:
+            try:
+                faces = faces if faces is not None else self.roof_faces(roof)
+                self.valley_fit(w, roof, faces)
+                if self.under_roof(w, own, roof, faces):
+                    continue
+                self.fit_to_roof(w, roof, faces, connected=True)
+                if own is not None:
+                    self.keep_top(w, own)
+                done.append(w)
+            except DataspatiumError as why:
+                left.setdefault(str(why), []).append(w)
+        if done:
+            dressed = [w for w in done if any(c.is_a("IfcCovering") for c in self.coverings_of(w))]
+            self.note_once("wall%s %s follow%s roof %s, which changed%s" % (
+                "s" if len(done) > 1 else "", _ifc_list([self.element_label(w) for w in done]), "" if len(done) > 1 else "s", self.element_label(roof),
+                "; update_coverings fits the coverings on %s" % _ifc_list([self.element_label(w) for w in dressed]) if dressed else ""))
+        for why, walls in left.items():
+            self.tell_left(roof, walls, why)
+
+    def tell_left(self, roof, walls, why):
+        """The note for walls connected to a roof that are not fitted under it as it is now, with the step that does it."""
+        self.note_once("wall%s %s keep%s the shape %s had under roof %s before it changed: %s. Fit %s with {\"tool\": \"extend_walls\", \"ids\": [%s], \"to\": \"%s\"}" % (
+            "s" if len(walls) > 1 else "", _ifc_list([self.element_label(w) for w in walls]), "" if len(walls) > 1 else "s", "they" if len(walls) > 1 else "it", self.element_label(roof),
+            why, "them" if len(walls) > 1 else "it", ", ".join('"%s"' % w.GlobalId for w in walls), roof.GlobalId))
+
+    def tell_moved_roofs(self):
+        """At the end of apply: a note for the walls connected to a roof that transform_elements moved, which are not under it as they were
+        (1.158.0). They are not changed: they may be meant to move too, or to stay."""
+        for i in self.moved_roofs:
+            roof = self.space_by_id(i)
+            under = self.walls_under(roof) if roof is not None else []
+            apart, faces = [], None
+            for w, own in under:
+                try:
+                    faces = faces if faces is not None else self.roof_faces(roof)
+                    if not self.under_roof(w, own, roof, faces):
+                        apart.append(w)
+                except DataspatiumError:
+                    apart.append(w)
+            if apart:
+                self.tell_left(roof, apart, "the roof moved without them" if len(apart) > 1 else "the roof moved without it")
 
     def redraw_roof(self, roof, op, held):
         """edit_element on a roof (roof_frame): base (the eaves' height above the storey) lifts it, and pitch and overhang make its faces
@@ -36246,10 +36332,10 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         cuts = [pl for pl, g in zip(planes, grads) if self.foot_heights(form, [g])[1] < top - self.u(1e-6)]
         return (top - z0) * s, cuts
 
-    def fit_to_roof(self, wall, roof, faces=None):
+    def fit_to_roof(self, wall, roof, faces=None, connected=False):
         """Fit a wall under a roof (roof_fit): its height up to the roof's underside, its body clipped along the faces that come below
         that (an IfcBooleanClippingResult DIFFERENCE with an IfcHalfSpaceSolid on each face's plane, the representation's type
-        Clipping) and its IfcRelConnectsElements to the roof (connect_to)."""
+        Clipping) and its IfcRelConnectsElements to the roof (connect_to), which a wall that is connected already keeps."""
         height, cuts = self.roof_fit(wall, roof, faces if faces is not None else self.roof_faces(roof))
         self.edit_wall(wall, {"height": round(height, 9)}, fitted=True)
         rep, item = self.body_item(wall)
@@ -36261,7 +36347,10 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         if outer is not item:
             self.replace_item(rep, item, outer)
             rep.RepresentationType = "Clipping"
-        self.connect_to(wall, roof)
+        if connected:
+            self.touch(wall)
+        else:
+            self.connect_to(wall, roof)
 
     def op_create_footings(self, op):
         """A strip footing under each wall of ids (Bonsai's footing along walls, PLAN 15 b): an IfcFooting STRIP_FOOTING in the wall's
@@ -50002,6 +50091,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
                            (self.fit_coverings, "the coverings of the rooms"), (self.fit_symbols, "the plan symbols of the doors and windows"),
                            (self.fit_casings, "the casings of the doors"), (self.base_quantities, "the base quantities"), (self.part_costs, "the quantities of the cost items"),
                            (self.settle_bodies, ""), (self.space_boundaries, "the space boundaries"), (self.tell_rooms, "the reading of the divided rooms"),
+                           (self.tell_moved_roofs, "the reading of the walls under the moved roofs"),
                            (self.tell_high_rooms, "the reading of the rooms under the slabs"), (self.second_boundaries, "the second-level space boundaries")):
             try:
                 step()
