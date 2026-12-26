@@ -99,3 +99,5 @@ What each version of ifc-model-ops brought, the latest last. Notes of earlier ve
   from the tasks or is the time the schedule was made still follows them, and a task before the start still moves it. `read_element` also gives the documents tied to an object, the tasks and logbook entries about it, and of a task its days and elements.
 - **A schedule keeps the finish it was given** (1.161.0, catalogue 1.135.0): as with the start in 1.160.0, a finish after the last task stays when tasks are made, moved, given other days or removed. A finish that came from
   the tasks still follows them, and a task that ends after the finish still moves it.
+- **Footings lie under the slab on ground** (1.162.0, catalogue 1.136.0): `create_footings` without `below` puts the top of a footing at the underside of a slab that the wall stands on, where the footing would otherwise lie in the slab,
+  and a note says how far down; `below` 0 keeps it at the wall's base, and a note says when a given `below` puts it in a slab. The end of a footing that meets no other of the step reaches as far as the wall's body, so that nothing is missing in a corner.
