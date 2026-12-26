@@ -2264,7 +2264,8 @@
             "items": {"type": "number"}
           },
           "z": {
-            "type": ["number", "null"]
+            "type": ["number", "null"],
+            "description": "Metres above the storey, of the element's underside when its shape stands (along z or null, a covering too): a washbasin whose rim is to be at 0.85 and that is 0.15 high has z 0.7. When its shape lies (along x) z is the middle of its profile, or the top or the bottom that shape.line says. With a type it is where the type's origin comes, mostly its underside. null is 0, the floor of the storey."
           },
           "rotation": {
             "type": ["number", "null"]
