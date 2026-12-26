@@ -89,3 +89,9 @@ What each version of ifc-model-ops brought, the latest last. Notes of earlier ve
 - **Space boundaries that are as they were stay** (1.156.2): when a wall moves, the boundaries of the rooms beside it keep their instances and GlobalIds, and those whose face is the same their geometry.
 - **The joins of walls stay when they are the same** (1.156.3): a wall that moves or gets another thickness keeps the IfcRelConnectsPathElements to the walls it still meets, with
   their GlobalIds, rows, names and owner histories; they were made anew before. A room named in `compute_space_boundaries` whose boundaries came out as they were is no longer among the changed.
+- **A room's height** (1.157.0, catalogue 1.131.0): `edit_element` takes `height` for an IfcSpace, from its floor up. Its body, its base quantities that follow the height and its boundaries go along, and it
+  keeps its GlobalId; `get_parameters` reads it. When a level slab is made, moved or changed so that rooms below reach into it, a note says how far, and the height that ends under it. Nothing is changed by itself.
+- **Walls follow their roof** (1.158.0, catalogue 1.132.0): when `edit_element` changes a roof, the walls that `extend_walls` connected to it are fitted under it in the same step, and keep their GlobalIds, openings, joins and
+  connection. A note names them. A wall that cannot follow keeps its shape, with a note that says why and gives the step that fits it; so do the walls of a roof moved with `transform_elements`.
+- **Walls follow their slab, and what is moved** (1.159.0, catalogue 1.133.0): the walls that `extend_walls` connected to a slab follow it as those of a roof do, when its thickness, top, outline or type changes. When a roof or a slab is moved, its
+  walls follow at the end of the change set, unless they moved with it or got another height there. In 1.158.0 a moved roof left its walls, with a note.
