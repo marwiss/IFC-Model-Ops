@@ -43,7 +43,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.156.2"
+__version__ = "1.156.3"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -14268,7 +14268,23 @@ class _SecondBoundaries:
         if level != 1:
             self.second_level.update(s.id() for s in spaces)
         for s in spaces:
+            alone = s.id() not in self.changed or s.id() in self.asked_rooms
             self.touch(s)
+            if alone:
+                self.asked_rooms[s.id()] = self.boundary_rows(s)
+
+    @staticmethod
+    def boundary_rows(space):
+        return sorted(str(b) for b in space.BoundedBy or ())
+
+    def untouch_rooms(self):
+        """A room that is among the changed only since compute_space_boundaries named it, and whose boundaries came out as they were, is not
+        changed (1.156.3)."""
+        for i, rows in self.asked_rooms.items():
+            space = self.space_by_id(i)
+            if space is not None and self.boundary_rows(space) == rows:
+                self.changed.pop(i, None)
+        self.asked_rooms = {}
 
     @staticmethod
     def is_second(rel):
@@ -28713,6 +28729,8 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         self.rebounded = set()  # ids of the spaces whose first-level boundaries were written anew
         self.measured = set()  # ids of elements whose only change is their base quantities (compute_quantities); see reshaped
         self._hands = {}  # door and window type id -> its type of the other hand, made once (hand_type, 1.36.0)
+        self.undone = {}  # frozenset of two walls' ids -> what their joins were that a change of the walls undid (keep_join)
+        self.asked_rooms = {}  # space id -> its boundaries when compute_space_boundaries named it, while nothing else has touched it (untouch_rooms)
         self.join_kinds = {}  # frozenset of two walls' ids -> (mitre or butt, the relating wall's id) of a join undone (note_kind)
         self.parted = set()  # pairs of walls whose join join_walls took apart, which the end of the change set leaves so
         self.bevels = {}  # (wall id, end) -> whether a mitred end of the wall was moved, and so cut square, for note_bevels
@@ -29161,6 +29179,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
     def touch(self, e):
         self._step_touched.add(e.id())
         self.measured.discard(e.id())  # changed by a step that is not only measuring
+        self.asked_rooms.pop(e.id(), None)
         if self.created.of(e.id()):
             return
         self.changed[e.id()] = self.record(e, self.container(e))
@@ -34152,11 +34171,41 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
                 if end is not None and mine != self.end_type(end):
                     continue
                 self.note_kind(rel)
-                self.remove_relation(rel)
+                self.keep_join(rel)
                 if theirs in ("ATSTART", "ATEND"):
                     todo.append((other, 0 if theirs == "ATSTART" else 1))
             if end is not None:
                 self.draw_out(w, end)
+
+    def keep_join(self, rel):
+        """A join of two walls taken away while they change, and what it was kept (undone), for connect to give back where they still
+        meet: its GlobalId, its row and what is its own (1.156.3). Its owner history waits for the end of the change set (drop_undone)."""
+        history, own = rel.OwnerHistory, self.relation_facts(rel)
+        was = {n: getattr(rel, n) for n in ("GlobalId", "Name", "Description", "RelatingPriorities", "RelatedPriorities")}
+        was.update(id=rel.id(), history=history.id() if history is not None else None, walls=(rel.RelatingElement.id(), rel.RelatedElement.id()),
+                   types=(rel.RelatingConnectionType, rel.RelatedConnectionType))
+        self.undone.setdefault(frozenset(was["walls"]), []).append(was)
+        self.m.remove(rel)
+        self.drop_loose(own)
+
+    def give_join(self, a, b, types):
+        """What keep_join kept of the join of the walls a and b, the one of these connection types if there is one, or None."""
+        kept = self.undone.get(frozenset((a.id(), b.id())))
+        if not kept:
+            return None
+        was = next((x for x in kept if x["walls"] == (a.id(), b.id()) and x["types"] == types), kept[0])
+        kept.remove(was)
+        return was
+
+    def drop_undone(self):
+        """The owner histories of the joins that keep_join took away and that nothing has now."""
+        for i in {x["history"] for kept in self.undone.values() for x in kept}:
+            try:
+                history = self.m.by_id(i) if i is not None else None
+            except RuntimeError:
+                continue
+            self.drop_history(history)
+        self.undone = {}
 
     def draw_out(self, w, end):
         """Let the end of a wall's body (0 on its axis's start's side, 1 on its end's) reach its axis's end again, as before a join cut
@@ -49870,6 +49919,8 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
                     raise  # a derived GlobalId the model holds already refuses the change set, not this part of it
                 self.notes.append("%s could not be made: %s: %s" % (what, type(exc).__name__, exc))
         self.finish_properties()
+        self.drop_undone()
+        self.untouch_rooms()
         self.drop_template_links()
         self.note_unmoved()
         self.tell_old_costs()
@@ -50205,11 +50256,36 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
 
     def connect(self, relating, relating_type, related, related_type, kind=None):
         """An IfcRelConnectsPathElements between two walls of join_walls, without priorities or connection geometry; kind (MITRE or
-        BUTT) as its Description, as IfcOpenShell names a join of the kind a person chose."""
+        BUTT) as its Description, as IfcOpenShell names a join of the kind a person chose. A join that was undone (keep_join) is the same
+        one again."""
         import ifcopenshell.guid
-        self.m.create_entity("IfcRelConnectsPathElements", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner,
-                             RelatingElement=relating["e"], RelatedElement=related["e"], RelatingPriorities=[], RelatedPriorities=[],
-                             RelatingConnectionType=relating_type, RelatedConnectionType=related_type, Description=kind)
+        a, b, types = relating["e"], related["e"], (relating_type, related_type)
+        was, history, kept = self.give_join(a, b, types), self.owner, {}
+        if was is not None:
+            try:
+                history = self.m.by_id(was["history"]) if was["history"] is not None else None
+            except RuntimeError:
+                pass
+            if kind is None and str(was["Description"] or "").strip().upper() not in ("MITRE", "BUTT"):
+                kind = was["Description"]
+            try:
+                self.m.by_id(was["id"])
+            except RuntimeError:
+                kept["id"] = was["id"]  # its own row, when nothing has taken it
+        same = was is not None and was["walls"] == (a.id(), b.id()) and was["types"] == types
+        first, second = ([list(was[n] or ()) if same and self.priorities_fit(w, was[n]) else [] for n, w in (("RelatingPriorities", a), ("RelatedPriorities", b))])
+        self.m.create_entity("IfcRelConnectsPathElements", GlobalId=was["GlobalId"] if was is not None else ifcopenshell.guid.new(), OwnerHistory=history,
+                             Name=was["Name"] if was is not None else None, RelatingElement=a, RelatedElement=b, RelatingPriorities=first, RelatedPriorities=second,
+                             RelatingConnectionType=relating_type, RelatedConnectionType=related_type, Description=kind, **kept)
+
+    @staticmethod
+    def priorities_fit(wall, priorities):
+        """Whether a join's priorities are one for each of the wall's layers, as IFC has them, so that they still hold."""
+        import ifcopenshell.util.element as el
+        if not priorities:
+            return False
+        layers = el.get_material(wall, should_skip_usage=True)
+        return layers is not None and layers.is_a("IfcMaterialLayerSet") and len(layers.MaterialLayers) == len(priorities)
 
     QUANTITIES = (("IfcWall", "Qto_WallBaseQuantities", "qto_wall"), ("IfcSlab", "Qto_SlabBaseQuantities", "qto_slab"),
                   ("IfcRoof", "Qto_RoofBaseQuantities", "qto_roof"), ("IfcDoor", "Qto_DoorBaseQuantities", "qto_filling"),

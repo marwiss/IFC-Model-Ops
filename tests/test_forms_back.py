@@ -95,7 +95,8 @@ class FallsTest(unittest.TestCase):
                 cs = run(model, {"tool": "define_type", "kind": "slab", "name": "S", "layers": layers}, {"tool": "define_type", "kind": "slab", "name": "T", "layers": layers[1:]},
                          {"tool": "create_slab", "outline": box, "type": "new-1"}, {"tool": "create_slab", "outline": [[x + 10, y] for x, y in box], "type": "new-1"})
                 e, other, thick, thin = cs.refs["new-3"], cs.refs["new-4"], cs.refs["new-1"].GlobalId, cs.refs["new-2"].GlobalId
-                run(model, {"tool": "compute_quantities", "ids": [e.GlobalId, other.GlobalId]})
+                if importlib.util.find_spec("ifc5d"):  # what measures needs it; the sets that create_slab wrote are followed without
+                    run(model, {"tool": "compute_quantities", "ids": [e.GlobalId, other.GlobalId]})
                 qto = lambda x: {k: v for q in el.get_psets(x, qtos_only=True).values() for k, v in q.items() if k != "id"}  # noqa: E731
                 state = lambda x: (el.get_type(x).Name, el.get_material(x, should_inherit=False), round(measure(x)[0], 5), qto(x))  # noqa: E731
                 before, was = state(e), state(other)

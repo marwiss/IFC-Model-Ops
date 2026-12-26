@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A small change writes the rows it was asked to, in the first change set and in every one after it: no owner history is put on what
-nobody touched, and space boundaries that are as they were keep their instances (1.156.2)."""
+nobody touched, and space boundaries that are as they were keep their instances (1.156.2), as do the joins of walls (1.156.3)."""
 import importlib.util
 import os
 import sys
@@ -117,7 +117,67 @@ class RowsAskedTest(unittest.TestCase):
                 self.assertEqual([i for i in outer if i in rows], [])
                 self.assertEqual(rule_errors(model), [])
                 model, rows, gone = changed(model, 2000, {"tool": "compute_space_boundaries", "spaces": None})
-                self.assertEqual(classes(rows), ["IfcSpace", "IfcSpace"] if schema == "IFC2X3" else [], "nothing to write anew")
+                self.assertEqual(classes(rows), [], "nothing to write anew, no owner history either (1.156.3)")
+
+    @staticmethod
+    def joins(model):
+        return {r.id(): str(r) for r in model.by_type("IfcRelConnectsPathElements")}
+
+    def test_joins_as_they_were(self):
+        """A wall moves along the walls it stands against, or is thicker: their joins are the same rows, one change set after another."""
+        for schema in SCHEMAS:
+            with self.subTest(schema=schema):
+                model = house(schema)
+                before = self.joins(model)
+                self.assertEqual(len(before), 6)
+                inner, wall = named(model, "Inner").GlobalId, named(model, "W0").GlobalId
+                for n, op in enumerate(({"tool": "transform_elements", "ids": [inner], "dx": 0.5, "dy": 0, "dz": 0}, {"tool": "edit_element", "id": inner, "thickness": 0.12},
+                                        {"tool": "edit_element", "id": wall, "thickness": 0.3})):
+                    model, _, gone = changed(model, 1000 * (n + 1), op)
+                    self.assertEqual({i: r for i, r in self.joins(model).items() if i in before and i not in gone}.keys(), before.keys(), op)
+                    self.assertEqual({r.GlobalId for r in model.by_type("IfcRelConnectsPathElements")}, {before[i].split("'")[1] for i in before}, op)
+                    if n < 2:
+                        self.assertEqual(self.joins(model), before, op)
+                self.assertEqual(rule_errors(model), [])
+
+    def test_joins_that_end(self):
+        """A wall that moves away loses its joins, and gets new ones where it meets others; the other walls' joins stay."""
+        for schema in SCHEMAS:
+            with self.subTest(schema=schema):
+                model = house(schema)
+                inner = named(model, "Inner")
+                own = {r.id() for r in list(inner.ConnectedTo) + list(inner.ConnectedFrom)}
+                before = self.joins(model)
+                model, _, _ = changed(model, 1000, {"tool": "transform_elements", "ids": [inner.GlobalId], "dx": 20, "dy": 0, "dz": 0})
+                self.assertEqual(self.joins(model), {i: r for i, r in before.items() if i not in own})
+                self.assertEqual(rule_errors(model), [])
+
+    def test_another_programs_join(self):
+        """The name, the text, an owner history of its own and priorities that fit the layers stay on a join of another program's; a history
+        whose join is gone goes with it."""
+        for schema in SCHEMAS:
+            with self.subTest(schema=schema):
+                model = house(schema)
+                inner = named(model, "Inner")
+                rels = list(inner.ConnectedTo) + list(inner.ConnectedFrom)
+                user = model.create_entity("IfcPersonAndOrganization", model.create_entity("IfcPerson", "someone", "Someone"), model.create_entity("IfcOrganization", "o", "O"))
+                app = model.create_entity("IfcApplication", user.TheOrganization, "2", "Other", "other")
+                for r in rels:
+                    r.Name, r.Description = "J", "Structural"
+                    r.OwnerHistory = model.create_entity("IfcOwnerHistory", user, app, None, "NOCHANGE", None, None, None, 5)
+                history = inner.OwnerHistory
+                layers = [model.create_entity("IfcMaterialLayer", model.create_entity("IfcMaterial", n), 0.05) for n in ("A", "B")]
+                model.create_entity("IfcRelAssociatesMaterial", GlobalId=ifcopenshell.guid.new(), OwnerHistory=history, RelatedObjects=[inner],
+                                    RelatingMaterial=model.create_entity("IfcMaterialLayerSet", layers))
+                for r in rels:
+                    side = "RelatingPriorities" if r.RelatingElement == inner else "RelatedPriorities"
+                    setattr(r, side, [50, 20])
+                before = {r.id(): str(r) for r in rels}
+                moved, _, gone = changed(model, 1000, {"tool": "transform_elements", "ids": [inner.GlobalId], "dx": 0.5, "dy": 0, "dz": 0})
+                self.assertEqual({i: str(moved.by_id(i)) for i in before}, before)
+                away, _, gone = changed(model, 1000, {"tool": "transform_elements", "ids": [inner.GlobalId], "dx": 20, "dy": 0, "dz": 0})
+                self.assertLessEqual(set(before), set(gone))
+                self.assertEqual([h for h in away.by_type("IfcOwnerHistory") if h.OwningApplication.ApplicationIdentifier == "other" and h != away.by_type("IfcOwnerHistory")[0]], [])
 
 
 if __name__ == "__main__":

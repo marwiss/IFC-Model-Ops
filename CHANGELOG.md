@@ -87,3 +87,5 @@ What each version of ifc-model-ops brought, the latest last. Notes of earlier ve
   changed: IfcOwnerHistory cannot say who changed something without saying who owns it, which application made it and when. One that has a history gets it updated as before, what is made gets one, and in
   IFC2X3 every object has one. The application and the user are written only when a history names them.
 - **Space boundaries that are as they were stay** (1.156.2): when a wall moves, the boundaries of the rooms beside it keep their instances and GlobalIds, and those whose face is the same their geometry.
+- **The joins of walls stay when they are the same** (1.156.3): a wall that moves or gets another thickness keeps the IfcRelConnectsPathElements to the walls it still meets, with
+  their GlobalIds, rows, names and owner histories; they were made anew before. A room named in `compute_space_boundaries` whose boundaries came out as they were is no longer among the changed.
