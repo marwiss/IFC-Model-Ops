@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.139.0",
+  "catalogue": "1.140.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -64,7 +64,7 @@
       "value": 500,
       "unit": "count",
       "applies": "both",
-      "where": "ids of set_properties, set_classification, assign, transform_elements, rotate_elements, mirror_elements, copy_elements, delete_elements, set_document, set_group, set_approval, change_type, set_reference_designation (its designations), align_walls, extend_walls, create_footings, change_class, set_attributes (its items), create_assembly, remove_assembly, array_elements (its ids, and the copies of one step), create_coverings, assign_layer, create_plan_symbols, set_constituents, flip_fill, update_coverings, set_status, assign_phase, add_to_assembly and create_group (its ids); the distances of split_along; the items of create_elements; materials and profiles of set_properties, materials of set_classification and remove_classification, remove_psets, remove_properties and set_quantities; storeys of create_grid"
+      "where": "ids of set_properties, set_classification, assign, transform_elements, rotate_elements, mirror_elements, copy_elements, delete_elements, set_document, set_group, set_approval, change_type, set_reference_designation (its designations), align_walls, extend_walls, create_footings, change_class, set_attributes (its items), create_assembly, remove_assembly, array_elements (its ids, and the copies of one step), create_coverings, assign_layer, create_plan_symbols, set_constituents, flip_fill, update_coverings, fit_spaces, set_status, assign_phase, add_to_assembly and create_group (its ids); the distances of split_along; the items of create_elements; materials and profiles of set_properties, materials of set_classification and remove_classification, remove_psets, remove_properties and set_quantities; storeys of create_grid"
     },
     "max_parents": {
       "value": 16,
@@ -1049,7 +1049,7 @@
           "threshold_thickness": {"type": ["number", "null"]},
           "casing_depth": {"type": ["number", "null"]},
           "casing_thickness": {"type": ["number", "null"]},
-          "leaf_gap": {"type": ["number", "null"]},
+          "leaf_gap": {"type": ["number", "null"], "description": "Metres, 0 to 0.1: the gap under a door's leaf, from the top of the threshold or the floor without one. 0 or null is no gap."},
           "lining_depth": {
             "type": ["number", "null"]
           },
@@ -3444,6 +3444,42 @@
       ]
     },
     {
+      "name": "fit_spaces",
+      "since": "1.140.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Fit rooms to the walls round them as they stand now.",
+      "description": "Draw spaces (IfcSpace) anew to the walls round them as they stand now, as after a merge in which both sides moved walls of the same room, or in a file from another program whose rooms did not follow its walls. ids names the spaces. Each gets the outline inside the walls' faces that create_spaces would give it, between its own floor and top, and keeps its GlobalId, name, number, properties, classes, zones, height and what it contains; Qto_SpaceBaseQuantities is measured on the new outline and the space boundaries are made anew. A note says the new area, the old one and the difference. Floorings, ceilings and wall finishes keep their outline, which a note says; update_coverings with the same ids fits them. Nothing is guessed: refused, with why, is a space whose walls do not close a room (with the open wall ends near it), one that lies in one room with another space (join_spaces, or draw the wall between them), one that walls now part into several rooms (split_space), one that is a storey's gross area (GFA), and one whose body is not one outline extruded straight up. When one of ids is refused none is changed. A space that fits already is left alone, which a note says. Walls moved with edit_element or transform_elements take their rooms along by themselves, so this is not needed after them.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "fit_spaces"},
+          "ids": {
+            "type": "array",
+            "items": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"},
+            "minItems": 1,
+            "maxItems": 500
+          }
+        },
+        "required": ["tool", "ids"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "ids": {"type": "array", "items": {"type": ["integer", "string"]}}
+        }
+      },
+      "limits": ["max_ids"],
+      "examples": [
+        {
+          "tool": {"ids": ["2Pz5Yd8vR3tQw0Ks6Lm1Xa"]},
+          "operation": {"tool": "fit_spaces", "ids": ["2Pz5Yd8vR3tQw0Ks6Lm1Xa"]}
+        }
+      ]
+    },
+    {
       "name": "set_properties",
       "since": "1.0.0",
       "effect": "change",
@@ -5459,7 +5495,7 @@
           "threshold_thickness": {"type": ["number", "null"]},
           "casing_depth": {"type": ["number", "null"]},
           "casing_thickness": {"type": ["number", "null"]},
-          "leaf_gap": {"type": ["number", "null"]},
+          "leaf_gap": {"type": ["number", "null"], "description": "Metres, 0 to 0.1: the gap under a door's leaf, from the top of the threshold or the floor without one. null keeps the gap the type has, as it is read from its form; 0 is no gap."},
           "width": {"type": ["number", "null"]},
           "height": {"type": ["number", "null"]}
         }

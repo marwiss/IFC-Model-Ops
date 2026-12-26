@@ -112,3 +112,6 @@ What each version of ifc-model-ops brought, the latest last. Notes of earlier ve
   the handles, the lining and the opening stay. IFC has no property for it, so the form alone says it, and `fill_type_facts` reads it from there; when the form is not one it can be read from, `leaf_gap` is null, and a note says so when the
   type is drawn anew. It stays when the type changes, and through `fill_to_parts` and `parts_to_fill`, which now also takes a leaf that was raised in its own type. In IFC2X3 `edit_fill_type` keeps the depth of a door's leaf, which it
   drew at the usual 35 mm before.
+- **A room fitted to its walls as they stand** (1.166.0, catalogue 1.140.0): `fit_spaces` draws the rooms named by `ids` anew to the walls round them, as after a merge in which both sides moved walls of the same room. Each keeps its GlobalId,
+  name, properties and height; its base quantities and boundaries are made anew, and a note says the area before and after. It is refused, with why, when the walls do not close a room, when another room lies in the same one, and when walls
+  part it into several. A storey's gross area (GFA) is not taken for a room, and a room with arcs that fits its walls keeps them.

@@ -34,7 +34,7 @@ class CatalogueTest(unittest.TestCase):
 
     def test_every_operation_counted_each_with_an_example(self):
         ops = self.catalogue["operations"]
-        self.assertEqual(len(ops), 200)
+        self.assertEqual(len(ops), 201)
         self.assertTrue(all(o["examples"] for o in ops))
 
     def test_no_method_is_defined_twice(self):
