@@ -324,7 +324,7 @@ class StructureTest(unittest.TestCase):
         run(model, op("create_structural_model", name="Frame", building="Building"), op("create_structural_member", start=[0, 0, 3], end=[6, 0, 3]))
         [member] = model.by_type("IfcStructuralMember")
         self.assertEqual(member.ObjectPlacement, model.by_type("IfcStructuralAnalysisModel")[0].SharedPlacement)
-        self.assertTrue((abs(up.get_local_placement(member.ObjectPlacement) - up.get_local_placement(building.ObjectPlacement)) < 1e-9).all())
+        self.assertTrue((abs((getattr(up, "get_local_placement", None) or up.get_placement)(member.ObjectPlacement) - (getattr(up, "get_local_placement", None) or up.get_placement)(building.ObjectPlacement)) < 1e-9).all())
         [facts_] = facts(model)["models"].values()
         self.assertEqual(facts_["building"], building.GlobalId)
         self.assertEqual(rule_errors(model), [])

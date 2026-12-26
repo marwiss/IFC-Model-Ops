@@ -40,7 +40,7 @@ class PavementTest(Case):
 
     def place(self, e):
         import ifcopenshell.util.placement as place
-        return [round(float(v), 6) + 0.0 for v in place.get_local_placement(e.ObjectPlacement).flatten()]
+        return [round(float(v), 6) + 0.0 for v in (getattr(place, "get_local_placement", None) or place.get_placement)(e.ObjectPlacement).flatten()]
 
     def test_the_courses_together(self):
         model, cs, by = self.road()

@@ -133,12 +133,12 @@ class FlipTest(unittest.TestCase):
                 model, door = self.model(schema, operation="SINGLE_SWING_LEFT")
                 other = [d for d in model.by_type("IfcDoor") if d != door][0]
                 guid, was, theirs = door.GlobalId, self.corners(door), measure(other)
-                at = place.get_local_placement(door.ObjectPlacement)
+                at = (getattr(place, "get_local_placement", None) or place.get_placement)(door.ObjectPlacement)
                 for flip, x, y, hand in (("side", 1, -1, "RIGHT"), ("side", 1, 1, "LEFT"), ("hand", -1, 1, "RIGHT"), ("both", 1, -1, "RIGHT"), ("side", 1, 1, "LEFT")):
                     run(model, {"tool": "flip_fill", "ids": [guid], "flip": flip})
                     self.assertEqual(el.get_type(door).OperationType, "SINGLE_SWING_" + hand, flip)
                     self.assertEqual(self.corners(door), {(round(a * x, 3) + 0.0, round(b * y, 3) + 0.0, c) for a, b, c in was}, flip)
-                self.assertTrue((abs(place.get_local_placement(door.ObjectPlacement) - at) < 1e-6).all(), "it stands as it did")
+                self.assertTrue((abs((getattr(place, "get_local_placement", None) or place.get_placement)(door.ObjectPlacement) - at) < 1e-6).all(), "it stands as it did")
                 self.assertEqual((door.GlobalId, len(model.by_type(el.get_type(door).is_a())), measure(other)), (guid, 2, theirs), "one type of the other hand, and the other door as it was")
                 self.assertEqual(rule_errors(model), [])
 

@@ -360,8 +360,8 @@ class FramingTest(unittest.TestCase):
         from shapely.geometry import MultiPoint
         flat = []
         for p in parts:  # each a prism across the wall: its outline in the wall's plane
-            m = ifcopenshell.util.placement.get_local_placement(p.ObjectPlacement)
-            whole = ifcopenshell.util.placement.get_local_placement(p.Decomposes[0].RelatingObject.ObjectPlacement)
+            m = (getattr(ifcopenshell.util.placement, "get_local_placement", None) or ifcopenshell.util.placement.get_placement)(p.ObjectPlacement)
+            whole = (getattr(ifcopenshell.util.placement, "get_local_placement", None) or ifcopenshell.util.placement.get_placement)(p.Decomposes[0].RelatingObject.ObjectPlacement)
             s = ifcopenshell.geom.settings()
             v = ifcopenshell.geom.create_shape(s, p).geometry.verts
             pts = np.linalg.inv(whole) @ m @ np.vstack([np.array(v).reshape(-1, 3).T, np.ones(len(v) // 3)])
