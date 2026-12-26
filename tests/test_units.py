@@ -21,29 +21,24 @@ BACK = {"tool": "set_units", "length": "m", "area": "m2", "volume": "m3", "angle
 
 
 def boxes(model):
-    """Every product's box and volume in the world, in metres, by GlobalId, as the geometry kernel draws them. Where the kernel
-    reads no units (a project library in the file, see _kernel_scale) it takes the angle of a revolved solid for radians too, so it is
-    given radians while it draws."""
+    """Every product's box and volume in the world, in metres, by GlobalId, as the geometry kernel draws them. Drawn as the core
+    draws them (_by_itself), which mends what the kernel reads wrong of a file with a project library."""
     import ifcopenshell.geom
     import ifcopenshell.util.shape
     settings = ifcopenshell.geom.settings()
     settings.set("use-world-coords", True)
-    out, bent = {}, []
-    if core._kernel_scale(model.by_type("IfcProject")[0]) != 1:
-        bent = [(x, x.Angle) for x in model.by_type("IfcRevolvedAreaSolid")]
-    for x, angle in bent:
-        x.Angle = angle * core._read_unit(model, "PLANEANGLEUNIT")
+    out = {}
     for p in model.by_type("IfcElement") + model.by_type("IfcSpace"):
         if p.Representation is None or not any(r.RepresentationIdentifier == "Body" for r in p.Representation.Representations):
             continue
         try:
-            g = ifcopenshell.geom.create_shape(settings, p).geometry
+            _of, own = core._by_itself(p)
+            held = ifcopenshell.geom.create_shape(settings, own)  # held, with its file, while its geometry is read
+            g = held.geometry
         except RuntimeError:
             continue
-        v, k = g.verts, core._kernel_scale(p)
+        v, k = g.verts, core._kernel_scale(own)
         out[p.GlobalId] = [k * f(v[i::3]) for i in range(3) for f in (min, max)] + [k ** 3 * ifcopenshell.util.shape.get_volume(g), len(v)]
-    for x, angle in bent:
-        x.Angle = angle
     return out
 
 

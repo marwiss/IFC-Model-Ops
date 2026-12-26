@@ -242,6 +242,11 @@ up to 1.137.0 are in [that version's README](https://github.com/marwiss/IFC-Mode
 - **A whole run in one step** (1.148.0, catalogue 1.123.0): `create_run` lays a run of pipe, duct or cable along points: a segment on each straight stretch, a round bend where it
   turns, and ports connected all the way, with the flow and the system given, and to the open ports it begins and ends at. A bend that has no room is refused, with the points it is between and the radius that would fit.
 - **Many drawings in one step** (1.148.0): `create_elements` repeats `create_drawing` too, such as a plan of each storey.
+- **Bends measured right beside a project library** (1.149.0): where a file has an `IfcProjectLibrary`, IfcOpenShell reads no unit of angle and turns what has one the wrong way. Volumes, quantities and
+  boxes of bends, arcs and sloping flanges were wrong there, and in degrees an arc could keep it from ever finishing. `suspect_classes` now measures in metres in such a file too. The files themselves were right.
+- **Parts that changed and got a new GlobalId** (1.149.0, catalogue 1.124.0): `compare_versions` names in `replaced_unsure` those that probably are one part though its shape or place is another. They are never
+  among the certain ones in `replaced`. It draws the shapes of at most 1000 elements of each version for it, and says in `undrawn` how many it left.
+- **The least turn that gets a bend** (1.149.0): `min_bend_angle` in the catalogue's limits, half a degree, so that a program can tell the refs of `create_run` before the model is changed.
 - **Turned solids, and cuts of a depth, in a type's form** (1.150.0, catalogue 1.125.0): a solid of `set_type_solids` takes `axis` and `angle` instead of `depth`, and its outline is
   turned about a line in its plane, all the way round or a part of it. `cuts` are solids drawn the same way that are taken out of it, so a pocket is as deep as it is drawn. A cut that
   takes nothing, or everything, is refused. `type_solids` tells both, also of what another program has turned or cut so.
