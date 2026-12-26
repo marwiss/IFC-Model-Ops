@@ -86,3 +86,4 @@ What each version of ifc-model-ops brought, the latest last. Notes of earlier ve
   description wrote hundreds of rows, said that the application owned them, and made merges conflict. In IFC4 and later, where an owner history is optional, what had none has none now, also an element that is
   changed: IfcOwnerHistory cannot say who changed something without saying who owns it, which application made it and when. One that has a history gets it updated as before, what is made gets one, and in
   IFC2X3 every object has one. The application and the user are written only when a history names them.
+- **Space boundaries that are as they were stay** (1.156.2): when a wall moves, the boundaries of the rooms beside it keep their instances and GlobalIds, and those whose face is the same their geometry.

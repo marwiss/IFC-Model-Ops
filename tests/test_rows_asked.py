@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A small change writes the rows it was asked to, in the first change set and in every one after it: no owner history is put on what
-nobody touched (1.156.2)."""
+nobody touched, and space boundaries that are as they were keep their instances (1.156.2)."""
 import importlib.util
 import os
 import sys
@@ -101,6 +101,23 @@ class RowsAskedTest(unittest.TestCase):
         model = house("IFC4")
         model, _, _ = changed(model, 1000, {"tool": "set_attributes", "items": [{"id": named(model, "W0").GlobalId, "description": "a"}]})
         self.assertEqual([len(model.by_type(c)) for c in ("IfcOwnerHistory", "IfcApplication", "IfcPerson", "IfcOrganization")], [0, 0, 0, 0])
+
+    def test_boundaries_as_they_were(self):
+        """The inner wall moves: the boundaries keep their GlobalIds and STEP ids, and those whose face is as it was their geometry too."""
+        for schema in SCHEMAS:
+            with self.subTest(schema=schema):
+                model = house(schema)
+                before = {b.id(): b.GlobalId for b in model.by_type("IfcRelSpaceBoundary")}
+                outer = {b.id(): b.ConnectionGeometry.id() for b in model.by_type("IfcRelSpaceBoundary")
+                         if (b.RelatedBuildingElement.Name, b.RelatingSpace.Name) in (("W1", "East"), ("W3", "West"), ("Win", "West"))}
+                self.assertEqual(len(outer), 6, "three faces, at both levels")
+                model, rows, gone = changed(model, 1000, {"tool": "transform_elements", "ids": [named(model, "Inner").GlobalId], "dx": 0.5, "dy": 0, "dz": 0})
+                self.assertEqual({b.id(): b.GlobalId for b in model.by_type("IfcRelSpaceBoundary")}, before)
+                self.assertEqual({i: model.by_id(i).ConnectionGeometry.id() for i in outer}, outer)
+                self.assertEqual([i for i in outer if i in rows], [])
+                self.assertEqual(rule_errors(model), [])
+                model, rows, gone = changed(model, 2000, {"tool": "compute_space_boundaries", "spaces": None})
+                self.assertEqual(classes(rows), ["IfcSpace", "IfcSpace"] if schema == "IFC2X3" else [], "nothing to write anew")
 
 
 if __name__ == "__main__":

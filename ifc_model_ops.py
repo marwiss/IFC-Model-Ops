@@ -14346,9 +14346,14 @@ class _SecondBoundaries:
             for rel in list(s.BoundedBy or ()):
                 if self.is_second(rel) and rel.RelatedBuildingElement is not None and rel.RelatedBuildingElement.id() in reads[s.id()]:
                     old.setdefault(rel.RelatedBuildingElement.id(), []).append(rel)
+            for i in old:
+                mine = [(f, part) for n, f in enumerate(faces[s.id()]) if f["e"].id() == i for part in parts[(s.id(), n)]]
+                taken, old[i] = self.faces_kept(s, [dict(f, rings=self.world_rings(part["poly"], f)) for f, part in mine], old[i])
+                for (_f, part), b in zip(mine, taken):
+                    part["reuse"] = b
             for n, f in enumerate(faces[s.id()]):
                 for part in parts[(s.id(), n)]:
-                    part["rel"] = self.bound_second(s, f, part, (old.get(f["e"].id()) or [None]).pop(0) if old.get(f["e"].id()) else None)
+                    part["rel"] = self.bound_second(s, f, part, part.get("reuse"))
                     if part["other"] is not None:
                         written.setdefault((s.id(), n) + part["other"], []).append((f, part))
                         if part["other"][0] not in ids:
@@ -31061,6 +31066,17 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             rel.OwnerHistory = self.owner
         return rel
 
+    def faces_kept(self, space, faces, old):
+        """The earlier boundary (of `old`, a space's to one element) that each of the element's faces takes, or None: the one that has the
+        face already, else the next one left (1.156.2). One face more or less then leaves the others as they are."""
+        out, left = [None] * len(faces), list(old)
+        for n, f in enumerate(faces if left else ()):
+            plan = self.face_plan(space, f)
+            out[n] = next((b for b in left if b.ConnectionGeometry is not None and self.same_face(b.ConnectionGeometry, plan)), None)
+            if out[n] is not None:
+                left.remove(out[n])
+        return [b if b is not None or not left else left.pop(0) for b in out], left
+
     def face_plan(self, space, face):
         """A face's geometry before it is written (face_geometry): its plane's origin, normal and u direction in the space's object
         coordinates and file units, rounded as written, and its outer ring and holes as the corners of their closed polylines in the
@@ -31448,7 +31464,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
 
     def bound_space(self, space, ctx):
         """Write a space's first-level boundaries from its faces (space_faces): an earlier boundary of the space to an element the app
-        read is reused for that element's faces in order, so that it keeps its GlobalId, and one left over is removed; boundaries to
+        read is reused for that element's faces (faces_kept), so that it keeps its GlobalId, and one left over is removed; boundaries to
         other elements stay. False, with nothing changed, when the faces cannot be read."""
         got = self.space_faces(space, ctx)
         if got is None:
@@ -31459,11 +31475,15 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             e = rel.RelatedBuildingElement
             if e is not None and e.id() in read and self.maintained(rel):
                 old.setdefault(e.id(), []).append(rel)
+        for i in old:
+            mine = [f for f in faces if f["e"].id() == i]
+            taken, old[i] = self.faces_kept(space, mine, old[i])
+            for f, b in zip(mine, taken):
+                f["reuse"] = b
         rels = []
         for f in faces:
-            reuse = old.get(f["e"].id())
             parent = rels[f["parent"]] if f.get("parent") is not None else None
-            rels.append(self.bound(space, f["e"], f["external"], f, f.get("virtual", False), parent, reuse.pop(0) if reuse else None))
+            rels.append(self.bound(space, f["e"], f["external"], f, f.get("virtual", False), parent, f.get("reuse")))
         for rest in old.values():
             for rel in rest:
                 self.unbound(rel)
@@ -34369,8 +34389,8 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
 
     def rebound(self, space, room, topo, force=False):
         """A fitted space's boundaries to walls, doors and windows as create_spaces makes them: to the room's walls (external where the
-        topology finds the wall external) and to the doors and windows in them whose middle stands on the room's edge. Made anew when
-        they differ from the space's (or with force), and then True."""
+        topology finds the wall external) and to the doors and windows in them whose middle stands on the room's edge. Those that
+        differ from the space's go or are made (with force the others stay for bound_space to look at), and then True."""
         external = {x["wall"] for x in topo["external"]}
         want = []
         for wall in (self.m.by_id(i) for i in room["walls"]):
@@ -34384,10 +34404,18 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         have = [b for b in (getattr(space, "BoundedBy", None) or ()) if self.bounds_wall(b)]
         if not force and sorted((b.RelatedBuildingElement.id(), b.InternalOrExternalBoundary == "EXTERNAL") for b in have) == sorted((e.id(), x) for e, x in want):
             return False
+        left = {}
         for b in have:
-            self.unbound(b)
+            left.setdefault(b.RelatedBuildingElement.id(), []).append(b)
         for e, x in want:
-            self.bound(space, e, x)
+            mine = left.pop(e.id(), ())
+            for b in mine:  # its face is looked at by bound_space (1.156.2)
+                b.InternalOrExternalBoundary = "EXTERNAL" if x else "INTERNAL"
+            if not mine:
+                self.bound(space, e, x)
+        for rest in left.values():
+            for b in rest:
+                self.unbound(b)
         return True
 
     def loosen(self, space, outline, walls, lines, tol, meets, why):
