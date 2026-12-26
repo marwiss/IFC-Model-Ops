@@ -20,7 +20,7 @@ Build and change IFC models (building information models in the open standard IF
 the rooms. One catalogue names the operations, and one Python core carries them out with
 [IfcOpenShell](https://ifcopenshell.org/). Use it from Python, from the command line, or let an AI agent use it through MCP.
 
-Version 1.166.0 has 201 operations (catalogue 1.140.0). The core uses no network, and writes what the IFC standard prescribes.
+Version 1.167.0 has 201 operations (catalogue 1.140.0). The core uses no network, and writes what the IFC standard prescribes.
 
 ## Install
 
@@ -42,10 +42,10 @@ Then, on all three:
 
 ```sh
 python -m pip install ifcopenshell
-python -m pip install "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.166.0"
+python -m pip install "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.167.0"
 ```
 
-In a project that uses uv: `uv add ifcopenshell "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.166.0"`.
+In a project that uses uv: `uv add ifcopenshell "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.167.0"`.
 
 ## A small house in Python
 
@@ -131,7 +131,7 @@ The exit code is 0 when all went well, 1 when a step or a model was refused, and
 [uv](https://docs.astral.sh/uv/) nothing has to be installed first:
 
 ```sh
-uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.166.0" ifc-model-ops-mcp
+uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.167.0" ifc-model-ops-mcp
 ```
 
 | Tool | What it does |
@@ -187,6 +187,7 @@ files. Beside the operations the module has these functions; `help()` on each sa
 | `convert_units` | A model in another's units. |
 | `compare_versions` | What differs between two versions of a file, element by element. |
 | `check_changes`, `broken_rules` | A quick check of what a change did to the model's validity. |
+| `stale_values` | The base quantities and room boundaries that no longer follow the forms after two versions were put together. |
 | `georeference_report` | How a model is placed on the map. |
 | `find_elements`, `read_element`, `list_rooms` | The elements by class, name, storey and type; what one of them says; the rooms and what lies in them. |
 | `suspect_classes` | What seems to have the wrong class, with why, how sure it is, and the steps that would change it. |

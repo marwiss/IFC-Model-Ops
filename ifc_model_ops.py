@@ -44,7 +44,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.166.0"
+__version__ = "1.167.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -31685,17 +31685,32 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         everywhere = self.m.by_type("IfcSpace")
         if not everywhere:
             return
-        spaces, walls, slabs = {}, {}, {}
-        for i in sorted(self.unbounded):
-            try:
-                spaces[i] = self.m.by_id(i)
-            except Exception:
-                continue  # the space itself was deleted
-        for i in self.reshaped():
-            try:
-                e = self.m.by_id(i)
-            except Exception:
-                continue  # deleted later in the change set
+        spaces, changed = {}, []
+        for into, ids in ((spaces, sorted(self.unbounded)), (changed, self.reshaped())):
+            for i in ids:
+                try:
+                    e = self.m.by_id(i)
+                except Exception:
+                    continue  # deleted, here or later in the change set
+                if into is spaces:
+                    spaces[i] = e
+                else:
+                    changed.append(e)
+        ctx = self.bound_context()
+        spaces = self.spaces_beside(changed, ctx, spaces)
+        for s in sorted(spaces.values(), key=lambda s: s.id()):
+            if s.Representation is None:  # a space without a shape yet, such as create_spatial makes, has no faces to bound
+                continue
+            self.rebounded.add(s.id())
+            if not self.bound_space(s, ctx):
+                self.note_once("the boundaries of space %s keep their faces: the app reads only a space in a storey whose body is extruded "
+                               "straight up from a polygon" % self.element_label(s))
+
+    def spaces_beside(self, elements, ctx, spaces=None):
+        """{STEP id: space} of the spaces that these elements bound, by the file's boundaries or by where they stand (space_boundaries), and the spaces among them."""
+        everywhere = self.m.by_type("IfcSpace")
+        spaces, walls, slabs = spaces or {}, {}, {}
+        for e in elements:
             around, inner = [e], e
             while inner is not None and (inner.is_a("IfcDoor") or inner.is_a("IfcWindow") or inner.is_a("IfcOpeningElement") or _is_piece(inner)):
                 inner = self.host_of(inner)
@@ -31707,9 +31722,8 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
                 for kind, into in (("IfcSpace", spaces), ("IfcWall", walls), ("IfcVirtualElement", walls), ("IfcSlab", slabs)):
                     if x is not None and x.is_a(kind) and not _is_piece(x):
                         into[x.id()] = x
-        if not (spaces or walls or slabs):
-            return
-        ctx = self.bound_context()
+        if not (walls or slabs):
+            return spaces
         storeys = {}
         for s in everywhere:
             storey = self.space_storey(s)
@@ -31727,13 +31741,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
                 solid = self.ctx_solid(ctx, s)
                 if solid is not None and x["foot"].intersects(solid[0]) and any(x["z0"] - self.BOUND_TOUCH <= z <= x["z1"] + self.BOUND_TOUCH for z in solid[1:]):
                     spaces[s.id()] = s
-        for s in sorted(spaces.values(), key=lambda s: s.id()):
-            if s.Representation is None:  # a space without a shape yet, such as create_spatial makes, has no faces to bound
-                continue
-            self.rebounded.add(s.id())
-            if not self.bound_space(s, ctx):
-                self.note_once("the boundaries of space %s keep their faces: the app reads only a space in a storey whose body is extruded "
-                               "straight up from a polygon" % self.element_label(s))
+        return spaces
 
     @staticmethod
     def fillings(wall):
@@ -51358,47 +51366,8 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         ids = {e.id() for e in elements}
         self.taken_off = {k: v for k, v in self.taken_off.items() if k[0] not in ids}
         import ifcopenshell.api.pset
-        rules = self.qto_rules(qto)
-        drawn = _csg_copy(self.m)
-        with _measuring(drawn, _cut_along(self.m)):
-            measured = qto.quantify(drawn, {drawn.by_id(e.id()) for e in elements}, rules)
-        if drawn is not self.m:
-            measured = {self.m.by_id(e.id()): sets for e, sets in measured.items()}
-        kinds = qto.get_quantity_measures(rules)
-        per = {"length": self.scale, "area": self.unit_scale("AREAUNIT"), "volume": self.unit_scale("VOLUMEUNIT")}
-        # ifc5d takes the kernel's lengths for metres, which they are not where _kernel_scale says so (a file with a project library).
-        kernel = _kernel_scale(drawn.by_id(elements[0].id()))
-        kernel = {"length": kernel, "area": kernel ** 2, "volume": kernel ** 3}
-        read = {(name, key) for queries in rules["calculators"].values() for sets in queries.values() for name, quantities in sets.items()
-                for key, formula in quantities.items() if str(formula or "").endswith("get_segment_length")}  # from the file, in its units
         done = 0
-        for e in elements:
-            sets, open_ = {}, {}
-            for name, values in (measured.get(e) or {}).items():
-                sides = sorted((values.pop(k, None) or 0.0 for k in self.SIDE_KEYS), reverse=True)
-                net, gross = values.pop("(net)", None), values.pop("(gross)", None)
-                if name == "Qto_SlabBaseQuantities" and sides[-1] > 0:
-                    values.update({k: v for k, v in zip(self.SLAB_SIDES, sides) if k in values})
-                elif name == "Qto_CoveringBaseQuantities":
-                    values = self.thin_covering(e, values, sides, net, gross)
-                for key, value in values.items():
-                    kind = self.MEASURES.get(kinds.get(name, {}).get(key))
-                    if kind == "volume" and isinstance(value, float) and math.isnan(value):
-                        open_.setdefault(name, []).append(key)
-                    if kind and isinstance(value, (int, float)) and math.isfinite(value) and value > 0:  # an open shell has no volume
-                        sets.setdefault(name, {})[key] = (kind, float(value) * per[kind] * (1.0 if (name, key) in read else kernel[kind]))  # ifc5d gives the file's units; write_qto wants SI
-            if e.is_a("IfcDoor") or e.is_a("IfcWindow"):
-                name = "Qto_DoorBaseQuantities" if e.is_a("IfcDoor") else "Qto_WindowBaseQuantities"
-                for key, value in (self.filling_quantities(e) or {}).items():
-                    sets.setdefault(name, {}).setdefault(key, value)
-            around = self.insulated(e) if e.is_a("IfcCovering") and self.covering_kind(e) == "INSULATION" else None
-            thick = self.insulation_thickness(e) if around is not None else None
-            if thick is not None:  # its sides do not tell how thick it is, nor its volume what it covers (1.92.0)
-                sets["Qto_CoveringBaseQuantities"] = self.insulation_quantities(around, thick)
-            drawn_as = [r.RepresentationIdentifier for r in (e.Representation.Representations if e.Representation else ())]
-            if getattr(e, "IsDecomposedBy", None) and not set(drawn_as) - {"Reference", "Axis", "FootPrint", "Box"}:  # it has no body: the volume is its parts' (1.138.0)
-                sets = {k: {q: v for q, v in values.items() if q not in ("GrossVolume", "NetVolume")} for k, values in sets.items()}
-                sets, open_ = {k: values for k, values in sets.items() if values}, {}
+        for e, sets, open_ in self.measure_shapes(elements, qto):
             wrote = gone = False
             for name, keys in open_.items():  # nothing is written, and what an earlier count wrote goes (1.123.0)
                 for rel in self.qto_rels(e, name):
@@ -51437,6 +51406,51 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         left = len(elements) - done
         self.notes.append("quantities measured on %d of %d elements%s" % (
             done, len(elements), "; %d without geometry, rules to measure by or a set of their own" % left if left else ""))
+
+    def measure_shapes(self, elements, qto):
+        """What op_compute_quantities measures on each element, before anything is written: (the element, {set: {quantity: (kind, SI units)}},
+        {set: the volumes of a body whose faces do not close}); qto is ifc5d.qto."""
+        rules = self.qto_rules(qto)
+        drawn = _csg_copy(self.m)
+        with _measuring(drawn, _cut_along(self.m)):
+            measured = qto.quantify(drawn, {drawn.by_id(e.id()) for e in elements}, rules)
+        if drawn is not self.m:
+            measured = {self.m.by_id(e.id()): sets for e, sets in measured.items()}
+        kinds = qto.get_quantity_measures(rules)
+        per = {"length": self.scale, "area": self.unit_scale("AREAUNIT"), "volume": self.unit_scale("VOLUMEUNIT")}
+        # ifc5d takes the kernel's lengths for metres, which they are not where _kernel_scale says so (a file with a project library).
+        kernel = _kernel_scale(drawn.by_id(elements[0].id()))
+        kernel = {"length": kernel, "area": kernel ** 2, "volume": kernel ** 3}
+        read = {(name, key) for queries in rules["calculators"].values() for sets in queries.values() for name, quantities in sets.items()
+                for key, formula in quantities.items() if str(formula or "").endswith("get_segment_length")}  # from the file, in its units
+        for e in elements:
+            sets, open_ = {}, {}
+            for name, values in (measured.get(e) or {}).items():
+                sides = sorted((values.pop(k, None) or 0.0 for k in self.SIDE_KEYS), reverse=True)
+                net, gross = values.pop("(net)", None), values.pop("(gross)", None)
+                if name == "Qto_SlabBaseQuantities" and sides[-1] > 0:
+                    values.update({k: v for k, v in zip(self.SLAB_SIDES, sides) if k in values})
+                elif name == "Qto_CoveringBaseQuantities":
+                    values = self.thin_covering(e, values, sides, net, gross)
+                for key, value in values.items():
+                    kind = self.MEASURES.get(kinds.get(name, {}).get(key))
+                    if kind == "volume" and isinstance(value, float) and math.isnan(value):
+                        open_.setdefault(name, []).append(key)
+                    if kind and isinstance(value, (int, float)) and math.isfinite(value) and value > 0:  # an open shell has no volume
+                        sets.setdefault(name, {})[key] = (kind, float(value) * per[kind] * (1.0 if (name, key) in read else kernel[kind]))  # ifc5d gives the file's units; write_qto wants SI
+            if e.is_a("IfcDoor") or e.is_a("IfcWindow"):
+                name = "Qto_DoorBaseQuantities" if e.is_a("IfcDoor") else "Qto_WindowBaseQuantities"
+                for key, value in (self.filling_quantities(e) or {}).items():
+                    sets.setdefault(name, {}).setdefault(key, value)
+            around = self.insulated(e) if e.is_a("IfcCovering") and self.covering_kind(e) == "INSULATION" else None
+            thick = self.insulation_thickness(e) if around is not None else None
+            if thick is not None:  # its sides do not tell how thick it is, nor its volume what it covers (1.92.0)
+                sets["Qto_CoveringBaseQuantities"] = self.insulation_quantities(around, thick)
+            drawn_as = [r.RepresentationIdentifier for r in (e.Representation.Representations if e.Representation else ())]
+            if getattr(e, "IsDecomposedBy", None) and not set(drawn_as) - {"Reference", "Axis", "FootPrint", "Box"}:  # it has no body: the volume is its parts' (1.138.0)
+                sets = {k: {q: v for q, v in values.items() if q not in ("GrossVolume", "NetVolume")} for k, values in sets.items()}
+                sets, open_ = {k: values for k, values in sets.items() if values}, {}
+            yield e, sets, open_
 
     def qto_wall(self, wall):
         """A wall of create_wall's form (wall_box): Length along its body's centreline as joined, Width, Height, the footprint, the
@@ -63303,8 +63317,334 @@ def check_changes(a, b, *, model=None, limit=50):
     return {**out, "ok": False if errors else None if unread else True, "errors": errors, "findings": findings[:limit], "checked": len(tried)}
 
 
+STALE_ELEMENTS = 2000  # the most elements and rooms stale_values measures unless the host says another number
+STALE_REACH = 200000  # the most rows that lead from what changed to those elements
+_STALE_SAYS = (b"IFCRELVOIDS", b"IFCRELFILLS", b"IFCRELAGGREGATES", b"IFCRELNESTS", b"IFCRELDEFINESBY", b"IFCRELASSOCIATESMATERIAL", b"IFCRELCONTAINED", b"IFCRELSPACEBOUNDARY", b"IFCRELINTERFERES")
+
+
+class _Stale(_Reckoned):
+    """What the base quantities and the room boundaries of a model should say, reckoned beside what they do say (stale_values, 1.167.0). Nothing is written."""
+
+    cut_with_whole = _ChangeSet.cut_with_whole
+
+    def ctx_sides(self, ctx, storey):
+        return None  # whether a wall is external is not compared, and the topology of the storey would have to be read for it
+
+    def said(self, e):
+        """({set: {quantity: number in the file's units}} of the base quantities that are the element's own, the reasons why others are not tried)."""
+        out, untried = {}, set()
+        for r in getattr(e, "IsDefinedBy", None) or ():
+            q = r.RelatingPropertyDefinition if r.is_a("IfcRelDefinesByProperties") else None
+            if q is None or not q.is_a("IfcElementQuantity"):
+                continue
+            have = {x.Name: float(x[3]) for x in q.Quantities or () if (x.is_a("IfcQuantityLength") or x.is_a("IfcQuantityArea") or x.is_a("IfcQuantityVolume")) and x[3] is not None}
+            if not have:
+                continue
+            if len(r.RelatedObjects or ()) > 1:
+                untried.add("shared")
+            elif not self.base_method(q) or not str(q.Name or "").startswith("Qto_"):
+                untried.add("method")
+            else:
+                out.setdefault(q.Name, {}).update(have)
+        return out, untried
+
+    def own_values(self, e):
+        """{set: {quantity: number in the file's units}} reckoned from the form of an element or a space, as the operations write them."""
+        if e.is_a("IfcSpace"):
+            solid = self.prism_of(e)
+            if solid is None:
+                return {}
+            room = {"inside": solid[0]}
+            if self.arced(e):  # prism_of draws an arc in straight pieces
+                items = [i for r in e.Representation.Representations if (r.RepresentationIdentifier or "Body") == "Body" for i in r.Items or ()]
+                curves = _cs_profile_curves(items[0].SweptArea) if len(items) == 1 and items[0].is_a("IfcExtrudedAreaSolid") else None
+                if curves is None or len(curves) != 1:
+                    return {}
+                room = {"corners": [tuple(v * self.scale for v in c) for c in curves[0]]}
+            return {"Qto_SpaceBaseQuantities": self.qto_props("Qto_SpaceBaseQuantities", self.space_values(room, solid[2] - solid[1]))}
+        self.changed.clear()
+        self.reckoned.clear()
+        self.changed[e.id()] = True
+        self.base_quantities()
+        name, values = self.reckoned.get(e.id()) or (None, {})
+        if not values:
+            return {}
+        props = self.qto_props(name, values)
+        if e.is_a("IfcSlab") and "GrossArea" in values and "Width" not in values:
+            props["Width"] = None  # it is no longer of one thickness (write_qto)
+        return {name: props}
+
+    def compared(self, elements):
+        """The base quantities of these elements beside their forms: ({(GlobalId, set, quantity): (the element, says, measured, whether the kernel measured it)} of those that differ, how many
+        were compared, {GlobalId: the reasons why some were not})."""
+        off, count, untried, rest = {}, 0, {}, []
+
+        def hold(e, name, key, says, now, drawn=False):
+            nonlocal count
+            count += 1
+            if now is None or abs(says - now) > max(VIEW_ROUNDED, (5 if drawn else 1) * VIEW_SAME * abs(now)):  # the kernel draws an arc in straight pieces
+                off[(e.GlobalId, name, key)] = (e, says, now, drawn)
+        for e in elements:
+            said, why = self.said(e)
+            if why:
+                untried[e.GlobalId] = why
+            if not said:
+                continue
+            try:
+                own = self.own_values(e)
+            except Exception as x:  # a form that the core does not read
+                _version_fault(x)
+                own = {}
+            left = {}
+            for name, have in said.items():
+                for key, says in have.items():
+                    if key in own.get(name, {}):
+                        hold(e, name, key, says, own[name][key])
+                    else:
+                        left.setdefault(name, {})[key] = says
+            if left:
+                rest.append((e, left))
+        shapes = [e for e, _left in rest if getattr(e, "Representation", None) is not None]
+        measured = {}
+        if shapes:
+            try:
+                import ifc5d.qto as qto
+                measured = {e.id(): {name: self.qto_props(name, values) for name, values in sets.items()} for e, sets, _open in self.measure_shapes(shapes, qto)}
+            except ImportError:
+                pass  # the core's own forms alone
+            except Exception as x:
+                _version_fault(x)
+        for e, left in rest:
+            for name, have in left.items():
+                now = measured.get(e.id(), {}).get(name, {})
+                for key, says in have.items():
+                    if key in now:
+                        hold(e, name, key, says, now[key], True)
+                    else:
+                        untried.setdefault(e.GlobalId, set()).add("form")
+        return off, count, untried
+
+    def face_alike(self, geometry, plan):
+        """Whether the geometry of a boundary is the face planned (face_plan) within a millimetre, whichever way its plane and rings are written; None when it
+        is of a form that face_geometry does not write."""
+        from shapely.geometry import Polygon
+        surface = getattr(geometry, "SurfaceOnRelatingElement", None)
+        if surface is None or not surface.is_a("IfcCurveBoundedPlane"):
+            return None
+        curves = [surface.OuterBoundary] + list(surface.InnerBoundaries or ())
+        if not all(c.is_a("IfcPolyline") for c in curves):
+            return None
+        near, at = self.u(self.BOUND_FACE), _cs_axes(surface.BasisSurface.Position)
+        o, x, z = plan["o"], plan["x"], plan["z"]
+        y = _cs_cross(z, x)
+        if abs(abs(_cs_dot(at[2], z)) - 1.0) > 1e-6:
+            return False
+        rings = []
+        for c in curves:
+            pts = [[a - b for a, b in zip(_cs_at(at, [float(v) for v in p.Coordinates][:2] + [0.0]), o)] for p in c.Points]
+            if any(abs(_cs_dot(p, z)) > near for p in pts):
+                return False
+            rings.append([(_cs_dot(p, x), _cs_dot(p, y)) for p in pts])
+        if len(rings[0]) < 3:
+            return None
+        has, should = Polygon(rings[0], [r for r in rings[1:] if len(r) > 2]).buffer(0), Polygon(plan["outer"], plan["holes"]).buffer(0)
+        return has.buffer(near, join_style=2).covers(should) and should.buffer(near, join_style=2).covers(has)
+
+    def bounds_off(self, spaces, ctx):
+        """The first-level boundaries of these rooms beside the faces round them: ({(the room's GlobalId, the element's): the room} of those that differ, how many
+        pairs were compared, the GlobalIds of the rooms that could not be tried). A room without such boundaries has none to compare."""
+        off, count, untried = {}, 0, set()
+        for s in spaces:
+            old = {}
+            for rel in getattr(s, "BoundedBy", None) or ():
+                if self.maintained(rel):
+                    old.setdefault(rel.RelatedBuildingElement.id(), []).append(rel)
+            if not old:
+                continue
+            try:
+                got = self.space_faces(s, ctx)
+                if got is None:
+                    untried.add(s.GlobalId)
+                    continue
+                faces, read = {}, got[1]
+                for f in got[0]:
+                    faces.setdefault(f["e"].id(), []).append(self.face_plan(s, f))
+                off_here, pairs = {}, set(faces) | {i for i in old if i in read}
+                for i in sorted(pairs):
+                    left = list(old.get(i, ()))
+                    for plan in faces.get(i, ()):
+                        alike = [(self.face_alike(b.ConnectionGeometry, plan), b) for b in left]
+                        if any(a is None for a, _b in alike):
+                            raise DataspatiumError("another program's boundaries")
+                        mine = next((b for a, b in alike if a), None)
+                        if mine is None:
+                            left = [None]
+                            break
+                        left.remove(mine)
+                    if left:
+                        off_here[(s.GlobalId, self.m.by_id(i).GlobalId)] = s
+            except Exception as x:
+                _version_fault(x)
+                untried.add(s.GlobalId)
+                continue
+            off.update(off_here)
+            count += len(pairs)
+        return off, count, untried
+
+
+def _stale_concerned(one, two, ids):
+    """The GlobalIds of the objects whose form, openings, parts, quantities or boundaries the changed rows can say something of, ids (added, removed, changed)
+    as _step_differences gives them: not those that only got another name, property or storey."""
+    found = set()
+    for f, other, own in ((one, two, ids[1] + ids[2]), (two, one, ids[0] + ids[2])):
+        import numpy as np
+        seeds = []
+        rows = [r for r in f.rows_of(np.array(sorted(own), np.int64)).tolist() if r >= 0]
+        for r in rows:
+            cls = f.cls(r)
+            if f.kind[r] != _STEP_RELATION:
+                if cls.startswith(b"IFCPROPERTY"):
+                    continue
+                if f.kind[r] == _STEP_OBJECT:
+                    q = other.guid.get(f.of[r])
+                    plain = lambda g, x: [a.strip() for k, a in enumerate(_step_args(g.row(x))) if k not in (1, 2, 3, 4, 7)]  # noqa: E731
+                    if q is not None and other.cls(q) == cls and plain(f, r) == plain(other, q):
+                        continue  # its owner, name, description, object type or tag
+                seeds.append(r)
+                continue
+            if not cls.startswith(_STALE_SAYS):
+                continue
+            _up, relating, related = f.sides(r)
+            if cls.startswith(b"IFCRELDEFINESBYPROPERTIES") and relating and all(f.cls(x) == b"IFCPROPERTYSET" for x in relating):
+                continue
+            named = {f.of[x] for x in f.objects(related)}
+            q = other.guid.get(f.of[r])
+            if q is not None and other.cls(q) == cls:
+                _up, before, others = other.sides(q)
+                if [int(f.ids[x]) for x in relating] == [int(other.ids[x]) for x in before] and not cls.startswith((b"IFCRELVOIDS", b"IFCRELFILLS", b"IFCRELSPACE")):
+                    named -= {other.of[x] for x in other.objects(others)}  # one more on the storey says nothing of the rest
+            found |= named | {f.of[x] for x in f.objects(relating)}
+        objects, way = f.reach(seeds, STALE_REACH)
+        found |= {f.of[r] for r in objects}
+        for r in way:
+            if f.kind[r] == _STEP_RELATION and f.cls(r).startswith(b"IFCRELSPACEBOUNDARY"):
+                found |= {f.of[x] for x in f.objects(f.sides(r)[1])}
+    return found
+
+
+def _stale_elements(model, guids):
+    """The elements and spaces of a model that these GlobalIds name, with those whose quantities or rooms go by them: what an opening, a door or a window is in, and
+    the whole and the parts of an element."""
+    out, turn = {}, []
+    for g in sorted(guids):
+        try:
+            turn.append(model.by_guid(g.decode("ascii")))
+        except RuntimeError:  # only the version before has it
+            continue
+    while turn:
+        e = turn.pop()
+        if e.id() in out or not (e.is_a("IfcElement") or e.is_a("IfcSpace")):
+            continue
+        out[e.id()] = e
+        turn += [r.RelatingBuildingElement for r in getattr(e, "VoidsElements", None) or ()] + [r.RelatingOpeningElement for r in getattr(e, "FillsVoids", None) or ()]
+        if e.is_a("IfcElement"):
+            turn += [r.RelatingObject for r in e.Decomposes or () if r.is_a("IfcRelAggregates")] + [x for r in e.IsDecomposedBy or () if r.is_a("IfcRelAggregates") for x in r.RelatedObjects]
+    return [out[i] for i in sorted(out)]
+
+
+def stale_values(a, b, *, model=None, kinds=("quantities", "boundaries"), limit=50, max_elements=STALE_ELEMENTS):
+    """The base quantities and the room boundaries that do not follow the forms after two changes were put together (1.167.0), as when one raised a wall and the other
+    measured its openings: a is the version before, b the one after, as paths or bytes; model is b opened with IfcOpenShell, when the host has it. Neither is changed.
+
+    Tried are the elements whose form, openings, parts, quantities or boundaries differ between a and b, and the rooms beside them, and what did not hold in a already
+    is left out. Returns ``{ok, count, stale, checked, elements, untried, untried_for, why}``. ``stale`` has at most `limit` of the ``count`` values:
+    ``{kind: "quantity", global_id, ifc_class, name, set, quantity, says, measured}``, in the file's units, says what the file has and measured what the form gives, None when
+    the quantity no longer applies, and ``{kind: "boundary", global_id, name, element}``, the room's GlobalId and the element's whose faces toward it are not the ones written.
+    A quantity that differs less than a thousandth is the same rounded, and so is a face within a millimetre. ``checked`` counts the values compared and ``elements``
+    the elements and rooms looked at. ``untried`` counts those of them with something that was not compared, and ``untried_for`` them by why: ``method`` (a set measured by another
+    method, or of another name than Qto_), ``shared`` (a set that several share) and ``form`` (a form that cannot be measured; without ifc5d only the core's own forms are).
+
+    ``ok`` is True when nothing is stale, False when something is, and None when nothing could be tried: ``why`` is then ``form``, ``twice``, ``schema``, ``guid`` or ``dangling`` as in
+    check_changes, ``many`` when the change concerns more than max_elements elements and rooms (None sets no limit) or a large part of the file's rows, or ``unread`` when what
+    it concerns cannot be read. compute_quantities, or any step on the element, writes the quantities anew, and a step on the room its boundaries."""
+    wanted = set(kinds)
+    if not wanted or wanted - {"quantities", "boundaries"}:
+        raise DataspatiumError("kinds takes quantities and boundaries")
+    out = {"ok": None, "count": 0, "stale": [], "checked": 0, "elements": 0, "untried": 0, "untried_for": {}, "why": None}
+    rows = []
+    try:
+        for source in (a, b):
+            rows.append(_StepRows(source))
+        one, two = rows
+        why = one.odd or two.odd or ("schema" if one.schema != two.schema else None) or ("dangling" if (two.refs < 0).any() else None)
+        if why:
+            return {**out, "why": why}
+        try:
+            found = _stale_concerned(one, two, _step_differences(one, two)[3])
+        except _StepMany:
+            return {**out, "why": "many"}
+        except Exception as x:
+            _version_fault(x)
+            return {**out, "why": "unread"}
+    finally:
+        for f in rows:
+            f.close()
+    if not found:
+        return {**out, "ok": True}
+    most = math.inf if max_elements is None else max_elements
+    if len(found) > most * 20:  # with their openings, parts and types, before the file is opened
+        return {**out, "why": "many"}
+    model = _version_open(b) if model is None else model
+    elements = _stale_elements(model, found)
+    if len(elements) > most:
+        return {**out, "elements": len(elements), "why": "many"}
+    now = _Stale(model)
+    spaces, ctx = [], now.bound_context()
+    if wanted & {"boundaries"} and elements:
+        try:
+            spaces = [s for _i, s in sorted(now.spaces_beside(elements, ctx).items()) if s.Representation is not None]
+        except Exception as x:
+            _version_fault(x)
+            return {**out, "why": "unread"}
+    looked = {e.id() for e in elements} | {s.id() for s in spaces}
+    if len(looked) > most:
+        return {**out, "elements": len(looked), "why": "many"}
+    off, checked, untried = now.compared(elements) if "quantities" in wanted else ({}, 0, {})
+    bounds, pairs, unread = now.bounds_off(spaces, ctx) if spaces else ({}, 0, set())
+    for g in unread:
+        untried.setdefault(g, set()).add("form")
+    if off or bounds:  # what did not hold before the change either
+        before = _version_open(a)
+        was = _Stale(before)
+
+        def held(guids):
+            for g in sorted(set(guids)):
+                try:
+                    yield before.by_guid(g)
+                except RuntimeError:  # one that the change added
+                    continue
+        for some, already in ((off, lambda: was.compared(list(held(g for g, _s, _q in off)))[0]), (bounds, lambda: was.bounds_off(list(held(g for g, _e in bounds)), was.bound_context())[0])):
+            if some:
+                for key in set(already()) & set(some):
+                    del some[key]
+        # One that only b has came whole from one side, which may count a form that is not the core's in another way than the kernel does.
+        there = {g for g in {g for g, _s, _q in off} if next(held([g]), None) is not None}
+        off = {key: x for key, x in off.items() if not x[3] or key[0] in there}
+    stale = [{"kind": "quantity", "global_id": g, "ifc_class": e.is_a(), "name": _ifc_text(e.Name), "set": name, "quantity": key, "says": says, "measured": value}
+             for (g, name, key), (e, says, value, _drawn) in off.items()]
+    stale += [{"kind": "boundary", "global_id": g, "name": _ifc_text(s.Name), "element": e} for (g, e), s in bounds.items()]
+    checked += pairs
+    reasons = {}
+    for why in untried.values():
+        for w in why:
+            reasons[w] = reasons.get(w, 0) + 1
+    nothing = not checked and "form" in reasons
+    return {**out, "ok": False if stale else None if nothing else True, "count": len(stale), "stale": stale[:limit], "checked": checked, "elements": len(looked),
+            "untried": len(untried), "untried_for": dict(sorted(reasons.items())), "why": "unread" if nothing else None}
+
+
 ChangeSet = _ChangeSet
 topology = _ifc_topology
 __all__ = ["FORM", "__version__", "ModelOpsError", "DataspatiumError", "ChangeSet", "named_in", "service_lives", "topology", "new_model", "facts", "read_properties", "FACT_CLASSES",
            "derived_global_id", "meridian_convergence", "catalogue", "entity_attributes", "merge_models", "convert_units", "MERGE_CHOICES", "MERGE_PLACEMENTS", "MERGE_NAMED", "MERGE_UNIT_CHOICES", "georeference_report", "migrate_schema", "MIGRATE_SCHEMAS",
-           "compare_versions", "check_changes", "broken_rules", "set_header", "header_facts", "read_library_information", "to_view", "VIEWS", "volumes_along"]
+           "compare_versions", "check_changes", "stale_values", "broken_rules", "set_header", "header_facts", "read_library_information", "to_view", "VIEWS", "volumes_along"]
