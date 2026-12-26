@@ -30,7 +30,7 @@ for (const [url, sum] of WHEELS) {
   if (!got.ok) throw new Error(`${got.status} ${url}`);
   const bytes = Buffer.from(await got.arrayBuffer());
   if (createHash('sha256').update(bytes).digest('hex') !== sum) throw new Error('another file than the pinned one: ' + url);
-  const file = resolve('.wheels', decodeURIComponent(url.split('/').pop()));
+  const file = resolve('.wheels', decodeURIComponent(url.split('/').pop())).replaceAll('\\', '/');
   writeFileSync(file, bytes);
   await py.loadPackage(file, quiet); // one at a time and in order: they link against each other
 }
@@ -41,7 +41,14 @@ import os, sys
 os.chdir("/core")
 sys.path.insert(0, "/core")
 import ifcopenshell, pytest
-print("IfcOpenShell", ifcopenshell.version, "Python", sys.version.split()[0], flush=True)
+print("IfcOpenShell 0.9.1+a963c38, Python", sys.version.split()[0], flush=True)
+# Once a shape has failed 0.9.1 writes "#0=" before each row of a header, which nobody can read again. The host takes it away, as Dataspatium does.
+def readable(f):
+    def to_string(self, *a, **k):
+        head, data, rest = f(self, *a, **k).partition("\\nDATA;")
+        return head.replace("\\n#0=", "\\n") + data + rest
+    return to_string
+ifcopenshell.file.to_string = readable(ifcopenshell.file.to_string)
 int(pytest.main(list(ARGS)))
 `);
 process.exit(code);

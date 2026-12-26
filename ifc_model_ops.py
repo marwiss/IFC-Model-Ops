@@ -53256,7 +53256,7 @@ def _topo_axis(wall, scale, middle=False):
                     form = _cs_wall_body(wall)
                     if form is not None and form["arc"] is None:
                         pts = [(p[0], (form["y0"] + form["y1"]) / 2.0) for p in pts]
-                m = (getattr(placement, "get_local_placement", None) or placement.get_placement)(wall.ObjectPlacement)  # get_placement since IfcOpenShell 0.9.1
+                m = _placed(wall.ObjectPlacement)
                 return [((m[0][0] * x + m[0][1] * y + m[0][3]) * scale, (m[1][0] * x + m[1][1] * y + m[1][3]) * scale) for x, y in pts]
     return None
 
@@ -55449,9 +55449,7 @@ def facts(model, digits=3):
     def height(s):
         """A storey's elevation: its placement's height in the world, which the core keeps (Elevation is optional)."""
         if s.ObjectPlacement is not None:
-            import ifcopenshell.util.placement as placement
-            at = getattr(placement, "get_local_placement", None) or placement.get_placement  # get_placement since 0.9.1
-            return num(at(s.ObjectPlacement)[2][3], scale)
+            return num(_placed(s.ObjectPlacement)[2][3], scale)
         return num(s.Elevation, scale)
     storeys = sorted(([s.Name, height(s)] for s in model.by_type("IfcBuildingStorey")), key=lambda r: (r[1] or 0, r[0] or ""))
     grid = sorted("%s %s" % (g.Name, axis.AxisTag) for g in model.by_type("IfcGrid") for axes in (g.UAxes or (), g.VAxes or ()) for axis in axes)
@@ -60839,6 +60837,39 @@ def _version_value(value, depth=_VERSION_DEPTH):
     return round(value, 9) if isinstance(value, float) else value
 
 
+def _placed(place):
+    """A placement as a 4x4 matrix in the file's units, along the chain it stands in (1.152.0). Read from the rows alone: IfcOpenShell 0.9.1 asks its
+    geometry kernel, which needs the project's units too, and which writes no file right any more once a row it was given is wrong. Only what is
+    laid along a curve is asked of it."""
+    import numpy as np
+    chain, seen = [], set()
+    while place is not None:
+        if place.id() in seen:
+            raise ValueError("the placement #%d stands in itself" % place.id())
+        seen.add(place.id())
+        own = place.RelativePlacement if place.is_a("IfcLocalPlacement") else None
+        if own is None or not own.is_a("IfcPlacement") or not own.Location.is_a("IfcCartesianPoint") and own.Location.is_a("IfcPoint"):
+            import ifcopenshell.util.placement as up
+            chain.append((getattr(up, "get_local_placement", None) or up.get_placement)(place))  # get_placement since 0.9.1
+            break
+        flat = own.is_a("IfcAxis2Placement2D")
+        z, x = None if flat else own.Axis, None if own.is_a("IfcAxis1Placement") else own.RefDirection
+        z = np.array(z.DirectionRatios if z is not None else (0, 0, 1), dtype=float)
+        x = np.array((x.DirectionRatios + (0.0,) if flat else x.DirectionRatios) if x is not None else (1, 0, 0), dtype=float)
+        with np.errstate(all="ignore"):
+            x, z = x / np.linalg.norm(x), z / np.linalg.norm(z)
+            y = np.cross(z, x)
+            y = y / np.linalg.norm(y)
+        m = np.eye(4)
+        m[:3, 0], m[:3, 1], m[:3, 2], m[:3, 3] = x, y, z, own.Location.Coordinates + ((0.0,) if flat else ())
+        chain.append(m)
+        place = place.PlacementRelTo
+    out = np.eye(4)
+    for m in reversed(chain):
+        out = np.dot(out, m)
+    return out
+
+
 def _version_fault(x, part=False):
     """Raises an exception that says the core asks IfcOpenShell for a name it does not have (1.146.1): that is no fault of the file, and left out it would
     make every element look alike. In a part of a file (part) also what another reading, of the whole file, may do without."""
@@ -60873,8 +60904,6 @@ def _version_described(e, part=False):
     import hashlib
     import json
     import ifcopenshell.util.element as ue
-    import ifcopenshell.util.placement as up
-    placed = getattr(up, "get_local_placement", None) or up.get_placement  # get_placement since 0.9.1
     info, unread = e.get_info(recursive=False, include_identifier=False), []
     paths = {k: _version_value(v) for k, v in info.items() if k not in _VERSION_SKIPPED}
     who = {"guid": _version_guid(e), "type": e.is_a(), "name": _version_text(info.get("Name")), "storey": None}
@@ -60899,7 +60928,7 @@ def _version_described(e, part=False):
         place = getattr(e, "ObjectPlacement", None)
         if place is None or not place.is_a("IfcLocalPlacement"):
             return {}
-        return {"ObjectPlacement": [[round(float(x), 6) if x == x else None for x in row] for row in placed(place).tolist()]}  # none where two axes are one
+        return {"ObjectPlacement": [[round(float(x), 6) if x == x else None for x in row] for row in _placed(place).tolist()]}  # none where two axes are one
 
     def shape():
         held = getattr(e, "Representation", None)
