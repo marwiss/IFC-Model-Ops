@@ -20,7 +20,7 @@ Build and change IFC models (building information models in the open standard IF
 the rooms. One catalogue names the operations, and one Python core carries them out with
 [IfcOpenShell](https://ifcopenshell.org/). Use it from Python, from the command line, or let an AI agent use it through MCP.
 
-Version 1.159.0 has 199 operations (catalogue 1.133.0). The core uses no network, and writes what the IFC standard prescribes.
+Version 1.161.0 has 199 operations (catalogue 1.135.0). The core uses no network, and writes what the IFC standard prescribes.
 
 ## Install
 
@@ -42,10 +42,10 @@ Then, on all three:
 
 ```sh
 python -m pip install ifcopenshell
-python -m pip install "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.159.0"
+python -m pip install "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.161.0"
 ```
 
-In a project that uses uv: `uv add ifcopenshell "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.159.0"`.
+In a project that uses uv: `uv add ifcopenshell "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.161.0"`.
 
 ## A small house in Python
 
@@ -107,7 +107,7 @@ ifc-model-ops apply start.ifc steps.json -o house2.ifc
 | `apply <in.ifc> <steps.json> -o <out.ifc>` | Applies the steps and reports as JSON what each created, changed and deleted, the notes and the schema faults. |
 | `merge <base.ifc> <other.ifc>... -o <out.ifc>` | Merges models into one, the first as the base. `--help` shows the choices. |
 | `find_elements <in.ifc> [--class C] [--name T] [--storey S] [--type T]` | Finds elements by class, a part of the name, storey and a part of the type's name. |
-| `read_element <in.ifc> <id>` | What the file says of one element: attributes, properties, quantities, materials and relationships. |
+| `read_element <in.ifc> <id>` | What the file says of one element: attributes, properties, quantities, materials, relationships, documents and tasks. |
 | `list_rooms <in.ifc> [--storey S] [--contents]` | The rooms with area and height, and what lies in them. |
 | `suspect_classes <in.ifc> [--rule R]... [--limit N]` | Lists what seems to have the wrong class, with why, and the steps that would change it. |
 | `compare_versions <a.ifc> <b.ifc> [--by-guid] [--entries N]` | What differs between two versions of a file, element by element. |
@@ -130,7 +130,7 @@ The exit code is 0 when all went well, 1 when a step or a model was refused, and
 [uv](https://docs.astral.sh/uv/) nothing has to be installed first:
 
 ```sh
-uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.159.0" ifc-model-ops-mcp
+uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.161.0" ifc-model-ops-mcp
 ```
 
 | Tool | What it does |
@@ -141,7 +141,7 @@ uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwis
 | `apply_changeset {session, steps, changeset_id, libraries}` | Applies them to the model: all steps or, when one is refused, none. |
 | `model_facts {session}` | The model's classes, storeys, elements, types, materials, rooms and more. |
 | `find_elements {session, ifc_class, name, storey, type_name, limit, offset}` | The elements by class, name, storey and type, 50 at a time. |
-| `read_element {session, id}` | One element's attributes, properties, quantities, materials and relationships. |
+| `read_element {session, id}` | One element's attributes, properties, quantities, materials, relationships, documents and tasks. |
 | `list_rooms {session, storey, contents, limit, offset}` | The rooms with area and height, and what lies in them. |
 | `suspect_classes {session, rules, limit}` | What seems to have the wrong class, with why, and the steps that would change it. |
 | `compare_versions {a, b, by_guid, whole, entries}` | What differs between two versions, each a file or a session as it is now. |

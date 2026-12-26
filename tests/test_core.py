@@ -5378,7 +5378,7 @@ class TidyTest(unittest.TestCase):
         cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None}])
         first = model.by_type("IfcOwnerHistory")[0]
         for h in model.by_type("IfcOwnerHistory"):  # made one by one, so a second may have passed between two of them
-            h.CreationDate = first.CreationDate
+            h.CreationDate, h.LastModifiedDate = first.CreationDate, first.LastModifiedDate
         twin = model.create_entity("IfcOwnerHistory", *list(first))
         model.by_type("IfcBuildingStorey")[0].OwnerHistory = twin
         cs = core.ChangeSet(model)

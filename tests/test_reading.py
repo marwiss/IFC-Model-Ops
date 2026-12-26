@@ -75,6 +75,51 @@ class ReadingTest(unittest.TestCase):
                     with self.assertRaises(core.ModelOpsError):
                         core.read_element(h.f, bad)
 
+    def test_read_documents_and_tasks(self):
+        """The documents tied to an object, the tasks about it and what a task says (1.160.0)."""
+        plain = {"name": None, "identification": None, "location": None, "description": None, "revision": None, "valid_until": None}
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                h, _ = house(schema)
+                door, old = h.by["Inner A 1"], schema == "IFC2X3"
+                empty = core.read_element(h.f, door.id())
+                self.assertEqual((empty["documents"], empty["tasks"], "task" in empty), ({"count": 0, "documents": []}, {"count": 0, "tasks": []}, False))
+                cs = core.ChangeSet(h.f)
+                cs.apply([{"tool": "set_document", "ids": [door.id()], "name": "Certificate", "identification": "C-1", "location": "https://example.org/c1.pdf"},
+                          {"tool": "set_document", "ids": [door.id()], "name": "Manual", "identification": "M-1", "description": "How to care", "revision": "B", "valid_until": "2030-01-31"},
+                          {"tool": "create_work_schedule", "name": "Logbook", "identification": "LOGBOOK", "predefined_type": "ACTUAL"},
+                          {"tool": "create_task", "schedule": "Logbook", "name": "Care", "identification": "1", "start": "2027-04-01", "finish": "2027-04-30"},
+                          {"tool": "create_task", "parent": "Care", "name": "Oiled", "identification": "1.1", "start": "2027-04-02", "finish": "2027-04-03", **({} if old else {"predefined_type": "MAINTENANCE"})},
+                          {"tool": "create_task", "parent": "Care", "name": "Painted", "identification": "1.2", "start": "2027-04-04", "finish": "2027-04-05"},
+                          {"tool": "set_task_time", "task": "Oiled", "actual_start": "2027-04-10", "actual_finish": "2027-04-11", "completion": 1}])
+                task = {t.Name: t for t in h.f.by_type("IfcTask")}
+                task["Painted"].ObjectType = "Surface"
+                for n in ("Oiled", "Painted"):
+                    h.f.create_entity("IfcRelAssignsToProcess", GlobalId=h.guid(), OwnerHistory=h.history, RelatedObjects=[door], RelatingProcess=task[n])
+                got = core.read_element(h.f, door.id())
+                self.assertEqual(wrong("read_element", got), [])
+                self.assertEqual(got["documents"]["count"], 2)
+                self.assertEqual(got["documents"]["documents"][0], {**plain, "name": "Certificate", "identification": "C-1", "location": "https://example.org/c1.pdf"})
+                manual = got["documents"]["documents"][1]
+                self.assertEqual((manual["name"], manual["identification"], manual["description"], manual["revision"], manual["valid_until"][:10]), ("Manual", "M-1", "How to care", "B", "2030-01-31"))
+                self.assertEqual((got["tasks"]["count"], [t["name"] for t in got["tasks"]["tasks"]]), (2, ["Oiled", "Painted"]), "the latest first")
+                oiled, painted = got["tasks"]["tasks"]
+                self.assertEqual((oiled["kind"], oiled["schedule"], oiled["completion"], oiled["start"][:10], oiled["actual_finish"][:10]), (None if old else "MAINTENANCE", "Logbook", 1.0, "2027-04-02", "2027-04-11"))
+                self.assertEqual((painted["kind"], painted["actual_start"], painted["completion"], "elements" in painted), ("Surface", None, None, False))
+                said = core.read_element(h.f, task["Oiled"].id())
+                self.assertEqual(wrong("read_element", said), [])
+                self.assertEqual(said["task"], {**oiled, "elements": {"count": 1, "elements": [{"id": door.id(), "global_id": door.GlobalId, "ifc_class": "IfcDoor", "name": "Inner A 1"}]}})
+                h.f.create_entity("IfcRelAssignsToProduct", GlobalId=h.guid(), OwnerHistory=h.history, RelatedObjects=[task["Care"]], RelatingProduct=h.by["Living 1"])
+                self.assertEqual([t["name"] for t in core.read_element(h.f, h.by["Living 1"].id())["tasks"]["tasks"]], ["Care"])
+                self.assertEqual([e["name"] for e in core.read_element(h.f, task["Care"].id())["task"]["elements"]["elements"]], ["Living 1"])
+                for i in range(25):
+                    core.ChangeSet(h.f).apply([{"tool": "set_document", "ids": [door.id()], "name": "Paper %d" % i, "identification": "P-%d" % i}])
+                many = core.read_element(h.f, door.id())["documents"]
+                self.assertEqual((many["count"], len(many["documents"])), (27, core.READ_REFS))
+                guard = h.f.create_entity("IfcDocumentReference", Name=core.STEP_ID_GUARD)
+                h.f.create_entity("IfcRelAssociatesDocument", GlobalId=h.guid(), OwnerHistory=h.history, RelatedObjects=[door], RelatingDocument=guard)
+                self.assertEqual(core.read_element(h.f, door.id())["documents"]["count"], 27, "the STEP id guard is no document")
+
     def test_rooms(self):
         for schema in SCHEMAS:
             with self.subTest(schema):

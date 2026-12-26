@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.133.0",
+  "catalogue": "1.135.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -9771,7 +9771,7 @@
       "ref": "one",
       "server": true,
       "summary": "Create a work schedule, which the tasks of the work belong to.",
-      "description": "A work schedule (an IfcWorkSchedule) named name, with identification, description and predefined_type: PLANNED, BASELINE (a plan kept to compare with), ACTUAL (what was done) or NOTDEFINED, or null. start and finish are its days as YYYY-MM-DD, or null; once its tasks have days its start and finish span them, and IFC requires a start, so without one it is the time the schedule is made. plan names the work plan it is a part of (IfcWorkPlan, by an IfcRelAggregates), made when the model has none of the name, or null; without a plan the schedule is declared to the project. The ref is the schedule. Its tasks are made with create_task. A name the model has is refused. IFC2X3 requires identification.",
+      "description": "A work schedule (an IfcWorkSchedule) named name, with identification, description and predefined_type: PLANNED, BASELINE (a plan kept to compare with), ACTUAL (what was done) or NOTDEFINED, or null. start and finish are its days as YYYY-MM-DD, or null; once its tasks have days its start and finish span them, but a start given before the first of them stays, and so does a finish given after the last, and IFC requires a start, so without one it is the time the schedule is made. plan names the work plan it is a part of (IfcWorkPlan, by an IfcRelAggregates), made when the model has none of the name, or null; without a plan the schedule is declared to the project. The ref is the schedule. Its tasks are made with create_task. A name the model has is refused. IFC2X3 requires identification.",
       "operation": {
         "type": "object",
         "properties": {
@@ -17869,7 +17869,7 @@
       "effect": "read",
       "takes": "model",
       "summary": "Read what the file says of one element.",
-      "description": "Read one element, type, room, storey or other object with a GlobalId: its attributes in the file's units, its storey, type, materials and classifications, its own and its type's property sets and its quantities in metres, and its relationships. Long texts and lists are cut, and at most 40 sets with 40 values each are given; cut says so. Nothing is changed.",
+      "description": "Read one element, type, room, storey or other object with a GlobalId: its attributes in the file's units, its storey, type, materials and classifications, its own and its type's property sets and its quantities in metres, its relationships, the documents tied to it, and the tasks and logbook entries about it. Of a task or a logbook entry: its days, how much is done, its schedule and what it is about. Long texts and lists are cut, and at most 40 sets with 40 values each are given; cut says so. Nothing is changed.",
       "tool": {
         "type": "object",
         "properties": {"id": {"type": ["integer", "string"], "description": "Its STEP id or GlobalId."}},
@@ -18211,7 +18211,10 @@
             },
             "required": [],
             "additionalProperties": false
-          }
+          },
+          "documents": {"type": "object", "description": "The documents tied to it, such as a certificate: how many, and the first 20.", "properties": {"count": {"type": "integer"}, "documents": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": ["string", "null"]}, "identification": {"type": ["string", "null"]}, "location": {"type": ["string", "null"]}, "description": {"type": ["string", "null"]}, "revision": {"type": ["string", "null"]}, "valid_until": {"type": ["string", "null"]}}, "required": ["name", "identification", "location", "description", "revision", "valid_until"], "additionalProperties": false}, "maxItems": 20}}, "required": ["count", "documents"], "additionalProperties": false},
+          "tasks": {"type": "object", "description": "The tasks and logbook entries about it: how many, and the 20 latest.", "properties": {"count": {"type": "integer"}, "tasks": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "integer"}, "global_id": {"type": ["string", "null"]}, "ifc_class": {"type": "string"}, "name": {"type": ["string", "null"]}, "kind": {"type": ["string", "null"], "description": "its PredefinedType, or its own word for it"}, "schedule": {"type": ["string", "null"], "description": "the work schedule or logbook it stands in"}, "status": {"type": ["string", "null"]}, "completion": {"type": ["number", "null"], "description": "how much is done, 0 to 1"}, "start": {"type": ["string", "null"]}, "finish": {"type": ["string", "null"]}, "actual_start": {"type": ["string", "null"]}, "actual_finish": {"type": ["string", "null"]}}, "required": ["id", "global_id", "ifc_class", "name", "kind", "schedule", "status", "completion", "start", "finish", "actual_start", "actual_finish"], "additionalProperties": false}, "maxItems": 20}}, "required": ["count", "tasks"], "additionalProperties": false},
+          "task": {"type": "object", "description": "Of a task, such as an entry of a logbook: the same, and what it is about.", "properties": {"id": {"type": "integer"}, "global_id": {"type": ["string", "null"]}, "ifc_class": {"type": "string"}, "name": {"type": ["string", "null"]}, "kind": {"type": ["string", "null"], "description": "its PredefinedType, or its own word for it"}, "schedule": {"type": ["string", "null"], "description": "the work schedule or logbook it stands in"}, "status": {"type": ["string", "null"]}, "completion": {"type": ["number", "null"], "description": "how much is done, 0 to 1"}, "start": {"type": ["string", "null"]}, "finish": {"type": ["string", "null"]}, "actual_start": {"type": ["string", "null"]}, "actual_finish": {"type": ["string", "null"]}, "elements": {"type": "object", "properties": {"count": {"type": "integer"}, "elements": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "integer"}, "global_id": {"type": ["string", "null"]}, "ifc_class": {"type": "string"}, "name": {"type": ["string", "null"]}}, "required": ["id", "global_id", "ifc_class", "name"], "additionalProperties": false}, "maxItems": 20}}, "required": ["count", "elements"], "additionalProperties": false}}, "required": ["id", "global_id", "ifc_class", "name", "kind", "schedule", "status", "completion", "start", "finish", "actual_start", "actual_finish", "elements"], "additionalProperties": false}
         },
         "required": [
           "id",
@@ -18228,7 +18231,9 @@
           "cut",
           "materials",
           "classifications",
-          "relations"
+          "relations",
+          "documents",
+          "tasks"
         ],
         "additionalProperties": false
       },
