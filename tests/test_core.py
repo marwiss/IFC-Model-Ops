@@ -414,6 +414,7 @@ class DerivedGlobalIdTest(unittest.TestCase):
         self.assertEqual(again.notes, [], "refused, not noted")
         self.made("cs-2", model)
 
+    @unittest.skipIf(sys.platform == "emscripten", "Pyodide starts no threads")
     def test_only_the_applying_thread(self):
         """Outside the steps, and in another thread during a step, ifcopenshell.guid.new gives random GlobalIds."""
         import threading
@@ -2239,15 +2240,16 @@ class ChangeClassTest(unittest.TestCase):
         self.assertEqual(el.get_material(cs.refs["new-1"]).is_a(), "IfcMaterialProfileSet", "the type's profile set stays")
         # One of two: detached, keeping its material, and the other stays a column of K2.
         c, d = cs.refs["new-5"], cs.refs["new-6"]
-        cs.apply([{"tool": "change_class", "ids": [c.GlobalId], "ifc_class": "IfcBeam", "detach": True}])
-        c = model.by_guid(c.GlobalId)
+        first, second = c.GlobalId, d.GlobalId
+        cs.apply([{"tool": "change_class", "ids": [first], "ifc_class": "IfcBeam", "detach": True}])
+        c = model.by_guid(first)
         self.assertEqual((c.is_a(), el.get_type(c)), ("IfcBeam", None))
         self.assertEqual([m.Material.Name for m in el.get_material(c).ForProfileSet.MaterialProfiles], ["Timber"], "its usage of the profile set stays")
         self.assertEqual((d.is_a(), el.get_type(d).Name), ("IfcColumn", "K2"))
         # The last one of the type too: the type stays a column type, with nothing of it.
         k2 = el.get_type(d)
-        cs.apply([{"tool": "change_class", "ids": [d.GlobalId], "ifc_class": "IfcBeam", "detach": True}])
-        d = model.by_guid(d.GlobalId)
+        cs.apply([{"tool": "change_class", "ids": [second], "ifc_class": "IfcBeam", "detach": True}])
+        d = model.by_guid(second)
         self.assertEqual((d.is_a(), el.get_type(d), k2.is_a(), k2.Name, len(el.get_types(k2))), ("IfcBeam", None, "IfcColumnType", "K2", 0))
         self.assertEqual(cs.findings()[1], 0, cs.findings()[0][:5])
         self.assertEqual(rule_errors(model), [])
@@ -5611,14 +5613,14 @@ class DrawingTest(unittest.TestCase):
         plan = cs.refs["new-3"]
         p = cs.drawing_parts(plan)
         guids = [x.GlobalId for x in (plan, p["group"], p["assigns"], p["associates"], p["labels"][0], p["labels"][1])]
-        old = p["context"]
+        old = p["context"].id()
         where = core._cs_placement(plan.ObjectPlacement)
         label_at = core._cs_placement(p["labels"][1].ObjectPlacement)[3]
         cs.apply([{"tool": "update_drawing", "id": plan.GlobalId, "target_scale": 200, "storey": "Plan 2"}])
         q = cs.drawing_parts(plan)
         self.assertEqual([x.GlobalId for x in (plan, q["group"], q["assigns"], q["associates"], q["labels"][0], q["labels"][1])], guids)
         self.assertEqual((q["context"].TargetView, q["context"].TargetScale), ("PLAN_VIEW", 0.005))
-        self.assertNotIn(old, model.by_type("IfcGeometricRepresentationSubContext"), "the 1:100 sub-context nothing uses goes")
+        self.assertNotIn(old, [x.id() for x in model.by_type("IfcGeometricRepresentationSubContext")], "the 1:100 sub-context nothing uses goes")
         self.assertEqual([x.Representation.Representations[0].ContextOfItems for x in q["labels"]], [q["context"]] * 2)
         near = lambda a, b: self.assertLess(max(abs(x - y) for u, v in zip(a, b) for x, y in zip(u, v)), 1e-9)  # noqa: E731
         near(core._cs_placement(plan.ObjectPlacement), where)
