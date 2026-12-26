@@ -43,7 +43,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.151.0"
+__version__ = "1.152.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -53150,7 +53150,7 @@ def _topo_axis(wall, scale, middle=False):
                     form = _cs_wall_body(wall)
                     if form is not None and form["arc"] is None:
                         pts = [(p[0], (form["y0"] + form["y1"]) / 2.0) for p in pts]
-                m = (getattr(placement, "get_local_placement", None) or placement.get_placement)(wall.ObjectPlacement)  # get_placement since IfcOpenShell 0.9.1
+                m = _placed(wall.ObjectPlacement)
                 return [((m[0][0] * x + m[0][1] * y + m[0][3]) * scale, (m[1][0] * x + m[1][1] * y + m[1][3]) * scale) for x, y in pts]
     return None
 
@@ -55343,9 +55343,7 @@ def facts(model, digits=3):
     def height(s):
         """A storey's elevation: its placement's height in the world, which the core keeps (Elevation is optional)."""
         if s.ObjectPlacement is not None:
-            import ifcopenshell.util.placement as placement
-            at = getattr(placement, "get_local_placement", None) or placement.get_placement  # get_placement since 0.9.1
-            return num(at(s.ObjectPlacement)[2][3], scale)
+            return num(_placed(s.ObjectPlacement)[2][3], scale)
         return num(s.Elevation, scale)
     storeys = sorted(([s.Name, height(s)] for s in model.by_type("IfcBuildingStorey")), key=lambda r: (r[1] or 0, r[0] or ""))
     grid = sorted("%s %s" % (g.Name, axis.AxisTag) for g in model.by_type("IfcGrid") for axes in (g.UAxes or (), g.VAxes or ()) for axis in axes)
@@ -60184,6 +60182,7 @@ VERSION_OWNERS = 100  # an instance that reaches more objects is shared, and bro
 VERSION_DANGLING = 1000
 VERSION_MEASURED = 1000  # the most elements of each version whose shapes are drawn to find those that changed and got a new GlobalId (1.149.0)
 VERSION_REACH = 25.0  # metres: how far such a one is looked for when its shape is the same
+VERSION_REMADE = 0.5  # with a lesser share of the smaller version's products under one GlobalId, a file is an export made anew (1.152.0)
 VERSION_SHARED = 0.5  # the least share of the room two shapes take up together that both take up, for them to be one part changed
 _VERSION_DEPTH, _VERSION_REACH = 4, 12  # how deep a value is compared, and how far back an instance's objects are looked for
 _VERSION_SKIPPED = ("type", "GlobalId", "OwnerHistory", "ObjectPlacement", "Representation")
@@ -60732,6 +60731,39 @@ def _version_value(value, depth=_VERSION_DEPTH):
     return round(value, 9) if isinstance(value, float) else value
 
 
+def _placed(place):
+    """A placement as a 4x4 matrix in the file's units, along the chain it stands in (1.152.0). Read from the rows alone: IfcOpenShell 0.9.1 asks its
+    geometry kernel, which needs the project's units too, and which writes no file right any more once a row it was given is wrong. Only what is
+    laid along a curve is asked of it."""
+    import numpy as np
+    chain, seen = [], set()
+    while place is not None:
+        if place.id() in seen:
+            raise ValueError("the placement #%d stands in itself" % place.id())
+        seen.add(place.id())
+        own = place.RelativePlacement if place.is_a("IfcLocalPlacement") else None
+        if own is None or not own.is_a("IfcPlacement") or not own.Location.is_a("IfcCartesianPoint") and own.Location.is_a("IfcPoint"):
+            import ifcopenshell.util.placement as up
+            chain.append((getattr(up, "get_local_placement", None) or up.get_placement)(place))  # get_placement since 0.9.1
+            break
+        flat = own.is_a("IfcAxis2Placement2D")
+        z, x = None if flat else own.Axis, None if own.is_a("IfcAxis1Placement") else own.RefDirection
+        z = np.array(z.DirectionRatios if z is not None else (0, 0, 1), dtype=float)
+        x = np.array((x.DirectionRatios + (0.0,) if flat else x.DirectionRatios) if x is not None else (1, 0, 0), dtype=float)
+        with np.errstate(all="ignore"):
+            x, z = x / np.linalg.norm(x), z / np.linalg.norm(z)
+            y = np.cross(z, x)
+            y = y / np.linalg.norm(y)
+        m = np.eye(4)
+        m[:3, 0], m[:3, 1], m[:3, 2], m[:3, 3] = x, y, z, own.Location.Coordinates + ((0.0,) if flat else ())
+        chain.append(m)
+        place = place.PlacementRelTo
+    out = np.eye(4)
+    for m in reversed(chain):
+        out = np.dot(out, m)
+    return out
+
+
 def _version_fault(x, part=False):
     """Raises an exception that says the core asks IfcOpenShell for a name it does not have (1.146.1): that is no fault of the file, and left out it would
     make every element look alike. In a part of a file (part) also what another reading, of the whole file, may do without."""
@@ -60766,8 +60798,6 @@ def _version_described(e, part=False):
     import hashlib
     import json
     import ifcopenshell.util.element as ue
-    import ifcopenshell.util.placement as up
-    placed = getattr(up, "get_local_placement", None) or up.get_placement  # get_placement since 0.9.1
     info, unread = e.get_info(recursive=False, include_identifier=False), []
     paths = {k: _version_value(v) for k, v in info.items() if k not in _VERSION_SKIPPED}
     who = {"guid": _version_guid(e), "type": e.is_a(), "name": _version_text(info.get("Name")), "storey": None}
@@ -60792,7 +60822,7 @@ def _version_described(e, part=False):
         place = getattr(e, "ObjectPlacement", None)
         if place is None or not place.is_a("IfcLocalPlacement"):
             return {}
-        return {"ObjectPlacement": [[round(float(x), 6) if x == x else None for x in row] for row in placed(place).tolist()]}  # none where two axes are one
+        return {"ObjectPlacement": [[round(float(x), 6) if x == x else None for x in row] for row in _placed(place).tolist()]}  # none where two axes are one
 
     def shape():
         held = getattr(e, "Representation", None)
@@ -60852,48 +60882,24 @@ def _version_moved(old, new, units):
     return {"vector": vector, "distance": distance, "turned": turned} if distance > 2e-6 * max(1.0, *units) or turned > 0.001 else None
 
 
-def _version_replaced(removed, added, units):
-    """[{old, new}], the GlobalIds of the parts of a that b has under another GlobalId (1.133.0): of the same class, in the same place and with the
-    same shape. Where several stand so, their Tag says which is which, and those it does not tell apart are left out."""
-    def groups(some, unit):
-        out = {}
-        for who, paths in some:
-            place, shape = paths.get("ObjectPlacement"), paths.get("Representation")
-            if place is None or shape is None or unit is None or any(c is None for row in place for c in row):
-                continue
-            key = (who["type"], shape, tuple(round(c * (unit if k == 3 else 1.0), 4) + 0.0 for row in place[:3] for k, c in enumerate(row)))
-            out.setdefault(key, []).append((who["guid"], paths.get("Tag")))
-        return out
-    found, theirs = [], groups(added, units[1])
-    for key, mine in groups(removed, units[0]).items():
-        other = theirs.get(key)
-        if not other:
-            continue
-        if len(mine) > 1 or len(other) > 1:
-            tags = [[t for _g, t in some] for some in (mine, other)]
-            for tag in [t for t in tags[0] if t and tags[0].count(t) == 1 and tags[1].count(t) == 1]:
-                one, two = (next(x for x in some if x[1] == tag) for some in (mine, other))
-                found.append((one[0], two[0]))
-                mine, other = [x for x in mine if x != one], [x for x in other if x != two]
-        if len(mine) == 1 and len(other) == 1:
-            found.append((mine[0][0], other[0][0]))
-    return [{"old": a, "new": b} for a, b in sorted(found)]
-
-
-def _version_boxes(model, elements):
-    """{GlobalId: (low corner, high corner)} of elements' bodies without their openings taken away, in metres in the project's coordinates."""
+def _version_sizes(model, elements):
+    """{GlobalId: (low corner, high corner, area, volume)} of elements' bodies without their openings taken away, in metres in the project's coordinates."""
+    import numpy as np
     import ifcopenshell.geom
     settings, out = _topo_settings(), {}
     for e in elements:
         try:
             _of, own = _by_itself(e)
             held = ifcopenshell.geom.create_shape(settings, own)  # held, with its file, while its geometry is read
-            v, k = held.geometry.verts, _kernel_scale(own)
-            box = tuple(tuple(k * end(v[i::3]) for i in range(3)) for end in (min, max))
+            v = np.asarray(held.geometry.verts, dtype=np.float64).reshape(-1, 3) * _kernel_scale(own)
+            f = np.asarray(held.geometry.faces, dtype=np.int64).reshape(-1, 3)
+            c = v[f]
+            area = float(np.linalg.norm(np.cross(c[:, 1] - c[:, 0], c[:, 2] - c[:, 0]), axis=1).sum()) / 2.0
+            size = (tuple(v.min(axis=0).tolist()), tuple(v.max(axis=0).tolist()), area, _mesh_volume(v, f))
         except Exception:
             continue
-        if all(math.isfinite(c) for p in box for c in p):
-            out[_version_guid(e)] = box
+        if all(math.isfinite(x) for x in (*size[0], *size[1], area)):
+            out[_version_guid(e)] = size
     return out
 
 
@@ -60906,75 +60912,151 @@ def _version_shared(a, b, thin=0.005):
     return both / (one + two - both)
 
 
-def _version_unsure(removed, added, units, boxes):
-    """([{old, new, why, shared}], how many were not drawn): the parts of a that b probably has under another GlobalId though their shape or their
-    place is another (1.149.0), by the rules of Dataspatium's own comparison (data/diff-pairs). shape and moved: of one class and not of two names,
-    each the one that shares most room with the other, at least VERSION_SHARED, where nothing else shares half as much. moved also: the same
-    shape elsewhere, one left of it in each version (or one of its name), with one Tag or at most VERSION_REACH metres off."""
-    def left(some):
-        return {who["guid"]: (who["type"], who["name"] or "", paths.get("Representation"), paths.get("ObjectPlacement"), paths.get("Tag"))
-                for who, paths in some if who["guid"] and paths.get("Representation")}
+def _version_same_size(a, b):
+    """Whether two measured bodies are the same surface in the same place."""
+    near = lambda x, y: abs(x - y) <= 0.001 * max(abs(x), abs(y), 1e-9)  # noqa: E731
+    return all(abs(x - y) <= 0.002 for k in (0, 1) for x, y in zip(a[k], b[k])) and near(a[2], b[2]) and near(a[3], b[3])
+
+
+def _version_pairs(removed, added, units, sizes, remade):
+    """([{old, new, why}] the certain, [{old, new, why, shared}] the unsure, how many were not drawn): the parts of a that b has under another
+    GlobalId (1.133.0, 1.149.0; since 1.152.0 the very rules of Dataspatium's own comparison, data/diff-pairs). Each step takes what the ones before left:
+    tag: in an export made anew (remade) the one of its class with a Tag, in both. Certain.
+    place: the same class, place and shape, by the file's words or by the surface that is drawn. Where several stand so the Tag tells them apart,
+        then the name, and the last one left in each version is a pair. Certain.
+    name: in an export made anew the one of its class with a name in a storey, in both. Certain only of what has no shape, such as a storey.
+    shape, moved: of one class and not of two names, each the one that shares most room with the other, at least VERSION_SHARED, where nothing else
+        shares half as much; moved when the shape is the same. moved also: the same shape elsewhere, one left of it in each version (or one of
+        its name), with one Tag or at most VERSION_REACH metres off, or as far as it is long. Unsure."""
+    sides = []
+    for some, unit in ((removed, units[0]), (added, units[1])):
+        held = {}
+        for who, paths in some:
+            if not who["guid"] or "Representation" not in paths:
+                continue  # no product
+            place = paths.get("ObjectPlacement")
+            if place is not None and (unit is None or any(c is None for row in place for c in row)):
+                place = None
+            held[who["guid"]] = {"type": who["type"], "name": who["name"] or "", "storey": who["storey"] or "", "tag": paths.get("Tag") or "", "mark": paths["Representation"],
+                                 "place": None if place is None else [[c * (unit if k == 3 else 1.0) for k, c in enumerate(row)] for row in place[:3]]}
+        sides.append(held)
+    old, new = sides
+    sure, unsure, undrawn = [], [], 0
+
+    def take(a, b, why, shared=None, certain=False):
+        if certain:
+            sure.append({"old": a, "new": b, "why": why})
+        else:
+            unsure.append({"old": a, "new": b, "why": why, "shared": None if shared is None else round(shared, 3)})
+        del old[a], new[b]
 
     def by(some, key):
         out = {}
-        for g, x in some.items():
-            out.setdefault(key(x), []).append(g)
+        for g in some:
+            k = key(g)
+            if k is not None:
+                out.setdefault(k, []).append(g)
         return out
-    old, new, found, undrawn = left(removed), left(added), [], 0
+
+    def once(mine, theirs, key):
+        """The pairs that a key names once in each list."""
+        there = by(theirs, lambda g: key(new[g]))
+        return [(held[0], there[k][0]) for k, held in by(mine, lambda g: key(old[g])).items() if len(held) == 1 and len(there.get(k, ())) == 1]
+
+    def settle(mine, theirs):
+        """Those that stand in one place with one shape."""
+        for key in ("tag", "name"):
+            if len(mine) > 1 or len(theirs) > 1:
+                for a, b in once(mine, theirs, lambda x: x[key] or None):  # noqa: B023
+                    mine, theirs = [g for g in mine if g != a], [g for g in theirs if g != b]
+                    take(a, b, "place", certain=True)
+        if len(mine) == 1 and len(theirs) == 1:
+            take(mine[0], theirs[0], "place", certain=True)
+
+    def meet(mine, theirs, point, key, fits, reach):
+        """settle of each group of those that fit, looked for round a point."""
+        cell = lambda p: tuple(math.floor(c / 0.1) for c in p)  # noqa: E731
+        nets = by(theirs, lambda g: (key(new[g]), cell(point("b", g))))
+        fit, back = {}, {}
+        for a in mine:
+            p = point("a", a)
+            around = {(key(old[a]), cell([c + d * reach for c, d in zip(p, way)])) for way in ((i, j, k) for i in (-1, 1) for j in (-1, 1) for k in (-1, 1))}
+            fit[a] = [b for c in around for b in nets.get(c, ()) if fits(a, b)]
+            for b in fit[a]:
+                back.setdefault(b, []).append(a)
+        for a in mine:
+            hits = [b for b in fit[a] if b in new]
+            if a in old and hits:
+                settle([g for g in back[hits[0]] if g in old], hits)
+
+    if remade:
+        for a, b in once(list(old), list(new), lambda x: (x["type"], x["tag"]) if x["tag"] else None):
+            take(a, b, "tag", certain=True)
+
+    # The file says the same shape in the same place.
+    said = [[g for g, x in some.items() if x["mark"] and x["place"]] for some in (old, new)]
+    turned = lambda p, q: math.atan2(math.dist((0, 0, 0), _cs_cross(p, q)), _cs_dot(p, q)) <= 0.001  # noqa: E731
+
+    def stands(a, b):
+        p, q = old[a]["place"], new[b]["place"]
+        return math.dist([r[3] for r in p], [r[3] for r in q]) <= 0.001 and all(turned([r[k] for r in p], [r[k] for r in q]) for k in (0, 2))
+    meet(said[0], said[1], lambda side, g: [r[3] for r in (old if side == "a" else new)[g]["place"]], lambda x: (x["type"], x["mark"]), stands, 0.001)
+
     # Drawn are the classes left on both sides, those with the fewest first, as far as VERSION_MEASURED reaches.
-    classes, theirs, drawn = by(old, lambda x: x[0]), by(new, lambda x: x[0]), []
-    for cls in sorted(set(classes) & set(theirs), key=lambda c: (max(len(classes[c]), len(theirs[c])), c)):
-        if all(sum(len(x[c]) for c in drawn + [cls]) <= VERSION_MEASURED for x in (classes, theirs)):
+    shaped = [by([g for g in some if some[g]["mark"]], lambda g: some[g]["type"]) for some in (old, new)]  # noqa: B023
+    drawn = []
+    for cls in sorted(set(shaped[0]) & set(shaped[1]), key=lambda c: (max(len(x[c]) for x in shaped), c)):
+        if all(sum(len(x[c]) for c in drawn + [cls]) <= VERSION_MEASURED for x in shaped):
             drawn.append(cls)
         else:
-            undrawn += len(classes[cls]) + len(theirs[cls])
-    at = [boxes(side, [g for c in drawn for g in some[c]]) if drawn else {} for side, some in (("a", classes), ("b", theirs))]
-    undrawn += sum(1 for c in drawn for some, have in ((classes, at[0]), (theirs, at[1])) for g in some[c] if g not in have)
+            undrawn += sum(len(x[cls]) for x in shaped)
+    at = [sizes(side, [g for c in drawn for g in some[c]]) if drawn else {} for side, some in zip("ab", shaped)]
+    undrawn += sum(1 for c in drawn for some, have in zip(shaped, at) for g in some[c] if g not in have)
+    middle = lambda size: [(x + y) / 2 for x, y in zip(size[0], size[1])]  # noqa: E731
+    sized = [[g for g in some if g in have] for some, have in zip((old, new), at)]
+    meet(sized[0], sized[1], lambda side, g: middle(at["ab".index(side)][g]), lambda x: x["type"], lambda a, b: _version_same_size(at[0][a], at[1][b]), 0.002)
 
-    def take(a, b, why, shared=None):
-        found.append({"old": a, "new": b, "why": why, "shared": None if shared is None else round(shared, 3)})
-        del old[a], new[b]
+    if remade:
+        for a, b in once(list(old), list(new), lambda x: (x["type"], x["name"], x["storey"]) if x["name"] else None):
+            take(a, b, "name", certain=not old[a]["mark"] and not new[b]["mark"])
+
     for cls in drawn:
         best = {}
-        others = sorted((g for g in theirs[cls] if g in at[1]), key=lambda g: at[1][g][0][0])
+        others = sorted((g for g in shaped[1][cls] if g in new and g in at[1]), key=lambda g: at[1][g][0][0])
         starts = [at[1][g][0][0] for g in others]
         wide = max((at[1][g][1][0] - at[1][g][0][0] for g in others), default=0.0)
-        for a in (g for g in classes[cls] if g in at[0]):
-            box = at[0][a]
+        mine = [g for g in shaped[0][cls] if g in old and g in at[0]]
+        for a in mine:
+            box = at[0][a][:2]
             for i in range(bisect.bisect_left(starts, box[0][0] - wide - 0.01), bisect.bisect_right(starts, box[1][0] + 0.01)):
                 b = others[i]
-                if old[a][1] and new[b][1] and old[a][1] != new[b][1]:
+                if old[a]["name"] and new[b]["name"] and old[a]["name"] != new[b]["name"]:
                     continue
-                share = _version_shared(box, at[1][b])
+                share = _version_shared(box, at[1][b][:2])
                 if share > 0:
                     best.setdefault(("a", a), []).append((share, b))
                     best.setdefault(("b", b), []).append((share, a))
-        for a in [g for g in classes[cls] if ("a", g) in best]:
-            mine = sorted(best["a", a], reverse=True)
-            share, b = mine[0]
+        for a in [g for g in mine if ("a", g) in best]:
+            first = sorted(best["a", a], reverse=True)
+            share, b = first[0]
             back = sorted(best["b", b], reverse=True)
-            if share >= VERSION_SHARED and back[0][1] == a and max([x for x, _g in mine[1:2] + back[1:2]], default=0.0) <= share / 2:
-                take(a, b, "moved" if old[a][2] == new[b][2] else "shape", share)
+            if b in new and share >= VERSION_SHARED and back[0][1] == a and max([x for x, _g in first[1:2] + back[1:2]], default=0.0) <= share / 2:
+                take(a, b, "moved" if old[a]["mark"] == new[b]["mark"] else "shape", share)
 
     def near(a, b):
-        if old[a][4] and old[a][4] == new[b][4]:
+        if old[a]["tag"] and old[a]["tag"] == new[b]["tag"]:
             return True
-        p, q = old[a][3], new[b][3]
-        if None in units or any(m is None or any(c is None for row in m for c in row) for m in (p, q)):
-            return False
-        return math.dist([row[3] * units[0] for row in p[:3]], [row[3] * units[1] for row in q[:3]]) <= VERSION_REACH
-    here, there = by(old, lambda x: (x[0], x[2])), by(new, lambda x: (x[0], x[2]))
+        p, q = ((middle(have[g]) if g in have else [r[3] for r in some[g]["place"]] if some[g]["place"] else None) for g, some, have in ((a, old, at[0]), (b, new, at[1])))
+        return p is not None and q is not None and math.dist(p, q) <= max(VERSION_REACH, max(y - x for x, y in zip(*at[0][a][:2])) if a in at[0] else 0.0)
+    here, there = (by([g for g in some if some[g]["mark"]], lambda g: (some[g]["type"], some[g]["mark"])) for some in (old, new))  # noqa: B023
     for key in [k for k in here if k in there]:
-        mine, other = here[key], there[key]
-        if len(mine) > 1 or len(other) > 1:
-            names = [by({g: some[g] for g in held}, lambda x: x[1]) for some, held in ((old, mine), (new, other))]
-            pairs = [(held[0], names[1][name][0]) for name, held in names[0].items() if name and len(held) == 1 and len(names[1].get(name, ())) == 1]
-        else:
-            pairs = [(mine[0], other[0])]
+        mine, theirs = here[key], there[key]
+        pairs = [(mine[0], theirs[0])] if len(mine) == 1 and len(theirs) == 1 else once(mine, theirs, lambda x: x["name"] or None)
         for a, b in pairs:
             if near(a, b):
                 take(a, b, "moved")
-    return sorted(found, key=lambda x: (x["old"], x["new"])), undrawn
+    order = lambda x: (x["old"], x["new"])  # noqa: E731
+    return sorted(sure, key=order), sorted(unsure, key=order), undrawn
 
 
 def _version_object(model, guid):
@@ -61055,10 +61137,10 @@ def _version_steps(before, after, ids, entries):
     return by_guid, answer
 
 
-def _version_answer(before, after, steps, guids, entries, units, part=False, boxes=None):
+def _version_answer(before, after, steps, guids, entries, units, remade, part=False, sizes=None):
     """What compare_versions says of two models, or of their parts: `steps` the STEP ids added, removed and changed, None for a comparison
-    by GlobalId alone, `guids` (the elements of a, of b, those to compare) and `units` the metres of each one's unit of length. `boxes` gives the
-    room of elements of a side by their GlobalIds (_version_boxes), when the models here are parts."""
+    by GlobalId alone, `guids` (the elements of a, of b, those to compare) and `units` the metres of each one's unit of length. `remade` says
+    whether one is an export made anew, and `sizes` gives what elements of a side measure by their GlobalIds (_version_sizes), when the models here are parts."""
     old, new, both = guids
     given, loose = _version_steps(before, after, steps, entries) if steps is not None else ({}, {"unplaced": [], "shared": []})
     lost = []
@@ -61073,10 +61155,9 @@ def _version_answer(before, after, steps, guids, entries, units, part=False, box
     def who(side, model, some):
         return [read(side, _version_object(model, g)) for g in sorted(some)]
     added, removed, changed = who("b", after, new), who("a", before, old), []
-    replaced = _version_replaced(removed, added, units)
-    boxes = boxes or (lambda side, some: _version_boxes({"a": before, "b": after}[side], [_version_object({"a": before, "b": after}[side], g) for g in some]))
-    gone, come = ({x[k] for x in replaced} for k in ("old", "new"))
-    unsure, undrawn = _version_unsure([x for x in removed if x[0]["guid"] not in gone], [x for x in added if x[0]["guid"] not in come], units, boxes)
+    models = {"a": before, "b": after}
+    sizes = sizes or (lambda side, some: _version_sizes(models[side], [_version_object(models[side], g) for g in some]))
+    replaced, unsure, undrawn = _version_pairs(removed, added, units, sizes, remade)
     added, removed = ([one for one, _paths in some] for some in (added, removed))
     for g in sorted(both):
         x, y = _version_object(before, g), _version_object(after, g)
@@ -61132,9 +61213,11 @@ def compare_versions(a, b, *, whole=None, by_guid=False, entries=VERSION_ENTRIES
     Since 1.133.0 ``unit_scale`` ``{a, b}`` says how many metres each file's unit of length is (None when it cannot be read), which the numbers of an
     ``ObjectPlacement`` are in; ``moved`` ``{vector, distance, turned}`` on a changed element how it went, in metres in the project's coordinates and degrees, there only when it
     did; ``host`` on an opening, a door or a window the GlobalId of the element it is in; and ``replaced`` ``[{old, new}]`` the parts removed that were added again under
-    another GlobalId: the same class, place and shape, and where several stand so the Tag decides. These are in ``added`` and ``removed`` all the same.
+    another GlobalId, for certain, each with ``why`` (1.152.0): ``place`` (the same class, place and shape, by the file's words or its surface; where several stand so the Tag decides, then
+    the name), and in an export made anew, where fewer than half the products keep their GlobalId, ``tag`` (the one of its class with the Tag) or ``name`` (the one of its class, name and
+    storey, which has no shape). These are in ``added`` and ``removed`` all the same.
     ``replaced_unsure`` (1.149.0; there only when there are any) ``[{old, new, why, shared}]`` those that probably are one part though it changed as well: ``why`` is
-    ``shape`` (another shape in nearly the same room) or ``moved`` (the same shape elsewhere), and ``shared`` how much of the room they take up together both take up, None
+    ``shape`` (another shape in nearly the same room), ``moved`` (the same shape elsewhere) or ``name`` (1.152.0: in an export made anew, the one of its class, name and storey), and ``shared`` how much of the room they take up together both take up, None
     where that was not what paired them. A person says whether they are. Their shapes are drawn for it, of at most VERSION_MEASURED elements of each
     version, the classes with the fewest first; ``undrawn`` says how many were left or could not be drawn.
 
@@ -61179,18 +61262,28 @@ def compare_versions(a, b, *, whole=None, by_guid=False, entries=VERSION_ENTRIES
                 why = "unread"
         text = lambda some: {g.decode("ascii") if isinstance(g, bytes) else g for g in some}  # noqa: E731
         answer, nameless = None, []
+
+        def remade(models=()):
+            """Whether so few products have one GlobalId in both that one of the files is an export made anew."""
+            if readable:
+                products = {d.name().upper().encode() for d in _ifc_schema(one.schema).entities() if ChangeSet.kind_of(d, "IfcProduct")}
+                named = [{g for g in some if f.cls(f.guid[g]) in products} for f, some in zip(rows, objects)]
+            else:
+                named = [{_version_guid(e) for e in m.by_type("IfcProduct")} - {None} for m in models]
+            least = min(len(x) for x in named)
+            return least >= 4 and len(named[0] & named[1]) < VERSION_REMADE * least
         if parts is not None:
             both = objects[0] & objects[1]
             try:
                 before, after = (_version_open(x) for x in parts[1])
                 units = [_version_unit(_version_open(f.part(f.projects, set(), 10 ** 12))) for f in rows]
 
-                def boxes(side, some):  # with the project, whose units the kernel reads
+                def sizes(side, some):  # with the project, whose units the kernel reads
                     f = rows["ab".index(side)]
                     named = {g.decode("ascii") if isinstance(g, bytes) else g: r for g, r in f.guid.items()}
                     small = _version_open(f.part({named[g] for g in some} | set(f.projects), set(), 10 ** 12))
-                    return _version_boxes(small, [_version_object(small, g) for g in some])
-                answer = _version_answer(before, after, steps, (text(objects[0] - both), text(objects[1] - both), text(both & parts[0])), entries, units, part=True, boxes=boxes)
+                    return _version_sizes(small, [_version_object(small, g) for g in some])
+                answer = _version_answer(before, after, steps, (text(objects[0] - both), text(objects[1] - both), text(both & parts[0])), entries, units, remade(), part=True, sizes=sizes)
             except Exception:  # a row that IfcOpenShell cannot read in the part, such as one with too few arguments
                 parts, why = None, "unread"
         if answer is None:
@@ -61200,7 +61293,8 @@ def compare_versions(a, b, *, whole=None, by_guid=False, entries=VERSION_ENTRIES
                 objects = [{g for g, _e in some if g} for some in named]
                 nameless = [{"side": side, "step_id": e.id(), "type": e.is_a()} for side, some in zip("ab", named) for g, e in some if not g]
             both = objects[0] & objects[1]
-            answer = _version_answer(before, after, steps, (text(objects[0] - both), text(objects[1] - both), text(both)), entries, [_version_unit(m) for m in (before, after)])
+            answer = _version_answer(before, after, steps, (text(objects[0] - both), text(objects[1] - both), text(both)), entries, [_version_unit(m) for m in (before, after)],
+                                     remade((before, after)))
         answer["same"] = len(both) - answer.pop("changes")
         answer.update(_version_capped(dangling[0], VERSION_DANGLING, "dangling"))
         if nameless:

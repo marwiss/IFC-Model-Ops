@@ -435,6 +435,23 @@ class ReferenceViewLeftoversTest(unittest.TestCase):
             self.assertEqual([(c.SourceCRS.ContextType, c.Eastings) for c in copy.by_type("IfcMapConversion")], [("Model", 1000.0)])
 
 
+class ReferenceViewOperationsTest(unittest.TestCase):
+    def test_every_operation(self):
+        """What the catalogue's examples write one after another is within the view when it is copied, so that a new operation cannot leave something outside it unseen (P-1646)."""
+        from test_versions import base_model, examples
+        model, done = base_model("IFC4"), set()
+        cs = core.ChangeSet(model)
+        for op in examples():
+            try:
+                cs.apply([op])
+            except core.ModelOpsError:
+                continue
+            done.add(op["tool"])
+        self.assertGreater(len(done), 100)
+        copy, report = core.to_view(model)
+        self.assertEqual((report["left"], report["header"], rule_errors(copy)), ([], "ReferenceView_V1.2", []))
+
+
 class TransferViewTest(unittest.TestCase):
     def test_no_name_is_made_up(self):
         model, refs = building()
