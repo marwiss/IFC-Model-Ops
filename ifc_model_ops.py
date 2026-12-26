@@ -21295,8 +21295,8 @@ class _TypeSolids:
                 for c in p["cuts"] or ():
                     item = self.m.createIfcBooleanResult("DIFFERENCE", item, self.form_solid(c))
             elif p["form"] is not None or p["cuts"] is not None:
-                item = self.redraw_solid(rmap.MappedRepresentation, p)
-                had[had.index(p["item"])] = item
+                n = had.index(item)  # before it may be gone
+                item = had[n] = self.redraw_solid(rmap.MappedRepresentation, p)
             items.append(item)
         # Boolean results alone are a body of CSG; beside other solids IFC takes them only as the tree of a solid (IfcCsgSolid)
         if any(not i.is_a("IfcBooleanResult") for i in items):
