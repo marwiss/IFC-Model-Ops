@@ -30,6 +30,7 @@ def tool(name):
 
 readme_facts, try_readme = tool("readme_facts"), tool("try_readme")
 README = (ROOT / "README.md").read_text(encoding="utf-8")
+CHANGES = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
 UNLISTED = {"derived_global_id", "meridian_convergence", "named_in", "volumes_along"}  # for hosts that carry change sets themselves
 
 
@@ -49,11 +50,12 @@ class ReadmeTest(unittest.TestCase):
         self.assertEqual(readme_facts.written(old), README)
 
     def test_the_version_has_its_note(self):
-        """A bullet "- **Title** (1.x.y ...", which the release's notes are read from."""
-        self.assertRegex(README, r"(?m)^- \*\*.+\*\* \(%s[,)]" % re.escape(core.__version__))
+        """A bullet "- **Title** (1.x.y ..." in CHANGELOG.md, which the release's notes are read from, and none left in the README."""
+        self.assertNotRegex(README, r"(?m)^- \*\*.+\*\* \(\d+\.\d+")
+        self.assertRegex(CHANGES, r"(?m)^- \*\*.+\*\* \(%s[,)]" % re.escape(core.__version__))
 
     def test_one_readme(self):
-        """The README is the only document: no second one, and no folder docs/ with text."""
+        """The README is the only document beside the list of changes: no second one, and no folder docs/ with text."""
         skipped = {".git", ".venv", "node_modules", ".pytest_cache"}
         found = [p.relative_to(ROOT).as_posix() for p in ROOT.rglob("*")
                  if p.suffix.lower() in (".md", ".rst") and not skipped & set(p.relative_to(ROOT).parts)]
