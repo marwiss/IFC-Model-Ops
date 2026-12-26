@@ -110,6 +110,7 @@ ifc-model-ops apply start.ifc steps.json -o house2.ifc
 | `read_element <in.ifc> <id>` | What the file says of one element: attributes, properties, quantities, materials, relationships, documents, tasks and place. |
 | `list_rooms <in.ifc> [--storey S] [--contents]` | The rooms with area, height and outline, and what lies in them, with their doors and windows. |
 | `suspect_classes <in.ifc> [--rule R]... [--limit N]` | Lists what seems to have the wrong class, with why, and the steps that would change it. |
+| `read_library_information <in.ifc>` | What a library's file says of itself: version, date, publisher, address and license. |
 | `compare_versions <a.ifc> <b.ifc> [--by-guid] [--entries N]` | What differs between two versions of a file, element by element. |
 
 `find`, `read`, `rooms` and `suspects` are shorter names of four of them.
@@ -144,6 +145,7 @@ uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwis
 | `read_element {session, id}` | One element's attributes, properties, quantities, materials, relationships, documents, tasks and place. |
 | `list_rooms {session, storey, contents, limit, offset}` | The rooms with area, height and outline, and what lies in them, with their doors and windows. |
 | `suspect_classes {session, rules, limit}` | What seems to have the wrong class, with why, and the steps that would change it. |
+| `read_library_information {session}` | What a library's file says of itself: version, date, publisher, address and license. |
 | `compare_versions {a, b, by_guid, whole, entries}` | What differs between two versions, each a file or a session as it is now. |
 | `save_model {session, path}`, `close_model {session}` | Writes the model to an `.ifc` file; closes it. |
 
@@ -189,6 +191,7 @@ files. Beside the operations the module has these functions; `help()` on each sa
 | `find_elements`, `read_element`, `list_rooms` | The elements by class, name, storey and type; what one of them says; the rooms and what lies in them. |
 | `suspect_classes` | What seems to have the wrong class, with why, how sure it is, and the steps that would change it. |
 | `read_properties`, `entity_attributes`, `service_lives` | What an object says, in the form the operations take. |
+| `read_library_information` | What a library's file says of itself, as the operation `set_library_information` writes it. |
 | `header_facts`, `set_header` | The file's header. |
 
 ## Latest changes
