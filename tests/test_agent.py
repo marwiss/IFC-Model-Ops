@@ -214,7 +214,8 @@ class ApplyTest(unittest.TestCase):
                     self.assertIsNone(cli.save_model(model, path))
                     with open(path, "rb") as fh:
                         self.assertTrue(fh.read().isascii())
-                    self.assertEqual(cli.open_model(path)[0].by_type("IfcProject")[0].Name, name)
+                    again, _err = cli.open_model(path)  # held: since IfcOpenShell 0.9.1 an instance does not keep its file
+                    self.assertEqual(again.by_type("IfcProject")[0].Name, name)
 
     def test_an_emoji_in_utf16(self):
         """A surrogate pair in \\X2\\, which IfcOpenShell reads as nothing, is read and written on in \\X4\\; a text that only shows such a
@@ -238,7 +239,8 @@ class ApplyTest(unittest.TestCase):
             self.assertIsNone(err)
             self.assertEqual(model.by_type("IfcProject")[0].Name, name)
             self.assertIsNone(cli.save_model(model, path))
-            self.assertEqual(cli.open_model(path)[0].by_type("IfcProject")[0].Name, name)
+            again, _err = cli.open_model(path)  # held: since IfcOpenShell 0.9.1 an instance does not keep its file
+            self.assertEqual(again.by_type("IfcProject")[0].Name, name)
 
     def test_dry_run_writes_nothing(self):
         out = self.path("out.ifc")
