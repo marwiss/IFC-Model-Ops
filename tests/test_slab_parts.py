@@ -99,6 +99,80 @@ class SlabPartsTest(unittest.TestCase):
         refused(self, model, "falls toward drains, so its layers bend", {"tool": "layers_to_parts", "ids": [guid], "layers": RULES})
         refused(self, model, "falls toward drains, so its layers bend", {"tool": "layers_to_parts", "ids": [guid], "layers": [FRAME]})
 
+    def test_falls_over_a_level_underside(self):
+        """The layer with taper takes up the fall: those over it follow the top, those under it are level, together they are the slab, and it comes back as it was (P-2954, 1.156.0)."""
+        falls = {"drains": [[1.5, 2], [4.5, 2]], "fall": 1.5, "underside": "level"}
+        for schema in SCHEMAS:
+            for holes, unit, taper in ((None, None, 3), ([[[4, 2.5], [5, 2.5], [5, 3.5], [4, 3.5]]], "mm", 3), (None, "mm", 3)):
+                with self.subTest(schema, unit=unit, holes=bool(holes)):
+                    model = house(schema)
+                    if unit:
+                        run(model, {"tool": "set_units", "length": unit, "convert": True})
+                    cs = run(model, TYPE, slab(falls=falls), *([] if holes else [HOLE]))
+                    guid = cs.refs["new-2"].GlobalId
+                    self.assertTrue(any("no layer set usage" in n for n in cs.notes), cs.notes)
+                    if holes:
+                        cs, rep = core.ChangeSet(model), next(r for r in model.by_guid(guid).Representation.Representations if r.RepresentationIdentifier == "Body")
+                        rep.Items = [cs.fall_solid(falls, FLOOR, THICK, holes)[0]]
+                        run(model, {"tool": "edit_element", "id": guid, "name": "Deck"})
+                    e = model.by_guid(guid)
+                    self.assertIsNone(el.get_material(e, should_inherit=False))
+                    before, errors = self.uneven(e), rule_errors(model)
+                    rules = [{"layer": 1, "as": "membrane"}, {"layer": 2, "as": "sheet"}, {"layer": taper, "as": "sheet", "taper": True}, {"layer": 4, "as": "cladding"}]
+                    run(model, {"tool": "layers_to_parts", "ids": [guid], "layers": rules})
+                    e = model.by_guid(guid)
+                    self.assertEqual(rule_errors(model), errors)
+                    self.assertEqual(len(parts(e)), 4)
+                    net = 24 - (1.0 if holes else 1.5)
+                    for p in parts(e):
+                        name, volume, values = material(p), measure(p)[0], core._ChangeSet(model).built_quantities(p)[1]
+                        self.assertAlmostEqual(values["NetArea"][1], net, 4, name)
+                        low, high = box(p)
+                        if name == "Mineral wool":
+                            self.assertLess(volume, net * 0.22 - 0.1)
+                            self.assertNotIn("Width", values)
+                            self.assertAlmostEqual(values["NetVolume"][1], volume, 4)
+                            self.assertAlmostEqual(low[2], -THICK + 0.013, 6)
+                            self.assertAlmostEqual(high[2], -0.044, 6)
+                            continue
+                        self.assertAlmostEqual(volume, net * dict(LAYERS)[name], 5, name)
+                        self.assertAlmostEqual(values["Width"][1], dict(LAYERS)[name], 6)
+                        if name == "Gypsum":
+                            self.assertAlmostEqual(high[2] - low[2], 0.013, 6)
+                    self.assertAlmostEqual(sum(measure(p)[0] for p in parts(e)), before[-1], 5)
+                    kept = model.to_string()
+                    run(model, {"tool": "parts_to_layers", "ids": [guid]})
+                    self.assertEqual(before, self.uneven(model.by_guid(guid)))
+                    self.assertEqual((parts(model.by_guid(guid)), rule_errors(model)), ([], errors))
+                    model = ifcopenshell.file.from_string(kept)
+                    run(model, {"tool": "transform_elements", "ids": [next(p for p in parts(model.by_guid(guid)) if material(p) == "Mineral wool").GlobalId], "dx": 0, "dy": 0, "dz": -0.005})
+                    refused(self, model, "would be lost", {"tool": "parts_to_layers", "ids": [guid]})
+
+    def uneven(self, e):
+        rep = next(r for r in e.Representation.Representations if r.RepresentationIdentifier == "Body")
+        return e.GlobalId, rep.Items[0].get_info(recursive=True), rep.RepresentationType, el.get_material(e, should_inherit=False), [r.RelatedOpeningElement.GlobalId for r in e.HasOpenings], round(measure(e)[0], 6)
+
+    def test_a_level_underside_and_its_type(self):
+        """Which layer takes up the fall has to be said, and must be thick enough; the usage goes and comes with the form (P-2954, 1.156.0)."""
+        level, model = {"drains": [[3, 2]], "fall": 1.5, "underside": "level"}, house("IFC4")
+        guid = run(model, TYPE, slab(falls=level)).refs["new-2"].GlobalId
+        whole = [{"layer": n, "as": "solid"} for n in (1, 2, 3, 4)]
+        build = lambda rules, of=guid: {"tool": "layers_to_parts", "ids": [of], "layers": rules}  # noqa: E731
+        refused(self, model, "only that, taper true", build(whole))
+        refused(self, model, "only that, taper true", build([dict(r, taper=r["layer"] in (2, 3)) for r in whole]))
+        refused(self, model, "cannot take up the fall", build([dict(r, taper=r["layer"] == 1) for r in whole]))
+        refused(self, model, "its layers bend", build([dict(FRAME, taper=True)]))
+        usage = lambda: el.get_material(model.by_guid(guid), should_inherit=False)  # noqa: E731
+        run(model, {"tool": "edit_element", "id": guid, "falls": dict(level, underside="parallel")})
+        self.assertEqual(usage().is_a(), "IfcMaterialLayerSetUsage")
+        refused(self, model, "taper goes with a slab", build([dict(r, taper=r["layer"] == 3) for r in whole]))
+        run(model, {"tool": "edit_element", "id": guid, "falls": level})
+        self.assertIsNone(usage())
+        self.assertIsNotNone(el.get_type(model.by_guid(guid)))
+        run(model, {"tool": "edit_element", "id": guid, "level": True})
+        self.assertEqual(usage().is_a(), "IfcMaterialLayerSetUsage")
+        self.assertEqual(rule_errors(model), [])
+
     def back(self, model, e, before, errors):
         guid = e.GlobalId
         run(model, {"tool": "parts_to_layers", "ids": [guid]})

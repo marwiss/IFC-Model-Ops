@@ -74,3 +74,18 @@ What each version of ifc-model-ops brought, the latest last. Notes of earlier ve
   of a curved wall under a roof is level all the way, where its top plate sloped at one end before.
 - **Rounded and bevelled edges** (1.155.0): a solid of `set_type_solids` takes `edges`, which rounds or bevels the edges between its sides and its ends, along straight sides, arcs, inner corners and holes.
 - **Quicker rules on a part of a model** (1.155.0): `broken_rules` takes `also`, what the written instances name, so that a direction shared by the whole model does not bring all of it.
+- **Slabs with falls over a level underside, in parts** (1.156.0, catalogue 1.130.0): `layers_to_parts` takes a slab that falls toward drains and whose underside is level, when one of its rules has `taper`: that
+  layer, such as tapered insulation or a screed, is as thick as the type says at the edges and thinner toward the drains. The layers over it follow the top and those under it are level. `create_slab` and
+  `edit_element` give such a slab a type with layers, which was refused before; it has no layer set usage, since that says one thickness all over. `parts_to_layers` takes it back to the same body.
+- **How far a comparison has come** (1.156.0): `compare_versions` takes `progress`, a function that is told of the elements read and that ends the comparison by raising an exception.
+- **Closed paths end on their first point** (1.156.1): a railing, a handrail, a beam, a kerb, a covering, a pipe and a reinforcing bar along a path that ends where it begins had an axis that ended on a copy of
+  the path's first point, which buildingSMART's rule GEM111 refuses. It ends on the point itself now.
+- **A typed slab with falls over a level underside follows its type** (1.156.1): `edit_type` draws it anew when the layers get another thickness, and refuses the change when a drain would go through it.
+  Its base quantities no longer keep the `Width` from before the falls, since it is not of one thickness.
+- **Only what was asked for is written** (1.156.2): from the second change set on, with `history`, every object of the file that had no owner history was given one, though nobody had touched it: a change of one
+  description wrote hundreds of rows, said that the application owned them, and made merges conflict. In IFC4 and later, where an owner history is optional, what had none has none now, also an element that is
+  changed: IfcOwnerHistory cannot say who changed something without saying who owns it, which application made it and when. One that has a history gets it updated as before, what is made gets one, and in
+  IFC2X3 every object has one. The application and the user are written only when a history names them.
+- **Space boundaries that are as they were stay** (1.156.2): when a wall moves, the boundaries of the rooms beside it keep their instances and GlobalIds, and those whose face is the same their geometry.
+- **The joins of walls stay when they are the same** (1.156.3): a wall that moves or gets another thickness keeps the IfcRelConnectsPathElements to the walls it still meets, with
+  their GlobalIds, rows, names and owner histories; they were made anew before. A room named in `compute_space_boundaries` whose boundaries came out as they were is no longer among the changed.

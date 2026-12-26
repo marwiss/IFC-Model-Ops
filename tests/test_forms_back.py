@@ -16,6 +16,7 @@ import ifcopenshell.util.element as el  # noqa: E402
 from test_core import rule_errors  # noqa: E402
 from test_geometry import measure  # noqa: E402
 from test_shapes import SCHEMAS, edit, house, run  # noqa: E402
+from test_stairs import refused  # noqa: E402
 
 OUTLINE = [[0, 0], [6, 0], [6, 4], [0, 4]]
 
@@ -75,13 +76,62 @@ class FallsTest(unittest.TestCase):
         cs = run(model, {"tool": "define_type", "kind": "slab", "name": "S", "layers": [{"material": "Concrete", "thickness": 0.2}]},
                  {"tool": "create_slab", "outline": OUTLINE, "type": "new-1"})
         e = cs.refs["new-2"]
-        with self.assertRaisesRegex(core.DataspatiumError, "parallel"):
-            edit(model, e, falls={"drains": [[3, 2]], "fall": 1, "depth": None, "underside": None})
+        p = edit(model, e, falls={"drains": [[3, 2]], "fall": 1, "depth": None, "underside": None})  # refused before 1.156.0
+        self.assertEqual((p["type"], p["thickness"], p["falls"]["underside"], el.get_material(e, should_inherit=False)), ("S", 0.2, "level", None))
         p = edit(model, e, falls={"drains": [[3, 2]], "fall": 1, "depth": None, "underside": "parallel"})
         self.assertEqual((p["type"], p["thickness"]), ("S", 0.2))
         for fields, why in (({"falls": p["falls"], "level": True}, "one of"), ({"falls": dict(p["falls"], drains=[[9, 9]])}, "drain")):
             with self.assertRaisesRegex(core.DataspatiumError, why):
                 edit(model, e, **fields)
+
+
+    def test_a_typed_slab_over_a_level_underside(self):
+        """It keeps its type, whose layers are thicker than it toward the drain, is measured as it is, follows the type's layers when they change, and leaves the type's other slab as it was (1.156.1)."""
+        box, layers = [[0, 0], [6, 0], [6, 4], [0, 4]], [{"material": "Felt", "thickness": 0.01}, {"material": "Insulation", "thickness": 0.2}, {"material": "Concrete", "thickness": 0.2}]
+        lost = 24 * 0.05 / 3  # the pyramid down to the drain
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model = house(schema)
+                cs = run(model, {"tool": "define_type", "kind": "slab", "name": "S", "layers": layers}, {"tool": "define_type", "kind": "slab", "name": "T", "layers": layers[1:]},
+                         {"tool": "create_slab", "outline": box, "type": "new-1"}, {"tool": "create_slab", "outline": [[x + 10, y] for x, y in box], "type": "new-1"})
+                e, other, thick, thin = cs.refs["new-3"], cs.refs["new-4"], cs.refs["new-1"].GlobalId, cs.refs["new-2"].GlobalId
+                if importlib.util.find_spec("ifc5d"):  # what measures needs it; the sets that create_slab wrote are followed without
+                    run(model, {"tool": "compute_quantities", "ids": [e.GlobalId, other.GlobalId]})
+                qto = lambda x: {k: v for q in el.get_psets(x, qtos_only=True).values() for k, v in q.items() if k != "id"}  # noqa: E731
+                state = lambda x: (el.get_type(x).Name, el.get_material(x, should_inherit=False), round(measure(x)[0], 5), qto(x))  # noqa: E731
+                before, was = state(e), state(other)
+
+                def uneven(name, thickness):
+                    got = state(e)
+                    self.assertEqual(got[:2], (name, None))
+                    self.assertAlmostEqual(got[2], 24 * thickness - lost, 4)
+                    self.assertAlmostEqual(got[3]["GrossVolume"], got[2], 4)
+                    self.assertNotIn("Width", got[3], "it is not of one thickness")
+                    self.assertEqual(rule_errors(model), [])
+                edit(model, e, falls={"drains": [[3, 2]], "fall": None, "depth": 0.05, "underside": "level"})
+                uneven("S", 0.41)
+                self.assertEqual(state(other), was)
+                thicker = {"tool": "edit_type", "id": el.get_type(e).GlobalId, "layers": [layers[0], dict(layers[1], thickness=0.25), layers[2]]}
+                cs = run(model, thicker)
+                self.assertFalse(any("kept its body" in n for n in cs.notes), cs.notes)
+                uneven("S", 0.46)
+                self.assertAlmostEqual(state(other)[2], 24 * 0.46, 4)
+                refused(self, model, "is not deep enough for a drain", dict(thicker, layers=[dict(layers[0], thickness=0.03)]))
+                uneven("S", 0.46)
+                run(model, {"tool": "layers_to_parts", "ids": [e.GlobalId], "layers": [{"layer": 1, "as": "membrane"}, {"layer": 2, "as": "insulation", "taper": True}, {"layer": 3, "as": "solid"}]})
+                volumes = {el.get_material(p).Name: measure(p)[0] for p in el.get_parts(e)}
+                for name, volume in (("Felt", 0.24), ("Insulation", 6 - lost), ("Concrete", 4.8)):
+                    self.assertAlmostEqual(volumes[name], volume, 4, name)
+                run(model, {"tool": "parts_to_layers", "ids": [e.GlobalId]})
+                run(model, dict(thicker, layers=layers))
+                uneven("S", 0.41)
+                self.assertEqual(state(other)[2:], was[2:])
+                edit(model, e, type=thin)
+                uneven("T", 0.4)
+                edit(model, e, type=thick)
+                edit(model, e, level=True)
+                got = state(e)
+                self.assertEqual((got[0], got[1].is_a(), got[2], got[3]), (before[0], before[1].is_a(), before[2], before[3]))
 
 
 class StraightWallTest(unittest.TestCase):

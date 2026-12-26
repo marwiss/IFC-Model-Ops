@@ -490,6 +490,36 @@ class CompareTest(Versions):
         self.assertIn(core.compare_versions(a, b)["read"], ("part", "whole"))
         self.assertEqual(self.alike(a, b)["same"] + 1, len(model.by_type("IfcObjectDefinition")))
 
+    def test_how_far_it_has_come(self):
+        """(elements read, elements in all), never fewer and all at the end, the same answer, and what the function raises ends the work and leaves no file open (P-2978, 1.156.0)."""
+        model = base_model("IFC4")
+        core.ChangeSet(model).apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "P", "elevation": 0}], "grid": None}] + [
+            {"tool": "create_wall", "storey": "P", "start": [0, y], "end": [5, y], "thickness": 0.2, "height": 3, "name": "W%d" % y} for y in range(9)])
+        a = bytes_of(model)
+        b = self.rows(a, "IFCWALL.*'W3'", lambda r: r.replace("'W3'", "'V3'"))
+        with tempfile.TemporaryDirectory() as folder:
+            paths = [os.path.join(folder, n) for n in ("a.ifc", "b.ifc")]
+            for path, data in zip(paths, (a, b)):
+                with open(path, "wb") as f:
+                    f.write(data)
+            for whole in (True, False):
+                plain, told = core.compare_versions(*paths, whole=whole), []
+                with mock.patch.object(core._Progress, "EVERY", 0):
+                    got = core.compare_versions(*paths, whole=whole, progress=lambda done, total: told.append((done, total)))
+                self.assertEqual(got, plain)
+                self.assertEqual(len({t for _, t in told}), 1)
+                self.assertEqual((told[0][0], told[-1][0]), (0, told[0][1]))
+                self.assertEqual([d for d, _ in told], sorted(d for d, _ in told))
+                if whole:
+                    self.assertEqual(told[0][1], len(model.by_type("IfcObjectDefinition")))
+                for kind in (ValueError, RuntimeError, KeyboardInterrupt):
+                    for at in {0, told[0][1] // 2, told[0][1]}:
+                        def stop(done, total):
+                            if done >= at:
+                                raise kind("stopped")
+                        with mock.patch.object(core._Progress, "EVERY", 0), self.assertRaisesRegex(kind, "stopped"):
+                            core.compare_versions(*paths, whole=whole, progress=stop)
+
 
 class OrderTest(Versions):
     def test_the_same_rows(self):

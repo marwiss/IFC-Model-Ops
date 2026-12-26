@@ -54,7 +54,7 @@ class CatalogueTest(unittest.TestCase):
             with self.subTest(name):
                 given = read["tool"]["properties"]
                 parameters = inspect.signature(getattr(core, name)).parameters
-                own = set(parameters) - {"model", "ref"}  # ref: the older name of read_element's id
+                own = set(parameters) - {"model", "ref", "progress"}  # ref: the older name of read_element's id; progress: a function, for a program in Python alone
                 self.assertEqual(own, set(given))
                 for k, s in given.items():
                     default = "null" in s["type"]
