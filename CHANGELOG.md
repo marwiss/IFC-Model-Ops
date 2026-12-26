@@ -97,3 +97,5 @@ What each version of ifc-model-ops brought, the latest last. Notes of earlier ve
   walls follow at the end of the change set, unless they moved with it or got another height there. In 1.158.0 a moved roof left its walls, with a note.
 - **A schedule keeps the start it was given** (1.160.0, catalogue 1.134.0): `create_work_schedule` with a start before the first task, or a file with one, keeps it when tasks are made, moved, given other days or removed. A start that came
   from the tasks or is the time the schedule was made still follows them, and a task before the start still moves it. `read_element` also gives the documents tied to an object, the tasks and logbook entries about it, and of a task its days and elements.
+- **A schedule keeps the finish it was given** (1.161.0, catalogue 1.135.0): as with the start in 1.160.0, a finish after the last task stays when tasks are made, moved, given other days or removed. A finish that came from
+  the tasks still follows them, and a task that ends after the finish still moves it.

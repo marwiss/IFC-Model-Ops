@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.134.0",
+  "catalogue": "1.135.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -9771,7 +9771,7 @@
       "ref": "one",
       "server": true,
       "summary": "Create a work schedule, which the tasks of the work belong to.",
-      "description": "A work schedule (an IfcWorkSchedule) named name, with identification, description and predefined_type: PLANNED, BASELINE (a plan kept to compare with), ACTUAL (what was done) or NOTDEFINED, or null. start and finish are its days as YYYY-MM-DD, or null; once its tasks have days its start and finish span them, but a start given before the first of them stays, and IFC requires a start, so without one it is the time the schedule is made. plan names the work plan it is a part of (IfcWorkPlan, by an IfcRelAggregates), made when the model has none of the name, or null; without a plan the schedule is declared to the project. The ref is the schedule. Its tasks are made with create_task. A name the model has is refused. IFC2X3 requires identification.",
+      "description": "A work schedule (an IfcWorkSchedule) named name, with identification, description and predefined_type: PLANNED, BASELINE (a plan kept to compare with), ACTUAL (what was done) or NOTDEFINED, or null. start and finish are its days as YYYY-MM-DD, or null; once its tasks have days its start and finish span them, but a start given before the first of them stays, and so does a finish given after the last, and IFC requires a start, so without one it is the time the schedule is made. plan names the work plan it is a part of (IfcWorkPlan, by an IfcRelAggregates), made when the model has none of the name, or null; without a plan the schedule is declared to the project. The ref is the schedule. Its tasks are made with create_task. A name the model has is refused. IFC2X3 requires identification.",
       "operation": {
         "type": "object",
         "properties": {

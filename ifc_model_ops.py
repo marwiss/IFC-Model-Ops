@@ -43,7 +43,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.160.0"
+__version__ = "1.161.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -5576,21 +5576,25 @@ class _Schedules:
                 queue += self.nested_under(t, "IfcTask")
         return list(out.values())
 
-    def given_start(self, schedule):
-        """Whether somebody gave a schedule its start (1.160.0), asked before its tasks are changed: it is neither the day its first task
-        starts, which it then got from the tasks, nor the time the schedule was made, which stands there when no start is given (another
-        program may write the two a moment apart, so the day of the making counts, unless the start is that day's midnight, as a day is written)."""
-        start = self.when(getattr(schedule, "StartTime", None)) if schedule is not None else None
-        if not start:
-            return False
-        made = self.when(schedule.CreationDate) or ""
-        if start == made or (start[:10] == made[:10] and start[10:] not in ("", "T00:00:00")):
-            return False
-        return start[:10] != min((d[:10] for d in (self.times(t)["start"] for t in self.every_task(schedule)) if d), default=None)
+    def given_days(self, schedule):
+        """Which of a schedule's StartTime and FinishTime somebody gave it, asked before its tasks are changed: a start (1.160.0) that is
+        neither the day its first task starts, which it then got from the tasks, nor the time the schedule was made, which stands there
+        when no start is given (another program may write the two a moment apart, so the day of the making counts, unless the start is that
+        day's midnight, as a day is written), and a finish (1.161.0) that is not the day its last task ends."""
+        if schedule is None or not schedule.is_a("IfcWorkSchedule"):
+            return ()
+        start, finish, made = (self.when(getattr(schedule, k)) or "" for k in ("StartTime", "FinishTime", "CreationDate"))
+        found = [self.times(t) for t in self.every_task(schedule)]
+        out = []
+        if start and start != made and (start[:10] != made[:10] or start[10:] in ("", "T00:00:00")) and start[:10] != min((t["start"][:10] for t in found if t["start"]), default=None):
+            out.append("StartTime")
+        if finish and finish[:10] != max((t["finish"][:10] for t in found if t["finish"]), default=None):
+            out.append("FinishTime")
+        return tuple(out)
 
-    def span_schedule(self, schedule, given=False):
+    def span_schedule(self, schedule, given=()):
         """phase_span, in IFC2X3 too: a schedule's start and finish made to span its tasks', nested ones too, where they have dates. A start
-        somebody gave (given_start, asked before the change) stays when it is before the first task's."""
+        or finish somebody gave (given_days, asked before the change) stays when it is before the first task's or after the last one's."""
         if schedule is None or not schedule.is_a("IfcWorkSchedule"):
             return
         if self.m.schema != "IFC2X3":
@@ -5599,7 +5603,7 @@ class _Schedules:
         found = [self.times(t) for t in self.every_task(schedule)]
         for name, day in (("StartTime", min((t["start"][:10] for t in found if t["start"]), default=None)), ("FinishTime", max((t["finish"][:10] for t in found if t["finish"]), default=None))):
             was = getattr(schedule, name)
-            if given and name == "StartTime" and day and self.when(was)[:10] < day:
+            if name in given and day and (self.when(was)[:10] < day if name == "StartTime" else self.when(was)[:10] > day):
                 continue
             if day and (self.when(was) or "")[:10] != day:
                 setattr(schedule, name, self.calendar_date(day))
@@ -5609,7 +5613,7 @@ class _Schedules:
     def op_create_work_schedule(self, op):
         """A work schedule (1.58.0) with a ref: an IfcWorkSchedule of the name, its Identification, Description, PredefinedType (ACTUAL,
         BASELINE, PLANNED or NOTDEFINED) and its days. IFC requires a StartTime: without a start it is the time the schedule is made,
-        until its tasks have dates, which it then spans (span_schedule); a start given stays when it is before them (1.160.0). It is declared to the project, or a part of the IfcWorkPlan
+        until its tasks have dates, which it then spans (span_schedule); a start given stays when it is before them (1.160.0), and a finish given when it is after them (1.161.0). It is declared to the project, or a part of the IfcWorkPlan
         named, made when the model has none of the name (IfcRelAggregates). IFC2X3 requires an identification."""
         name = self.own_name(op, "work schedule")
         identification, description = self.own_texts(op, "identification", "description")
@@ -5793,7 +5797,7 @@ class _Schedules:
                 raise DataspatiumError("the task cannot follow %r, which it is nested in" % (_ifc_text(above.Name) or ""))
             above = self.nested_in(above)
         times = self.planned({k: op.get(k) for k in ("start", "finish", "duration", "worktime")}, self.NO_TIMES, op.get("milestone") is True, calendar)
-        own = self.given_start(schedule)
+        own = self.given_days(schedule)
         task = self.root("IfcTask", name)
         task.Description, task.IsMilestone = description, op.get("milestone") is True
         if old:
@@ -5837,7 +5841,7 @@ class _Schedules:
         if not values and again is None:
             raise DataspatiumError("give start, finish, duration, worktime, completion, actual_start, actual_finish or recurrence")
         schedule = self.schedule_of(task)
-        own = self.given_start(schedule)
+        own = self.given_days(schedule)
         if values:
             self.write_times(task, values)
         if again is not None:
@@ -5885,7 +5889,7 @@ class _Schedules:
                 raise DataspatiumError("a sequence goes from %r to %r, and a task has no order against its own whole: take it away with link_tasks first" % (label(r.RelatingProcess), label(r.RelatedProcess)))
         was, before = self.nested_in(task), self.schedule_of(task)
         schedule = home if home.is_a("IfcWorkControl") else self.schedule_of(home)
-        own = {s: self.given_start(s) for s in (before, schedule)}
+        own = {s: self.given_days(s) for s in (before, schedule)}
         for r in list(self.m.get_inverse(task)):
             if r.is_a("IfcRelNests") and task in r.RelatedObjects:
                 self.leave_relation(r, task)
@@ -28654,6 +28658,9 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         layers_to_parts {ids, layers: [{..., taper}]}: a slab that falls toward drains over a level underside, whose layer with taper true takes up the fall; create_slab and
         edit_element give such a slab a type with layers, without a layer set usage.
 
+    Since 1.161.0 (catalogue 1.135.0):
+        A work schedule keeps a finish somebody gave it too, when that is after its last task.
+
     Since 1.160.0 (catalogue 1.134.0):
         A work schedule keeps a start somebody gave it when that is before its first task, and read_element says the documents tied to an object and the tasks about it.
 
@@ -44606,9 +44613,9 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             task = self.nested_in(task)  # IFC2X3's, whose inverse is Decomposes, too (1.58.0)
         return None
 
-    def phase_span(self, schedule, given=False):
+    def phase_span(self, schedule, given=()):
         """A schedule's StartTime and FinishTime made to span its tasks' scheduled dates, those of nested tasks too, where they have them. A
-        start somebody gave (given_start) stays when it is before the first task's."""
+        start or finish somebody gave (given_days) stays when it is before the first task's or after the last one's."""
         starts, finishes = [], []
         for t in self.every_task(schedule):
             tt = getattr(t, "TaskTime", None)
@@ -44616,9 +44623,10 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
                 starts.append(str(tt.ScheduleStart))
             if tt is not None and tt.ScheduleFinish:
                 finishes.append(str(tt.ScheduleFinish))
-        if starts and not (given and schedule.StartTime[:10] < min(starts)[:10]):
+        if starts and not ("StartTime" in given and schedule.StartTime[:10] < min(starts)[:10]):
             schedule.StartTime = min(starts)
-        schedule.FinishTime = max(finishes) if finishes else schedule.FinishTime
+        if finishes and not ("FinishTime" in given and schedule.FinishTime[:10] > max(finishes)[:10]):
+            schedule.FinishTime = max(finishes)
 
     def phase_of(self, given, key="phase"):
         """A phase, an IfcTask, by its GlobalId, STEP id or ref, or by its name (the model's only task of that name)."""
@@ -44664,7 +44672,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         schedule = self.schedule_named(op.get("schedule"), make=True)
         if any((_ifc_text(t.Name) or "").lower() == name.lower() for t in self.phase_tasks(schedule)):
             raise DataspatiumError("the schedule %r has a phase named %r already; give its elements to it with assign_phase" % (_ifc_text(schedule.Name), name))
-        own = self.given_start(schedule)
+        own = self.given_days(schedule)
         task = self.root("IfcTask", name)
         task.Identification, task.Description, task.IsMilestone = identification, description, False
         self.predefined(task, kind)  # checked against the file's schema: IFC4 lacks ADJUSTMENT, CALIBRATION and the others IFC 4.3 added
@@ -44754,7 +44762,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             raise DataspatiumError("confirm must be true: remove a phase only when the person asked for it")
         task = self.phase_of(op.get("id"), "id")
         schedule = self.schedule_of(task)
-        own = self.given_start(schedule)
+        own = self.given_days(schedule)
         going, todo = [], [task]
         while todo:
             t = todo.pop()

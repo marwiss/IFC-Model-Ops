@@ -302,6 +302,30 @@ class ScheduleTest(Case):
                     cs.apply([{"tool": "create_phase", "name": "Demolition", "predefined_type": "DEMOLITION", "start": "2027-03-08", "finish": "2027-03-10"}])
                     self.assertEqual((s.StartTime, s.FinishTime), (want, "2027-03-10T23:59:59"))
 
+    def test_a_given_finish_stays(self):
+        """A finish somebody gave is kept while it is after the last task (1.161.0); one from the tasks follows them."""
+        task = lambda name, finish, **k: {"tool": "create_task", "name": name, "identification": name, "finish": finish, "duration": 5, **k}  # noqa: E731
+        when = lambda name, finish: {"tool": "set_task_time", "task": name, "finish": finish, "duration": 5}  # noqa: E731
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                model, made = self.start(schema, [{**self.OPS[0], "start": "2027-03-01", "finish": "2027-06-30"}, {"tool": "create_work_schedule", "name": "Free", "identification": "F"},
+                                                  task("A", "2027-04-10", schedule="Main"), task("B", "2027-04-20", schedule="Free")])
+
+                def days(cs):
+                    return {s["name"]: (s["start"], s["finish"]) for s in cs.schedule_facts()["schedules"]}
+                self.assertEqual(days(made), {"Main": ("2027-03-01", "2027-06-30"), "Free": ("2027-04-16", "2027-04-20")})
+                for op, main, free in ((when("A", "2027-04-15"), "2027-06-30", "2027-04-20"), (when("B", "2027-04-18"), "2027-06-30", "2027-04-18"),
+                                       (task("C", "2027-05-05", schedule="Free"), "2027-06-30", "2027-05-05"), ({"tool": "move_task", "task": "C", "schedule": "Main"}, "2027-06-30", "2027-04-18"),
+                                       ({"tool": "remove_phase", "id": "C", "confirm": True}, "2027-06-30", "2027-04-18"), (when("A", "2027-07-10"), "2027-07-10", "2027-04-18"),
+                                       (when("A", "2027-07-05"), "2027-07-05", "2027-04-18")):
+                    cs = core.ChangeSet(model)
+                    cs.apply([op])
+                    self.assertEqual({k: v[1] for k, v in days(cs).items()}, {"Main": main, "Free": free}, op)
+                    self.assertEqual(days(cs)["Main"][0], "2027-03-01")
+                self.assertEqual(rule_errors(model), [])
+        model, cs = self.start("IFC4", [{**self.OPS[0], "finish": "2027-06-30"}, {"tool": "create_phase", "name": "Demolition", "predefined_type": "DEMOLITION", "start": "2027-03-08", "finish": "2027-03-10"}])
+        self.assertEqual(cs.refs["new-1"].FinishTime, "2027-06-30T23:59:59")
+
     def test_plan_and_refusals(self):
         model, cs = self.start("IFC4X3_ADD2", [{"tool": "create_work_schedule", "name": "A", "plan": "Works", "start": "2027-01-01", "finish": "2027-12-31"},
                                               {"tool": "create_work_schedule", "name": "B", "plan": "works"}])

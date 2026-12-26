@@ -306,6 +306,33 @@ class LeftoversTest(unittest.TestCase):
                 self.nothing_left(m, before, m.by_type("IfcClassificationReference"))
                 self.assertEqual([len(m.by_type(k)) for k in ("IfcProfileDef", "IfcMaterial", "IfcProperty", "IfcTypeObject", "IfcPropertySetDefinition")], [0] * 5)
 
+    def test_what_a_merge_leaves(self):
+        """A profile and an owner history that nothing has, such as merging two versions leaves: purge_unused takes the profile with its
+        curve, but not a point another curve has, and tidy_owner_history the history, but not the user and the program the others name."""
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                m = base_model(schema)
+                cs = core.ChangeSet(m)
+                cs.apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 1", "elevation": 0}], "grid": None},
+                          {"tool": "create_slab", "storey": "Plan 1", "outline": [[0, 0], [4, 0], [4, 3], [1, 4]], "thickness": 0.2}])
+                before, c, used = loose(m), m.create_entity, [p.id() for p in m.by_type("IfcProfileDef")]
+                self.assertTrue(used)
+                shared = next(e for p in m.by_type("IfcProfileDef") for e in m.traverse(p) if e.is_a("IfcCartesianPoint") and len(e.Coordinates) == 2)
+                who = c("IfcPersonAndOrganization", c("IfcPerson", FamilyName="User"), c("IfcOrganization", Name="Example"))
+                app = c("IfcApplication", who.TheOrganization, "1", "Example", "example")
+                kept = c("IfcOwnerHistory", who, app, None, "ADDED", 1, None, None, 1)
+                m.by_type("IfcBuildingStorey")[0].OwnerHistory = kept
+                for size in (1.0, 2.0):
+                    c("IfcArbitraryClosedProfileDef", "AREA", None, c("IfcPolyline", [shared, c("IfcCartesianPoint", [size, 0.5]), c("IfcCartesianPoint", [0.5, size]), shared]))
+                gone = c("IfcOwnerHistory", who, app, None, "ADDED", 2, None, None, 2).id()
+                self.assertEqual(sorted(k for i, k in loose(m).items() if i not in before), ["IfcArbitraryClosedProfileDef"] * 2 + ["IfcOwnerHistory"])
+                core.ChangeSet(m).apply([{"tool": "purge_unused", "confirm": True}, {"tool": "tidy_owner_history", "confirm": True}])
+                self.assertEqual([i for i in loose(m) if i not in before], [])
+                self.assertEqual([p.id() for p in m.by_type("IfcProfileDef")], used)
+                self.assertTrue(m.by_id(shared.id()).is_a("IfcCartesianPoint"))
+                self.assertNotIn(gone, [h.id() for h in m.by_type("IfcOwnerHistory")])
+                self.assertEqual(m.by_type("IfcBuildingStorey")[0].OwnerHistory.OwningApplication.ApplicationIdentifier, "example")
+
 
 if __name__ == "__main__":
     unittest.main()
