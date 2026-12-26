@@ -29,7 +29,7 @@ def op(tool, **fields):
 
 def axis(port):
     """The way a port points in the project's coordinates."""
-    return [round(float(v), 6) + 0.0 for v in placement.get_local_placement(port.ObjectPlacement)[:3, 2]]
+    return [round(float(v), 6) + 0.0 for v in (getattr(placement, "get_local_placement", None) or placement.get_placement)(port.ObjectPlacement)[:3, 2]]
 
 
 class Relations(Fixture, unittest.TestCase):

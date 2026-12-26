@@ -47834,10 +47834,9 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         import ifcopenshell.api.root
         for p in self.own_parts(e) if e.is_a("IfcTypeObject") else ():
             self.remove_object(p)  # a type's parts are nothing without it
-        rels = [r for r in self.m.get_inverse(e) if r.is_a("IfcRelationship")]
-        for r in rels:
-            if r.is_a("IfcRelProjectsElement") and r.RelatingElement == e:
-                self.remove_object(r.RelatedFeatureElement)
+        for p in [r.RelatedFeatureElement for r in self.m.get_inverse(e) if r.is_a("IfcRelProjectsElement") and r.RelatingElement == e]:
+            self.remove_object(p)
+        rels = [r for r in self.m.get_inverse(e) if r.is_a("IfcRelationship")]  # after that, as IfcOpenShell 0.9.1 refuses a removed instance
         with_it = [r.RelatedOpeningElement for r in getattr(e, "HasOpenings", None) or ()] + [p for r in rels for p in (
             r.RelatedObjects if r.is_a("IfcRelNests") and r.RelatingObject == e else [r.RelatingPort] if r.is_a("IfcRelConnectsPortToElement") and r.RelatedElement == e else ()) if p.is_a("IfcDistributionPort")]
         placement = getattr(e, "ObjectPlacement", None)
@@ -58593,11 +58592,12 @@ def _merge_party_same(o, base):
         i = e.id()
         if i in gone or e.is_a("IfcOwnerHistory") or (e.is_a("IfcObjectDefinition") and not e.is_a("IfcActor")) or o.get_total_inverses(e):
             return
-        inner = [v for x in e if x is not None for v in (x if isinstance(x, tuple) else (x,)) if isinstance(v, ifcopenshell.entity_instance) and v.id()]
+        inner = {v.id(): v for x in e if x is not None for v in (x if isinstance(x, tuple) else (x,)) if isinstance(v, ifcopenshell.entity_instance) and v.id()}
         gone.add(i)
         o.remove(e)
-        for x in {v.id(): v for v in inner if v.id() not in gone}.values():
-            unused(x)
+        for j, x in inner.items():
+            if j not in gone:  # its id first, as IfcOpenShell 0.9.1 refuses a removed instance
+                unused(x)
     for r in _merge_party_rels(o):
         if _merge_party_key(r) in known:
             org = _ChangeSet.party_of(r.RelatingActor.TheActor)

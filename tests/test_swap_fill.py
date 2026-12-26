@@ -95,7 +95,7 @@ class OperationTest(unittest.TestCase):
     def leaf(self, model, e):
         """The plan symbol's points of e in the wall's plan (it lies along x), rounded."""
         import ifcopenshell.util.placement as up
-        m = up.get_local_placement(e.ObjectPlacement)
+        m = (getattr(up, "get_local_placement", None) or up.get_placement)(e.ObjectPlacement)
         reps = [r for r in e.Representation.Representations if r.RepresentationIdentifier == "Annotation"]
         return [tuple(round(float(v), 3) for v in (m @ [*p[:2], 0, 1])[:2]) for r in reps for i in r.Items for c in i.Elements for p in core._cs_curve_points(c)]
 

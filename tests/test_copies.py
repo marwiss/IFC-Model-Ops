@@ -102,7 +102,7 @@ class CopiesTest(unittest.TestCase):
                 for c in given[-2:]:
                     self.assertTrue(hosts(c))
                     self.assertEqual([x.id() for x in hosts(copy[c.id()])], [copy[x.id()].id() for x in hosts(c)], c.Name)
-                    a, b = (placement.get_local_placement(x.ObjectPlacement)[:3, 3] for x in (c, copy[c.id()]))
+                    a, b = ((getattr(placement, "get_local_placement", None) or placement.get_placement)(x.ObjectPlacement)[:3, 3] for x in (c, copy[c.id()]))
                     self.assertAlmostEqual(b[0] - a[0], 20.0, 6)
                     self.assertAlmostEqual(b[1] - a[1], 0.0, 6)
                 self.assertEqual(rule_errors(model), [])
@@ -112,7 +112,7 @@ def place_absolutely(model, cls):
     """Every product of the class placed in the world, where it stands, as some programs write openings, doors and parts."""
     made = []
     for p in model.by_type(cls):
-        m = placement.get_local_placement(p.ObjectPlacement)
+        m = (getattr(placement, "get_local_placement", None) or placement.get_placement)(p.ObjectPlacement)
         origin, z, x = ([float(v) for v in m[:3, k]] for k in (3, 2, 0))
         made.append((p.ObjectPlacement, model.createIfcAxis2Placement3D(model.createIfcCartesianPoint(origin), model.createIfcDirection(z), model.createIfcDirection(x))))
     for own, axis in made:
@@ -143,7 +143,7 @@ class PlacedApartTest(unittest.TestCase):
                                 for cls in ("IfcOpeningElement", "IfcDoor", "IfcStairFlight", "IfcSlab"):
                                     place_absolutely(m, cls)
                             core.ChangeSet(m).apply([dict(step, **({"id": ids[what]} if name in ("split", "longer") else {"ids": [ids[what]]}))])
-                            found.append(sorted((p.is_a(), [round(float(v), 5) + 0.0 for v in placement.get_local_placement(p.ObjectPlacement).ravel()])
+                            found.append(sorted((p.is_a(), [round(float(v), 5) + 0.0 for v in (getattr(placement, "get_local_placement", None) or placement.get_placement)(p.ObjectPlacement).ravel()])
                                                 for p in m.by_type("IfcElement")))
                         self.assertEqual(found[1], found[0])
 
@@ -247,9 +247,9 @@ class TurnedStoreyTest(unittest.TestCase):
                 model.by_type("IfcBuildingStorey")[0].ObjectPlacement.RelativePlacement = model.createIfcAxis2Placement3D(
                     model.createIfcCartesianPoint((5.0, 0.0, 0.0)), model.createIfcDirection((0.0, 0.0, 1.0)), model.createIfcDirection((0.0, 1.0, 0.0)))
                 space = model.by_type("IfcSpace")[0]
-                before = placement.get_local_placement(space.ObjectPlacement)[:3, 3]
+                before = (getattr(placement, "get_local_placement", None) or placement.get_placement)(space.ObjectPlacement)[:3, 3]
                 run(model, {"tool": "transform_elements", "ids": [space.GlobalId], "dx": 2, "dy": 0, "dz": 0})
-                after = placement.get_local_placement(space.ObjectPlacement)[:3, 3]
+                after = (getattr(placement, "get_local_placement", None) or placement.get_placement)(space.ObjectPlacement)[:3, 3]
                 self.assertEqual([round(float(b - a), 6) + 0.0 for a, b in zip(before, after)], [0.0, 2.0, 0.0])
 
     STOREYS = {"tool": "create_storeys_and_grid", "storeys": [{"name": "Plan 2", "elevation": 3}, {"name": "Plan 3", "elevation": 6.5}], "grid": None}
@@ -268,10 +268,10 @@ class TurnedStoreyTest(unittest.TestCase):
                 made = [cs.refs["new-%d" % (i + 1)] for i in range(4)]
                 self.assertEqual([(e.is_a(), el.get_container(e).Name) for e in made], [(own[0].is_a(), "Plan 2"), ("IfcColumn", "Plan 2"), (own[0].is_a(), "Plan 3"), ("IfcColumn", "Plan 3")])
                 for e, new, rise in ((own[0], made[0], 3), (own[1], made[1], 3), (own[0], made[2], 6.5), (own[1], made[3], 6.5)):
-                    a, b = placement.get_local_placement(e.ObjectPlacement), placement.get_local_placement(new.ObjectPlacement)
+                    a, b = (getattr(placement, "get_local_placement", None) or placement.get_placement)(e.ObjectPlacement), (getattr(placement, "get_local_placement", None) or placement.get_placement)(new.ObjectPlacement)
                     a[2][3] += rise / core._ChangeSet(model).scale
                     self.assertTrue(abs(a - b).max() < 1e-6, (a, b))
-                doors = {el.get_container(d).Name: placement.get_local_placement(d.ObjectPlacement)[:3, 3] for d in model.by_type("IfcDoor")}
+                doors = {el.get_container(d).Name: (getattr(placement, "get_local_placement", None) or placement.get_placement)(d.ObjectPlacement)[:3, 3] for d in model.by_type("IfcDoor")}
                 self.assertEqual(sorted(doors), ["Plan 1", "Plan 2", "Plan 3"])
                 self.assertTrue(abs(doors["Plan 3"][:2] - doors["Plan 1"][:2]).max() < 1e-6 and doors["Plan 3"][2] > doors["Plan 2"][2] > doors["Plan 1"][2])
                 self.assertEqual(rule_errors(model), [])
@@ -286,7 +286,7 @@ class TurnedStoreyTest(unittest.TestCase):
         cs = run(model, {"tool": "copy_elements", "ids": walls + [space.id()], "dx": 10, "dy": 0, "dz": 0, "angle": 90, "about": [0, 0], "storeys": ["Plan 3"]})
         new = cs.refs["new-5"]
         self.assertEqual((new.is_a(), new.Decomposes[0].RelatingObject.Name, space.Decomposes[0].RelatingObject.Name), ("IfcSpace", "Plan 3", "Plan 1"))
-        self.assertAlmostEqual(placement.get_local_placement(new.ObjectPlacement)[2][3] * core._ChangeSet(model).scale, 6.5, 6)
+        self.assertAlmostEqual((getattr(placement, "get_local_placement", None) or placement.get_placement)(new.ObjectPlacement)[2][3] * core._ChangeSet(model).scale, 6.5, 6)
         self.assertEqual(len(between(model, [cs.refs["new-%d" % (i + 1)].id() for i in range(4)])), len(between(model, walls)))
         self.assertEqual(rule_errors(model), [])
 

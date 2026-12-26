@@ -19,7 +19,7 @@ class LineTest(Case):
         import ifcopenshell.util.placement as place
         curve = e.Representation.Representations[0].Items[0].Elements[0]
         pts = [p.Coordinates for p in curve.Points] if curve.is_a("IfcPolyline") else curve.Points.CoordList
-        at = place.get_local_placement(e.ObjectPlacement)[:3, 3]
+        at = (getattr(place, "get_local_placement", None) or place.get_placement)(e.ObjectPlacement)[:3, 3]
         return [[round((at[i] + p[i]) * cs.scale, 6) for i in range(3)] for p in pts]
 
     def test_a_line_and_what_it_belongs_to(self):
@@ -68,7 +68,7 @@ class LineTest(Case):
                 a, b = cs.refs["new-3"], cs.refs["new-4"]
                 shapes = [e.Representation.Representations[0] for e in (a, b)]
                 self.assertEqual([(s.RepresentationIdentifier, s.RepresentationType) for s in shapes], [("Annotation", "GeometricSet"), ("Annotation", "SurfaceModel")])
-                at = place.get_local_placement(a.ObjectPlacement)[:3, 3]
+                at = (getattr(place, "get_local_placement", None) or place.get_placement)(a.ObjectPlacement)[:3, 3]
                 self.assertEqual([[round((at[i] + p.Coordinates[i]) * cs.scale, 6) for i in range(3)] for p in shapes[0].Items[0].Elements], points)
                 if schema == "IFC4X3_ADD2":
                     self.assertEqual((a.PredefinedType, a.ObjectType, b.PredefinedType), ("SURVEY", None, "USERDEFINED"))

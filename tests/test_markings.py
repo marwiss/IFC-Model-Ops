@@ -23,7 +23,7 @@ class MarkingTest(Case):
     def corners(self, cs, e):
         """The corners of each face in metres in the project's coordinates."""
         import ifcopenshell.util.placement as place
-        m = place.get_local_placement(e.ObjectPlacement)
+        m = (getattr(place, "get_local_placement", None) or place.get_placement)(e.ObjectPlacement)
         out = []
         for shell in e.Representation.Representations[0].Items[0].SbsmBoundary:
             for f in shell.CfsFaces:

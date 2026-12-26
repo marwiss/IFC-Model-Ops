@@ -31,7 +31,7 @@ def lamp(model, host, x, y, under, name="Lamp"):
 
 def placement(e):
     """The element's axes and origin in the world."""
-    return [[float(v) for v in col[:3]] for col in ifcopenshell.util.placement.get_local_placement(e.ObjectPlacement).T]
+    return [[float(v) for v in col[:3]] for col in (getattr(ifcopenshell.util.placement, "get_local_placement", None) or ifcopenshell.util.placement.get_placement)(e.ObjectPlacement).T]
 
 
 def axis3(model, m):
@@ -173,7 +173,7 @@ class NestedTest(unittest.TestCase):
                 slab = self.slab_over(roof, 2, 1)
                 e = lamp(model, slab, 2, 1, 3 + TAN)
                 c, s = math.cos(math.radians(30)), math.sin(math.radians(30))
-                rel = lambda m: ifcopenshell.util.placement.get_local_placement(m.ObjectPlacement)  # noqa: E731
+                rel = lambda m: (getattr(ifcopenshell.util.placement, "get_local_placement", None) or ifcopenshell.util.placement.get_placement)(m.ObjectPlacement)  # noqa: E731
                 world = np.eye(4)
                 world[:3, 0], world[:3, 1], world[:3, 2], world[:3, 3] = (1, 0, 0), (0, c, s), (0, -s, c), (2, 1, 3 + TAN)
                 e.ObjectPlacement.RelativePlacement = axis3(model, np.linalg.inv(rel(slab)) @ world)

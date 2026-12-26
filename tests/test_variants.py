@@ -43,7 +43,7 @@ WORLD = ("IfcGeographicElement", "IfcAlignment", "IfcReferent", "IfcSite")  # gi
 
 
 def at(placement):
-    return np.array(ifcopenshell.util.placement.get_local_placement(placement))
+    return np.array((getattr(ifcopenshell.util.placement, "get_local_placement", None) or ifcopenshell.util.placement.get_placement)(placement))
 
 
 def unit(v):
