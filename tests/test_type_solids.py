@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""A type's form drawn freely, as extruded outlines on planes of their own (set_type_solids and type_solids; P-2639, 1.145.0)."""
+"""A type's form drawn freely, as extruded outlines on planes of their own (set_type_solids and type_solids; P-2639, 1.145.0), turned about an axis and with cuts of a
+depth (P-2899, 1.150.0)."""
 import importlib.util
 import math
 import os
@@ -22,6 +23,16 @@ from test_stairs import refused  # noqa: E402
 SEAT = {"outline": [[0, 0], [1.2, 0], [1.2, 0.4], [0, 0.4]], "point": [0, 0, 0.42], "depth": 0.03}
 BACK = {"outline": [[0, 0], [1.2, 0], [1.2, 0.5], [0, 0.5]], "point": [0, 0.4, 0.45], "x_axis": [1, 0, 0], "z_axis": [0, -1, 0], "depth": 0.02}
 ROUND = {"outline": [[0.1 * math.cos(a), 0.1 * math.sin(a), 0.1 * math.cos(a + 1), 0.1 * math.sin(a + 1)] for a in (0, 2 * math.pi / 3, 4 * math.pi / 3)], "depth": 0.42}
+
+UP = {"x_axis": [1, 0, 0], "z_axis": [0, -1, 0]}  # a plane that stands: its y is the type's z
+POST = dict(UP, outline=[[0, 0], [0.1, 0], [0.1, 0.8], [0, 0.8]], axis=[[0, 0], [0, 1]])
+RING = dict(UP, outline=[[0.2, 0], [0.3, 0], [0.3, 0.1], [0.2, 0.1]], axis=[[0, 0], [0, 2]], angle=90)
+PLATE = {"outline": [[0, 0], [1, 0], [1, 0.5], [0, 0.5]], "depth": 0.1}
+POCKET = {"outline": [[0.1, 0.1], [0.4, 0.1], [0.4, 0.4], [0.1, 0.4]], "point": [0, 0, 0.06], "depth": 0.04}
+
+
+def body(t):
+    return t.RepresentationMaps[0].MappedRepresentation
 
 
 def bench(schema="IFC4X3", unit="METRE", solids=None):
@@ -159,6 +170,114 @@ class TypeSolidsTest(unittest.TestCase):
         refused(self, model, "can stay as it is or go", {"tool": "set_type_solids", "type": t.GlobalId, "solids": [{"keep": 0, "depth": 1}]})
         draw(model, t, SEAT)
         self.assertEqual((rep.RepresentationType if rep.id() else "", tuple(model.by_type("IfcTriangulatedFaceSet"))), ("SweptSolid", ()))
+
+    def test_turned_about_an_axis(self):
+        """A round post, and a quarter of a ring that starts in the plane it is drawn in and goes counterclockwise, in every unit of length and angle."""
+        for schema, unit, degrees in (("IFC2X3", "METRE", False), ("IFC4", "METRE", True), ("IFC4X3", "MILLIMETRE", False)):
+            with self.subTest(schema=schema, degrees=degrees):
+                model, t, (one, _) = bench(schema, unit)
+                if degrees:
+                    units, turn = model.by_type("IfcUnitAssignment")[0], model.create_entity("IfcSIUnit", None, "PLANEANGLEUNIT", None, "RADIAN")
+                    size = model.create_entity("IfcMeasureWithUnit", model.create_entity("IfcPlaneAngleMeasure", math.radians(1)), turn)
+                    degree = model.create_entity("IfcConversionBasedUnit", model.create_entity("IfcDimensionalExponents", 0, 0, 0, 0, 0, 0, 0), "PLANEANGLEUNIT", "DEGREE", size)
+                    units.Units = [u for u in units.Units if getattr(u, "UnitType", None) != "PLANEANGLEUNIT"] + [degree]
+                draw(model, t, POST)
+                self.valid(model)
+                self.assertEqual(body(t).RepresentationType, "SweptSolid")
+                self.assertAlmostEqual(measure(one)[0] / (math.pi * 0.01 * 0.8), 1, 1)
+                draw(model, t, RING)
+                self.valid(model)
+                low, high = box(one)
+                self.near(low + high, (0, 1, 0, 0.3, 1.3, 0.1))
+                got = solids(model, t)[0]
+                self.assertEqual((got["ifc_class"], got["depth"], got["cuts"], got["axis"], got["angle"]), ("IfcRevolvedAreaSolid", None, [], [[0.0, 0.0], [0.0, 1.0]], 90.0))
+                self.assertEqual(got["outline"], [[float(c) for c in p] for p in RING["outline"]])
+                item = body(t).Items[0]
+                draw(model, t, {"keep": 0, "angle": 180})
+                self.assertEqual((body(t).Items[0], solids(model, t)[0]["angle"]), (item, 180.0))
+                draw(model, t, {"keep": 0, "axis": [[0.5, 0], [0.5, 1]]})
+                self.assertEqual((solids(model, t)[0]["axis"], solids(model, t)[0]["angle"]), ([[0.5, 0.0], [0.5, 1.0]], 180.0), "the angle stays")
+                draw(model, t, {"keep": 0, "depth": 0.2})
+                self.assertEqual(body(t).Items[0].is_a(), "IfcExtrudedAreaSolid")
+                self.assertAlmostEqual(measure(one)[0], 0.1 * 0.1 * 0.2, 6)
+                self.valid(model)
+                self.assertEqual(len(model.by_type("IfcRevolvedAreaSolid")), 0)
+
+    def test_cuts_of_a_depth(self):
+        """A pocket is as deep as it is drawn, beside other solids and alone, and what is told of it draws it again."""
+        for schema, unit in (("IFC2X3", "METRE"), ("IFC4", "MILLIMETRE"), ("IFC4X3", "METRE")):
+            with self.subTest(schema=schema):
+                model, t, (one, _) = bench(schema, unit)
+                hole = {"outline": [[0.6, 0.1], [0.9, 0.1], [0.9, 0.4], [0.6, 0.4]], "depth": 0.1}
+                draw(model, t, dict(PLATE, cuts=[POCKET, hole]))
+                self.valid(model)
+                self.assertEqual((body(t).RepresentationType, [i.is_a() for i in body(t).Items]), ("CSG", ["IfcBooleanResult"]))
+                volume = 0.05 - 0.09 * 0.04 - 0.09 * 0.1
+                self.assertAlmostEqual(measure(one)[0], volume, 6)
+                told = solids(model, t)[0]
+                self.assertEqual([(c["outline"], c["point"], c["depth"]) for c in told["cuts"]], [([[float(v) for v in p] for p in c["outline"]], c.get("point", [0.0, 0.0, 0.0]), c["depth"]) for c in (POCKET, hole)])
+                again = {k: v for k, v in told.items() if k not in ("keep", "ifc_class")}
+                draw(model, t, again, SEAT)
+                self.valid(model)
+                self.assertEqual((body(t).RepresentationType, [i.is_a() for i in body(t).Items]), ("SolidModel", ["IfcCsgSolid", "IfcExtrudedAreaSolid"]))
+                self.assertAlmostEqual(measure(one)[0], volume + 1.2 * 0.4 * 0.03, 6)
+                self.assertEqual({k: v for k, v in solids(model, t)[0].items() if k != "ifc_class"}, dict(again, keep=0))
+                draw(model, t, {"keep": 0, "cuts": []}, {"keep": 1})
+                self.valid(model)
+                self.assertEqual((body(t).RepresentationType, len(model.by_type("IfcBooleanResult")), len(model.by_type("IfcCsgSolid")), len(model.by_type("IfcExtrudedAreaSolid"))), ("SweptSolid", 0, 0, 2))
+                self.assertAlmostEqual(measure(one)[0], 0.05 + 1.2 * 0.4 * 0.03, 6)
+
+    def test_a_cut_solid_keeps_its_colour(self):
+        """Through a cut made, its solid made thicker and turned instead of extruded, a cut changed, another solid beside it, and all taken away."""
+        model, t, (one, _) = bench(solids=[PLATE])
+        style = model.create_entity("IfcSurfaceStyle", Name="Red", Side="BOTH", Styles=[model.create_entity("IfcSurfaceStyleShading", model.create_entity("IfcColourRgb", None, 1.0, 0.0, 0.0), 0.0)])
+        model.create_entity("IfcStyledItem", Item=body(t).Items[0], Styles=[style])
+        size = len(list(model))
+        for n, (steps, volume) in enumerate((([{"keep": 0, "cuts": [POCKET]}], 0.05 - 0.0036), ([{"keep": 0, "depth": 0.08}], 0.04 - 0.09 * 0.02), ([{"keep": 0}, dict(SEAT, point=[0, 0, 1])], 0.04 - 0.0018 + 0.0144),
+                                             ([{"keep": 0, "cuts": [dict(POCKET, depth=0.01)]}, {"keep": 1}], 0.04 - 0.0009 + 0.0144), ([{"keep": 0, "axis": [[0, 0], [1, 0]], "angle": 10}, {"keep": 1}], None),
+                                             ([{"keep": 0, "depth": 0.1, "cuts": []}], 0.05))):
+            with self.subTest(step=n):
+                draw(model, t, *steps)
+                self.valid(model)
+                self.assertEqual([len(i.StyledByItem) for i in body(t).Items], [1, 0][:len(body(t).Items)])
+                self.assertEqual(len(model.by_type("IfcStyledItem")), 1)
+                if volume is not None:
+                    self.assertAlmostEqual(measure(one)[0], volume, 6)
+        self.assertEqual(len(list(model)), size, "nothing is left over")
+
+    def test_what_cannot_be_turned_or_cut(self):
+        model, t, _ = bench(solids=[PLATE])
+        before = model.to_string()
+        step = lambda *given: {"tool": "set_type_solids", "type": t.GlobalId, "solids": list(given)}  # noqa: E731
+        bulge = [[0.1, 0, -0.05, 0.2], [0.1, 0.4], [0.3, 0.4], [0.3, 0]]
+        for words, given in (("not both", dict(PLATE, axis=[[0, 0], [1, 0]])), ("needs axis", {"keep": 0, "angle": 30}), ("both sides of its axis", dict(POST, axis=[[0.05, 0], [0.05, 1]])),
+                             ("both sides of its axis", dict(POST, outline=bulge)), ("0.1 to 360", dict(POST, angle=400)), ("two different points", dict(POST, axis=[[0, 0], [0, 0]])), ("two points", dict(POST, axis=[[0, 0]])),
+                             ("depth, or axis", {"outline": PLATE["outline"]}), ("cut 0 takes nothing", dict(PLATE, cuts=[dict(POCKET, point=[0, 0, 0.1])])), ("cut 1 takes nothing", dict(PLATE, cuts=[POCKET, POCKET])),
+                             ("cut 0 leaves nothing", dict(PLATE, cuts=[dict(PLATE, depth=1)])), ("solids[0].cuts[0]: a new solid needs", dict(PLATE, cuts=[{"depth": 1}])), ("at most 50", dict(PLATE, cuts=[POCKET] * 51)),
+                             ("takes no field keep", dict(PLATE, cuts=[dict(POCKET, keep=0)])), ("cut 0 takes nothing", {"keep": 0, "point": [0, 0, 5], "cuts": [POCKET]})):
+            with self.subTest(words=words):
+                refused(self, model, words, step(given))
+                self.assertEqual(model.to_string(), before)
+
+    def test_a_solid_another_program_cut(self):
+        """One cut by a plane is told as one that stays or goes, and may stand beside a new one; a cut of a solid that is out of reach is told as any."""
+        model, t, _ = bench(solids=[PLATE])
+        half = model.create_entity("IfcHalfSpaceSolid", model.create_entity("IfcPlane", model.create_entity("IfcAxis2Placement3D", model.create_entity("IfcCartesianPoint", (0.0, 0.0, 0.05)))), False)
+        body(t).Items, body(t).RepresentationType = [model.create_entity("IfcBooleanClippingResult", "DIFFERENCE", body(t).Items[0], half)], "Clipping"
+        told = solids(model, t)[0]
+        self.assertEqual((told["ifc_class"], told["outline"], told["cuts"]), ("IfcBooleanClippingResult", None, None))
+        refused(self, model, "can stay as it is or go", {"tool": "set_type_solids", "type": t.GlobalId, "solids": [{"keep": 0, "cuts": []}]})
+        draw(model, t, {"keep": 0}, SEAT)
+        self.valid(model)
+        self.assertEqual((body(t).RepresentationType, body(t).Items[0].TreeRootExpression.is_a()), ("SolidModel", "IfcBooleanClippingResult"))
+
+    def test_an_element_mirrored_and_copied(self):
+        """What turns and is cut goes along when an element is made its own, mirrored."""
+        model, t, (one, _) = bench(solids=[dict(PLATE, cuts=[POCKET]), RING])
+        was = measure(one)[0]
+        run(model, {"tool": "mirror_elements", "ids": [one.GlobalId], "start": [0, 0], "end": [0, 1]})
+        self.assertAlmostEqual(measure(one)[0], was, 6)
+        self.valid(model)
 
 
 if __name__ == "__main__":
