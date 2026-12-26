@@ -199,7 +199,9 @@ class CompareTest(Versions):
 
         def made(*walls):
             model = base_model("IFC4")
-            core.ChangeSet(model).apply(storey + list(walls))
+            core.ChangeSet(model).apply(storey + list(walls) + [wall("Kept", 200 + 5 * i) for i in range(6)])
+            for i, e in enumerate(x for x in model.by_type("IfcProduct") if x.Name not in {w["name"] for w in walls}):
+                e.GlobalId = "0Kept%017d" % i  # most products keep theirs: no export made anew
             return bytes_of(model), {w["name"] + str(i): e.GlobalId for i, (w, e) in enumerate(zip(walls, [e for e in model.by_type("IfcWall") if e.Name in {w["name"] for w in walls}]))}
         before, was = made(wall("Longer", 20), wall("Pushed", 30), wall("Far", 40), wall("Lost", 60))
         after, now = made(wall("Longer", 20, 7.0), wall("Pushed", 30.05), wall("Far", 48), wall("Other", 60))
@@ -221,6 +223,37 @@ class CompareTest(Versions):
             got = core.compare_versions(before, made(wall("W", 20, 5.0))[0])
         self.assertNotIn("replaced_unsure", got)
         self.assertGreaterEqual(got["undrawn"], 2)
+
+    def test_pairs_of_an_export_made_anew(self):
+        """Where nearly all GlobalIds are new the Tag and the name pair what is left; the same surface written otherwise is certain; a name tells twins apart (P-2921, 1.152.0)."""
+        model = base_model("IFC4")
+        core.ChangeSet(model).apply([{"tool": "create_storeys_and_grid", "storeys": [{"name": "Q", "elevation": 0}], "grid": None}]
+                                    + [{"tool": "create_wall", "storey": "Q", "start": [20, y], "end": [26, y], "thickness": 0.2, "height": 3, "name": n}
+                                       for n, y in (("Tagged", 20), ("Named", 30), ("Written", 40), ("Twin 1", 50), ("Twin 2", 50))])
+        by_name = lambda: {e.Name: e for e in model.by_type("IfcWall")}  # noqa: E731
+        by_name()["Tagged"].Tag = "T"
+        before, was = bytes_of(model), {n: e.GlobalId for n, e in by_name().items()}
+        storey = next(e for e in model.by_type("IfcBuildingStorey") if e.Name == "Q")
+        level = storey.GlobalId
+        for e in model.by_type("IfcProduct"):
+            e.GlobalId = ifcopenshell.guid.new()
+        walls = by_name()
+        walls["Tagged"].Name, walls["Written"].Name = "Other", "Rewritten"
+        for name, by in (("Tagged", 90.0), ("Named", 0.5)):
+            at = walls[name].ObjectPlacement.RelativePlacement.Location
+            at.Coordinates = (at.Coordinates[0] + by, *at.Coordinates[1:])
+        solid = next(i for r in walls["Written"].Representation.Representations if r.RepresentationIdentifier == "Body" for i in r.Items)
+        while solid.is_a("IfcBooleanResult"):
+            solid = solid.FirstOperand
+        self.assertTrue(solid.is_a("IfcExtrudedAreaSolid"))
+        solid.SweptArea.ProfileName = "Another word"
+        now = {n: e.GlobalId for n, e in walls.items()}
+        got = core.compare_versions(before, bytes_of(model))
+        sure = {x["old"]: (x["new"], x["why"]) for x in got["replaced"]}
+        self.assertEqual({k: sure.get(was[k]) for k in was if k in now and k != "Named"},
+                         {"Tagged": (now["Tagged"], "tag"), "Written": (now["Written"], "place"), "Twin 1": (now["Twin 1"], "place"), "Twin 2": (now["Twin 2"], "place")})
+        self.assertEqual(sure[level], (storey.GlobalId, "name"), "a storey has no shape")
+        self.assertIn({"old": was["Named"], "new": now["Named"], "why": "name", "shared": None}, got["replaced_unsure"])
 
     def test_what_cannot_be_read_is_told(self):
         """A wrong row takes away only what it says, and the answer names it (1.146.1); a name IfcOpenShell does not have is no fault of the file."""

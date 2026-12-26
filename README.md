@@ -20,7 +20,7 @@ Build and change IFC models (building information models in the open standard IF
 the rooms. One catalogue names the operations, and one Python core carries them out with
 [IfcOpenShell](https://ifcopenshell.org/). Use it from Python, from the command line, or let an AI agent use it through MCP.
 
-Version 1.151.0 has 199 operations (catalogue 1.126.0). The core uses no network, and writes what the IFC standard prescribes.
+Version 1.152.0 has 199 operations (catalogue 1.127.0). The core uses no network, and writes what the IFC standard prescribes.
 
 ## Install
 
@@ -42,10 +42,10 @@ Then, on all three:
 
 ```sh
 python -m pip install ifcopenshell
-python -m pip install "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.151.0"
+python -m pip install "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.152.0"
 ```
 
-In a project that uses uv: `uv add ifcopenshell "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.151.0"`.
+In a project that uses uv: `uv add ifcopenshell "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.152.0"`.
 
 ## A small house in Python
 
@@ -130,7 +130,7 @@ The exit code is 0 when all went well, 1 when a step or a model was refused, and
 [uv](https://docs.astral.sh/uv/) nothing has to be installed first:
 
 ```sh
-uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.151.0" ifc-model-ops-mcp
+uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.152.0" ifc-model-ops-mcp
 ```
 
 | Tool | What it does |
@@ -253,6 +253,8 @@ up to 1.137.0 are in [that version's README](https://github.com/marwiss/IFC-Mode
 - **Leaning and curved walls built up in parts** (1.151.0, catalogue 1.126.0): `layers_to_parts` takes a wall that leans or curves, and its parts do so too, as thick at right angles
   to the faces as the layers of its type; its openings go through them, and `parts_to_layers` takes it back to the same body. A frame of studs in such a wall is refused so far. The
   quantities of a leaning wall leave a doorway out of its net footprint.
+- **Two versions paired by one rule** (1.152.0, catalogue 1.127.0): `compare_versions` pairs parts with new GlobalIds as Dataspatium's own comparison does. The same surface in the same place is certain
+  however the file writes it, the name tells apart what the Tag does not, and in a file whose GlobalIds are nearly all new the Tag pairs for certain and the name as unsure. `replaced` says `why`.
 
 ## Contributing
 

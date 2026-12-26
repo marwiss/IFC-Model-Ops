@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.126.0",
+  "catalogue": "1.127.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -18389,7 +18389,7 @@
       "effect": "read",
       "takes": "versions",
       "summary": "Compare two versions of a model, element by element.",
-      "description": "Compare two versions of an IFC file by GlobalId: the elements only b has (added), only a has (removed) and those that differ (changed), with what differs, how far in metres and degrees an element moved, and the wall that an opening, a door or a window is in. replaced names the elements that were removed and added again under another GlobalId, by class, place and shape, and by Tag where several stand so, and replaced_unsure those that probably are one part though its shape or place changed too, which a person has to say; both are in added and removed all the same. When every GlobalId both have has the same STEP id (by is step), the rows that say each change are named too. Nothing is changed in either file.",
+      "description": "Compare two versions of an IFC file by GlobalId: the elements only b has (added), only a has (removed) and those that differ (changed), with what differs, how far in metres and degrees an element moved, and the wall that an opening, a door or a window is in. replaced names the elements that were removed and added again under another GlobalId, by class, place and shape, with the Tag or the name where several stand so, and by Tag in a file whose GlobalIds are nearly all new; replaced_unsure those that probably are one part though its shape or place changed too, which a person has to say; both are in added and removed all the same. When every GlobalId both have has the same STEP id (by is step), the rows that say each change are named too. Nothing is changed in either file.",
       "tool": {
         "type": "object",
         "properties": {
@@ -18524,11 +18524,19 @@
             "type": "array",
             "items": {
               "type": "object",
-              "properties": {"old": {"type": "string"}, "new": {"type": "string"}},
-              "required": ["old", "new"],
+              "properties": {
+                "old": {"type": "string"},
+                "new": {"type": "string"},
+                "why": {
+                  "type": "string",
+                  "enum": ["place", "tag", "name"],
+                  "description": "place: the same class, place and shape; in a file whose GlobalIds are nearly all new also tag: the only one of its class with the Tag; name: the only one of its class and name in the storey, which has no shape."
+                }
+              },
+              "required": ["old", "new", "why"],
               "additionalProperties": false
             },
-            "description": "GlobalIds."
+            "description": "GlobalIds of what is the same part for certain."
           },
           "replaced_count": {"type": "integer"},
           "replaced_unsure": {
@@ -18540,12 +18548,12 @@
                 "new": {"type": "string"},
                 "why": {
                   "type": "string",
-                  "enum": ["shape", "moved"],
-                  "description": "shape: another shape in nearly the same room; moved: the same shape at another place."
+                  "enum": ["shape", "moved", "name"],
+                  "description": "shape: another shape in nearly the same room; moved: the same shape at another place; name: in a file whose GlobalIds are nearly all new, the only one of its class and name in the storey."
                 },
                 "shared": {
                   "type": ["number", "null"],
-                  "description": "How much of the room the two take up together both take up, 0 to 1; null when the same shape is what paired them."
+                  "description": "How much of the room the two take up together both take up, 0 to 1; null when the same shape elsewhere or the name is what paired them."
                 }
               },
               "required": ["old", "new", "why", "shared"],
