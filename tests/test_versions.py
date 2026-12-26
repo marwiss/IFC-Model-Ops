@@ -9,6 +9,7 @@ import re
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -190,6 +191,36 @@ class CompareTest(Versions):
         self.assertEqual([x["old"] for x in got["replaced"]], [lone], "which of the two is which cannot be told")
         walls[1].ObjectPlacement.RelativePlacement.Location.Coordinates = (91.0, 92.0, 0.0)
         self.assertEqual(core.compare_versions(before, bytes_of(arch))["replaced"], [])
+
+    def test_changed_parts_with_a_new_guid(self):
+        """A part that changed and got another GlobalId too is told as one that probably is the same, never as certain (P-2795, 1.149.0)."""
+        storey = [{"tool": "create_storeys_and_grid", "storeys": [{"name": "Q", "elevation": 0}], "grid": None}]
+        wall = lambda name, y, length=6.0, x=20: {"tool": "create_wall", "storey": "Q", "start": [x, y], "end": [x + length, y], "thickness": 0.2, "height": 3, "name": name}  # noqa: E731
+
+        def made(*walls):
+            model = base_model("IFC4")
+            core.ChangeSet(model).apply(storey + list(walls))
+            return bytes_of(model), {w["name"] + str(i): e.GlobalId for i, (w, e) in enumerate(zip(walls, [e for e in model.by_type("IfcWall") if e.Name in {w["name"] for w in walls}]))}
+        before, was = made(wall("Longer", 20), wall("Pushed", 30), wall("Far", 40), wall("Lost", 60))
+        after, now = made(wall("Longer", 20, 7.0), wall("Pushed", 30.05), wall("Far", 48), wall("Other", 60))
+        for whole in (True, False):
+            got = core.compare_versions(before, after, whole=whole)
+            rows = {x["old"]: x for x in got["replaced_unsure"]}
+            self.assertEqual({k: x["new"] for k, x in rows.items()}, {was["Longer0"]: now["Longer0"], was["Pushed1"]: now["Pushed1"], was["Far2"]: now["Far2"]}, "not two of different names")
+            self.assertEqual([rows[was[k]]["why"] for k in ("Longer0", "Pushed1", "Far2")], ["shape", "moved", "moved"])
+            self.assertAlmostEqual(rows[was["Longer0"]]["shared"], 6 / 7, 2)
+            self.assertIsNone(rows[was["Far2"]]["shared"])
+            certain = {x["old"] for x in got["replaced"]}
+            self.assertFalse(certain & set(rows))
+            self.assertLessEqual(set(rows), {x["guid"] for x in got["removed"]}, "among the removed all the same")
+        # Two that share as much with it: nobody can say which it became. And one too far off.
+        before, was = made(wall("W", 20, 6.0))
+        for other in ((wall("W", 20, 5.0), wall("W", 20, 5.0, 21)), (wall("W", 60, 6.0),)):
+            self.assertNotIn("replaced_unsure", core.compare_versions(before, made(*other)[0]))
+        with mock.patch.object(core, "VERSION_MEASURED", 0):
+            got = core.compare_versions(before, made(wall("W", 20, 5.0))[0])
+        self.assertNotIn("replaced_unsure", got)
+        self.assertGreaterEqual(got["undrawn"], 2)
 
     def test_what_cannot_be_read_is_told(self):
         """A wrong row takes away only what it says, and the answer names it (1.146.1); a name IfcOpenShell does not have is no fault of the file."""
