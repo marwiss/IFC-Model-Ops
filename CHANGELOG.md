@@ -123,3 +123,11 @@ What each version of ifc-model-ops brought, the latest last. Notes of earlier ve
   None is written that was not there, and a set that is shared, or measured by another method, is left alone. The net area of a slab with a dormer's opening is that of the slab's own face, as its gross area is, and not that of the plan.
 - **The net area of a roof with an opening** (1.169.0): the net area of the whole roof is counted anew when it is there, as the sum of its slabs', by every step that changes one of its slabs or an opening in it: `create_slab_opening`,
   `edit_element` and `delete_elements` left it as it was. The quantities of an opening that was measured follow each step that draws it anew, such as another thickness or type of its wall.
+- **A change that follows what it touches** (1.170.0): a host that keeps a model open can hand `ChangeSet` what it knows of the whole of it, `known=Known(model)`, and what is done to it, `touched=Touched(model, known)`. The change set then goes through
+  what it touched and made instead of every object of the model, and `findings(ids=...)` asks what is known who shares a GlobalId. The report and the file are the same, and without the two nothing is changed. `Touched.back()` takes a change back, and
+  `Known.advance(touched)`, after `Touched.let_go()` and `ChangeSet.clear_loose()`, keeps the model as the change left it; both put the inverse attributes back in the order they had. The host promises that nothing is done to the model without Touched knowing
+  it. `Known(model, check=True)` has every change set read the model first and compare: when something was done untold it goes by the model alone, and `ChangeSet.known_fault` says why. `tests/both_ways.py` tries every change set of the suite both ways. `broken_rules(files=True)` tries the
+  rules of the file as a whole as well, and then finds near a change all that the rules find in the whole file.
+- **The same file each time** (1.170.0): a change set with an id gives the walls' joins the same GlobalIds each time it is applied, also where one step made a join and a later one undid it.
+  In 1.156.3 to 1.169.0 such a join (IfcRelConnectsPathElements) got a GlobalId at random, so that a proposal and its approval gave different files. The files were sound: the joins were of the
+  same walls, in the same way, each with a GlobalId of its own.
