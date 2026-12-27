@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A change set applied both ways (1.170.0): by the model alone, and by what its host knows of the model (Known, Touched). Both must give
 the same report and the same file. Then the change is taken back and made again on the model that is open, and at last carried on, where
-what is known must be what a new reading of the model finds.
+what is known must be what a new reading of the model finds. And it is made once more by the model alone in another process, whose sets of
+texts have another order: a proposal and its approval may be in different ones, and must give the same.
 
 With FOLLOW_KNOWN=<folder> in the environment tests/conftest.py puts this under every change set of the suite, so that each operation is
 held to it on the models it has tests on. `python tests/both_ways.py <folder>` then tells which operations were tried."""
@@ -93,6 +94,44 @@ def alone(text, ops, given, ids, lists=None):
     return report(cs, refused, ids), timeless(model.to_string())
 
 
+class Twin:
+    """Another process, with other hashes of texts, that applies the same change set by the model alone."""
+    process = None
+
+    @classmethod
+    def alone(cls, text, ops, given, ids):
+        import pickle
+        import subprocess
+        if cls.process is None:
+            seed = "2" if os.environ.get("PYTHONHASHSEED") == "1" else "1"
+            cls.process = subprocess.Popen([sys.executable, os.path.abspath(__file__), "--twin"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                           env={**os.environ, "PYTHONHASHSEED": seed, "PYTHONIOENCODING": "utf-8"})
+        pickle.dump((text, ops, given, ids), cls.process.stdin)
+        cls.process.stdin.flush()
+        return pickle.load(cls.process.stdout)
+
+    @staticmethod
+    def serve():
+        import pickle
+        out, sys.stdout = sys.stdout.buffer, sys.stderr
+        while True:
+            try:
+                asked = pickle.load(sys.stdin.buffer)
+            except EOFError:
+                return 0
+            pickle.dump(alone(*asked), out)
+            out.flush()
+
+
+def same_twice(text, ops, given, ids, want):
+    """Fails when the change set gives another report or file the second time, by the model alone. An open library cannot be sent to
+    another process, so that one is applied again in this."""
+    again = alone(text, ops, given, ids) if given.get("libraries") else Twin.alone(text, ops, given, ids)
+    if again != want:
+        k = 0 if again[0] != want[0] else 1
+        raise AssertionError("the %s is not the same twice by the model alone: %s" % (("report", "file")[k], first_difference(want[k], again[k])))
+
+
 def written(text, ops, given):
     """The file as the change set writes it, without what it left loose (defer)."""
     import tempfile
@@ -153,11 +192,11 @@ def both(text, ops, given=None, n=1, model=None, known=None, after=False):
     ids = sorted(touched.old | touched.made)
     got = report(cs, refused, ids), timeless(model.to_string())
     want = alone(text, ops, given, ids)
+    if fresh:
+        same_twice(text, ops, given, ids, want)
     if got != want and lists and alone(text, ops, given, ids, lists) == got:
         want, BothWays.orders = got, BothWays.orders + 1  # the same but for the order that IfcOpenShell read the file in
     if got != want:
-        if alone(text, ops, given, ids) != want:
-            return {"outcome": "not the same twice by the model alone", "refused": refused, "model": None, "known": None, "text": text}
         k = 0 if got[0] != want[0] else 1
         raise AssertionError("the %s differs: by the model alone\n%s" % (("report", "file")[k], first_difference(want[k], got[k])))
     touched.let_go()
@@ -241,4 +280,4 @@ def main(folder):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1]))
+    sys.exit(Twin.serve() if sys.argv[1] == "--twin" else main(sys.argv[1]))

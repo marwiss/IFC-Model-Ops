@@ -73,6 +73,21 @@ class FollowTest(unittest.TestCase):
         _, w, cs = self.house("IFC4", [{"tool": "transform_elements", "ids": ["new-1"], "dx": 0, "dy": -1, "dz": 0, "follow": True}])
         self.assertEqual(self.lines(cs, None, w), [[(0, -1), (6, -1)], [(6, -1), (6, 4)], [(6, 4), (0, 4)], [(0, 4), (0, -1)], [(3, -1), (3, 4)]])
 
+    def test_the_same_twice(self):
+        """Joins made for a step and undone by the next get the GlobalIds that the change set's id gives, the same each time it is applied."""
+        import ifcopenshell
+        text = made([], "IFC4")[0].to_string()
+        steps = HOUSE + [{"tool": "transform_elements", "ids": ["new-1"], "dx": 0, "dy": -1, "dz": 0, "follow": True}]
+        files = []
+        for _ in range(2):
+            model = ifcopenshell.file.from_string(text)
+            cs = core.ChangeSet(model, "the same twice")
+            cs.apply([dict(x) for x in steps])
+            derived = {g for _, _, g in cs.derived}
+            self.assertTrue(all(r.GlobalId in derived for r in model.by_type("IfcRelConnectsPathElements")))
+            files.append(model.to_string())
+        self.assertEqual(*files)
+
     def test_an_end(self):
         """An end drawn out along its wall takes the corner's wall with it; one taken elsewhere takes the corner."""
         for schema in SCHEMAS:

@@ -29388,6 +29388,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         self._now = None  # the number of the step being applied, None outside the steps
         self.told = self.checked_written(written)  # what the steps named when they were written, for a replay (1.82.0)
         self._lent = []  # the GlobalIds lent to walls' joins made before their turn (settle_joins, 1.82.0)
+        self._lends = 0  # how many have been lent
         self._own_material = set()  # elements this change set gave a material by name (op_assign, F84 a)
         self.created = []
         self.changed = {}
@@ -51324,14 +51325,19 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             self.note_once("the wall joins could not be made before %s: %s: %s" % (before, type(exc).__name__, exc))
 
     def lend(self):
-        """A random GlobalId for a join made before its turn, which settle_joins gives its derived one."""
-        self._lent.append(_guid_new.random())
+        """A GlobalId for a join made before its turn, which settle_joins gives its own: of the change set's id too, so that not even a change
+        set refused midway, where the lent one stays, is another the next time it is applied (1.170.0)."""
+        self._lends += 1
+        self._lent.append(derived_global_id("%s:lent" % self.changeset_id, 0, self._lends))
         return self._lent[-1]
 
     def settle_joins(self):
         """The joins that join_now made early, given the GlobalIds that a change set with an id derives for them now, in the order they
-        were made; one that is gone again gets none, as it would not have been made (1.82.0)."""
+        were made; one that is gone again gets none, as it would not have been made (1.82.0). Neither does what is kept of it for connect
+        to give back (keep_join) hold the lent one any longer: connect derives one for it (1.170.0)."""
         lent, self._lent = self._lent, []
+        for was in (x for kept in self.undone.values() for x in kept if x["GlobalId"] in lent):
+            was["GlobalId"] = None
         for g in lent:
             try:
                 e = self.m.by_guid(g)
@@ -51556,7 +51562,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
                 kept["id"] = was["id"]  # its own row, when nothing has taken it
         same = was is not None and was["walls"] == (a.id(), b.id()) and was["types"] == types
         first, second = ([list(was[n] or ()) if same and self.priorities_fit(w, was[n]) else [] for n, w in (("RelatingPriorities", a), ("RelatedPriorities", b))])
-        self.m.create_entity("IfcRelConnectsPathElements", GlobalId=was["GlobalId"] if was is not None else ifcopenshell.guid.new(), OwnerHistory=history,
+        self.m.create_entity("IfcRelConnectsPathElements", GlobalId=was["GlobalId"] if was is not None and was["GlobalId"] else ifcopenshell.guid.new(), OwnerHistory=history,
                              Name=was["Name"] if was is not None else None, RelatingElement=a, RelatedElement=b, RelatingPriorities=first, RelatedPriorities=second,
                              RelatingConnectionType=relating_type, RelatedConnectionType=related_type, Description=kind, **kept)
 

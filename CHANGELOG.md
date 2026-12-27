@@ -128,3 +128,6 @@ What each version of ifc-model-ops brought, the latest last. Notes of earlier ve
   `Known.advance(touched)`, after `Touched.let_go()` and `ChangeSet.clear_loose()`, keeps the model as the change left it; both put the inverse attributes back in the order they had. The host promises that nothing is done to the model without Touched knowing
   it. `Known(model, check=True)` has every change set read the model first and compare: when something was done untold it goes by the model alone, and `ChangeSet.known_fault` says why. `tests/both_ways.py` tries every change set of the suite both ways. `broken_rules(files=True)` tries the
   rules of the file as a whole as well, and then finds near a change all that the rules find in the whole file.
+- **The same file each time** (1.170.0): a change set with an id gives the walls' joins the same GlobalIds each time it is applied, also where one step made a join and a later one undid it.
+  In 1.156.3 to 1.169.0 such a join (IfcRelConnectsPathElements) got a GlobalId at random, so that a proposal and its approval gave different files. The files were sound: the joins were of the
+  same walls, in the same way, each with a GlobalId of its own.
