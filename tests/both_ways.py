@@ -128,7 +128,10 @@ class Aside:
     def serve():
         import pickle
         import traceback
-        out, sys.stdout = sys.stdout.buffer, sys.stderr
+        # IfcOpenShell's kernel writes on the process's own standard output, past Python's: the answers have a way to themselves.
+        out = os.fdopen(os.dup(1), "wb")
+        os.dup2(2, 1)
+        sys.stdout = sys.stderr
         while True:
             try:
                 name, text, args = pickle.load(sys.stdin.buffer)
