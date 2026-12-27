@@ -138,3 +138,5 @@ What each version of ifc-model-ops brought, the latest last. Notes of earlier ve
   has is to be written anew by who wrote it. An IfcRelDefinesByTemplate that had no property set in the file is left. `compute_quantities` and `compute_space_boundaries` write what was left out, when it is wanted.
 - **A type keeps its form when its wall gets another** (1.171.0): ArchiCAD writes a wall's shape once, as the wall's own and as its type's (IfcRepresentationMap). An element that shares its shape so gets one of its own,
   with its styles and layers, before a step changes it. Before, a new height or another join of the wall changed the type too, and so everything else drawn by it.
+- **A wall that gets another height is as external as it was** (1.172.0): `edit_element` with a wall's height, and nothing that moves it in the plan or changes how thick it is, writes no IsExternal from the storey's
+  topology and says nothing of it. Before, a wall whose file did not say got one. The topology is then not read either, which was most of the time such a step took in a large model.
