@@ -33463,14 +33463,37 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             if material:
                 mat = self.named_material(str(material), category)  # the file's material of the name, or a new one
                 for target in [e] + [p for p in self.stair_parts(e) + self.stringers_of(e) if p.id() not in own]:
+                    usage = self.standard_usage(target, mat)
                     try:
                         ifcopenshell.api.material.unassign_material(self.m, products=[target])
                     except Exception:
                         pass
-                    ifcopenshell.api.material.assign_material(self.m, products=[target], type="IfcMaterial", material=mat)
+                    if usage is None:
+                        ifcopenshell.api.material.assign_material(self.m, products=[target], type="IfcMaterial", material=mat)
+                    else:
+                        self.associate(target, usage)
                     if target is not e:
                         self.touch(target)
             self.touch(e)
+
+    def standard_usage(self, e, material):
+        """The usage that gives an element of a StandardCase class, which IFC lets have no other kind of material, a new material (1.171.0): one layer as
+        thick as those it had together, or the profiles it had, all of the material, and lying as before. A set of its own is made, since what it had
+        may be its type's. None for an element of another class, or without a usage from before."""
+        own = next((r.RelatingMaterial for r in (getattr(e, "HasAssociations", None) or ()) if r.is_a("IfcRelAssociatesMaterial") and r.RelatingMaterial is not None
+                    and r.RelatingMaterial.is_a() in ("IfcMaterialLayerSetUsage", "IfcMaterialProfileSetUsage", "IfcMaterialProfileSetUsageTapering")), None)
+        if own is None or not e.is_a().endswith("StandardCase"):
+            return None
+        if own.is_a("IfcMaterialLayerSetUsage"):
+            thick = sum(float(x.LayerThickness or 0.0) for x in own.ForLayerSet.MaterialLayers or ())
+            made = self.m.create_entity("IfcMaterialLayerSet", MaterialLayers=[self.m.create_entity("IfcMaterialLayer", Material=material, LayerThickness=thick)])
+            return self.m.create_entity("IfcMaterialLayerSetUsage", made, *list(own)[1:])
+
+        def of(profiles):
+            made = [self.m.create_entity(p.is_a(), *[material if k == "Material" else v for k, v in p.get_info(recursive=False).items() if k not in ("id", "type")])
+                    for p in profiles.MaterialProfiles or ()]
+            return self.m.create_entity("IfcMaterialProfileSet", MaterialProfiles=made, CompositeProfile=profiles.CompositeProfile)
+        return self.m.create_entity(own.is_a(), *[of(v) if hasattr(v, "is_a") and v.is_a("IfcMaterialProfileSet") else v for v in own])
 
     def assign_holder(self, op):
         """assign's container (P-111): a spatial element that IFC lets contain elements, by its name (a storey also as
@@ -45190,6 +45213,8 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         order = op.get("implied_order")
         if order not in (None, True, False):
             raise DataspatiumError("implied_order must be true, false or null")
+        if any(x.is_a("IfcWall") and y.is_a("IfcElementAssembly") for x, y in ((a, b), (b, a))):
+            self._keeps = False  # a wall counts without its frame, which the relationship alone says is its (without_frames)
         between = [r for r in self.interferences(a) if b in (r.RelatingElement, r.RelatedElement)]
         same = [r for r in between if _ifc_text(r.InterferenceType) == (kind or "")]
         if op.get("remove") is True:
