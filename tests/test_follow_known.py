@@ -73,12 +73,13 @@ class FollowKnown(unittest.TestCase):
         i, shape = there["A"][0], model.by_id(there["A"][0]).Representation.id()
 
         def another_class(m):
-            rels = [(r, r.RelatedObjects) for r in m.by_id(i).IsDefinedBy]
+            # Without the one that goes: a newer IfcOpenShell tells nothing of an instance that is taken away, not even its STEP id.
+            rels = [(r, [x for x in r.RelatedObjects if x.id() != i]) for r in m.by_id(i).IsDefinedBy]
             guid = m.by_id(i).GlobalId
             m.remove(m.by_id(i))
             e = m.create_entity("IfcDoor", guid, id=i)
             for r, others in reversed(rels):
-                r.RelatedObjects = [e, *(x for x in others if x.id() != i)]
+                r.RelatedObjects = [e, *others]
 
         def own_shape(m):
             pds = m.by_id(shape)
