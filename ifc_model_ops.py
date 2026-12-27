@@ -27576,6 +27576,17 @@ def _unpacked_value(model, v):
     return tuple(_unpacked_value(model, x) for x in v[1:])
 
 
+def _ids_there(instances):
+    """The STEP ids of instances, without those that are removed already in a batch that is not done: IfcOpenShell lists them still."""
+    for x in instances:
+        try:
+            i = x.id()
+        except RuntimeError:
+            continue
+        if i:
+            yield i
+
+
 def _there(model, i):
     """The instance with that STEP id, or None."""
     try:
@@ -27843,7 +27854,7 @@ class Touched:
             if t.id() not in kept:
                 for name in _inverse_names(self.schema, cls, n, t.is_a()):
                     if (t.id(), name) not in self.lists:
-                        self.lists[(t.id(), name)] = (element.attribute_name(n), [x.id() for x in getattr(t, name) if x.id() not in self.made])
+                        self.lists[(t.id(), name)] = (element.attribute_name(n), [i for i in _ids_there(getattr(t, name)) if i not in self.made])
 
     def in_order(self):
         """The inverse attributes that the change altered put in the order they had, with what is new last by STEP id. Whether they all are."""
@@ -27873,9 +27884,8 @@ class Touched:
                 self.note_lists(element, index, {x.id() for x in _named_by(value)} if isinstance(value, (tuple, list)) else ())
 
     def store_delete(self, element):
-        for i in self.file.get_inverse(element):  # what names it is written anew without it
-            if i.id():
-                self.touch(i.id())
+        for i in _ids_there(self.file.get_inverse(element)):  # what names it is written anew without it
+            self.touch(i)
         if element.id():
             self.touch(element.id())
             if element.id() not in self.made:
@@ -27913,9 +27923,26 @@ class Touched:
                     for n, v in enumerate(values):
                         if _packed_value(e[n]) != v:
                             e[n] = _unpacked_value(model, v)
+            shared = {i: named for i, (_, _, named, _) in self.was.items() if named}
             for i in sorted(self.made, reverse=True):
-                if i not in self.was and _there(model, i) is not None:
-                    model.remove(model.by_id(i))
+                e = _there(model, i) if i not in self.was else None
+                if e is not None:
+                    if self.known and self.rooted(e.is_a()):
+                        shared.update((x, None) for x in self.known.holders(e[0]) if x not in self.was)
+                    model.remove(e)
+            for i, named in shared.items():  # of two that shared a GlobalId one went, and IfcOpenShell finds neither by it, or the other
+                e, others = model.by_id(i), []
+                while self.named(e) != i if named == i else named is None and self.named(e) == 0:
+                    x = model.by_id(self.named(e) or i)  # it finds the first that is given the GlobalId
+                    guid, x[0] = x[0], "0" * 21 + "_"
+                    if x.id() == i:
+                        x[0] = guid
+                        break
+                    others.append((x, guid))
+                    e[0] = "0" * 21 + "_"
+                    e[0] = guid
+                for x, guid in others:
+                    x[0] = guid
             for e, values in self.head:
                 for n, v in enumerate(values):
                     if e[n] != v:
@@ -27923,7 +27950,7 @@ class Touched:
             model.recalculate_id_counter()
             count = self.count if self.known and not self.known.check else len(model.entity_names())  # what was made is gone, and what was there is there
             as_was = count == self.count and int(model.get_max_id() or 0) == self.top and all(tuple(e) == v for e, v in self.head) and all(
-                e.to_string(True) == row and self.named(e) == named for e, (_, row, named, _) in ((model.by_id(i), was) for i, was in self.was.items()))
+                e.to_string(True) == row and named in (0, self.named(e)) for e, (_, row, named, _) in ((model.by_id(i), was) for i, was in self.was.items()))
             return None if not as_was else "same" if self.in_order() else "like"
         except Exception:
             return None
@@ -63749,14 +63776,15 @@ def _compare_versions(a, b, whole, by_guid, entries, told):
 CHECK_REACH = 20000  # the most instances check_changes tries before it leaves the answer to the whole check
 
 
-def broken_rules(model, ids, base=None, limit=CHECK_REACH, also=()):
+def broken_rules(model, ids, base=None, limit=CHECK_REACH, also=(), files=False):
     """The EXPRESS WHERE rules on a part of a model that IfcOpenShell has open (1.125.0), for a host that knows which instances a change wrote:
     ids their STEP ids; tried with them is what refers to them, as far as the objects they belong to, and the objects a relationship
     among them relates. With base, the model before the change, a rule that was broken there at the same instance is left out. Returns ``{broken: [(rule,
     STEP id)], checked, global_rules, unread}``: global_rules the names of the rules of the file as a whole, which are not tried, and unread (1.126.0)
     the STEP ids of instances whose row IfcOpenShell cannot read whole, such as one with too few arguments, so that their values were not all tried. also
     (1.155.0): the STEP ids of what the written instances name or named, unchanged themselves; their own rules are tried, but not what else refers to
-    them, so that a direction or a placement shared by the whole model does not bring all of it. None
+    them, so that a direction or a placement shared by the whole model does not bring all of it. files (1.170.0): the rules of the file as a whole are
+    tried too, which take a moment in a large model as well; one that is broken has the STEP id None, and global_rules is then empty. None
     where the rules are not at hand or the change reaches more than `limit` instances."""
     rules = _ifc_where_rules(model.schema_identifier)
     if not rules:
@@ -63797,17 +63825,17 @@ def broken_rules(model, ids, base=None, limit=CHECK_REACH, also=()):
                     found[x.id()] = x
                     following.append(x)
         turn = following
-    broken = _ifc_rules_broken(model, rules, list(found.values()), values_of=own, unread=unread)
+    broken = _ifc_rules_broken(model, rules, list(found.values()), values_of=own, files=files, unread=unread)
     if broken and base is not None:
         def held(some):
-            for i in sorted(some):
+            for i in sorted(some - {None}):
                 try:
                     yield base.by_id(i)
                 except RuntimeError:
                     continue
         at = {i for _rule, i in broken}
-        broken -= _ifc_rules_broken(base, rules, list(held(at)), values_of=list(held(at & {e.id() for e in own})), unread=set())
-    return {"broken": sorted(broken), "checked": len(found), "global_rules": sorted(R.__name__ for R in rules["file"]), "unread": sorted(unread)}
+        broken -= _ifc_rules_broken(base, rules, list(held(at)), values_of=list(held(at & {e.id() for e in own})), files=files and None in at, unread=set())
+    return {"broken": sorted(broken, key=lambda x: (x[0], x[1] or 0)), "checked": len(found), "global_rules": [] if files else sorted(R.__name__ for R in rules["file"]), "unread": sorted(unread)}
 
 
 def _step_short(f, rows):

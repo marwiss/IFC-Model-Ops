@@ -64,8 +64,31 @@ def first_difference(a, b):
     return "%r\n  and by what is known\n%r" % (a[max(0, n - 150):n + 250], b[max(0, n - 150):n + 250])
 
 
-def alone(text, ops, given, ids):
+def lists_of(model):
+    """{(STEP id, inverse attribute): the STEP ids it lists} of the whole model."""
+    out = {}
+    for e in model:
+        for a in e.wrapped_data.get_inverse_attribute_names() if hasattr(e, "wrapped_data") else e.get_inverse_attribute_names():
+            if a != "RepresentationsInContext":
+                out[(e.id(), a)] = [x.id() for x in getattr(e, a) or ()]
+    return out
+
+
+def put_in_order(model, lists):
+    """The inverse attributes of the model given the order of lists, where they list the same."""
+    schema = core._ifc_schema(str(model.schema_identifier))
+    for (i, a), now in lists_of(model).items():
+        want = lists.get((i, a), now)
+        if want != now and sorted(want) == sorted(now):
+            of = next(x for x in schema.declaration_by_name(model.by_id(i).is_a()).as_entity().all_inverse_attributes() if x.name() == a)
+            for x in want:
+                core._put_last(model, i, x, of.attribute_reference().name())
+
+
+def alone(text, ops, given, ids, lists=None):
     model = open_text(text)
+    if lists:
+        put_in_order(model, lists)
     cs, refused = changed(model, ops, given)
     return report(cs, refused, ids), timeless(model.to_string())
 
@@ -95,13 +118,11 @@ def follow(model, known, ops, given):
 
 
 def same_order(model, fresh, exact):
-    """Every inverse attribute lists the same in the same order as in the model read anew. A large file is not always read in the order of its
-    STEP ids: without exact, for a model that was carried on, only the lists that were are held to it."""
-    for e in fresh:
-        for a in e.wrapped_data.get_inverse_attribute_names() if hasattr(e, "wrapped_data") else e.get_inverse_attribute_names():
-            if a != "RepresentationsInContext":
-                want, got = ([x.id() for x in getattr(m.by_id(e.id()), a) or ()] for m in (fresh, model))
-                assert want == got or (not exact and want != sorted(want) and sorted(want) == sorted(got)), "%s of %s: %s and %s" % (a, e, want[:20], got[:20])
+    """Every inverse attribute lists the same as in the model read anew, with exact in the same order. Without, for a model that was carried on,
+    in any: IfcOpenShell gives what it reads an order that depends on how many references the whole file has."""
+    want, got = lists_of(fresh), lists_of(model)
+    for key, x in want.items():
+        assert x == got[key] or (not exact and sorted(x) == sorted(got[key])), "%s of #%d: %s and %s" % (key[1], key[0], x[:20], got[key][:20])
 
 
 def same_known(known, model, exact=False):
@@ -127,10 +148,13 @@ def both(text, ops, given=None, n=1, model=None, known=None, after=False):
     if fresh:
         model = open_text(text)
         known = core.Known(model)
+    lists = lists_of(model) if not fresh and len(text) < 400_000 else None
     touched, cs, refused = follow(model, known, ops, given)
     ids = sorted(touched.old | touched.made)
     got = report(cs, refused, ids), timeless(model.to_string())
     want = alone(text, ops, given, ids)
+    if got != want and lists and alone(text, ops, given, ids, lists) == got:
+        want, BothWays.orders = got, BothWays.orders + 1  # the same but for the order that IfcOpenShell read the file in
     if got != want:
         if alone(text, ops, given, ids) != want:
             return {"outcome": "not the same twice by the model alone", "refused": refused, "model": None, "known": None, "text": text}
@@ -152,7 +176,8 @@ def both(text, ops, given=None, n=1, model=None, known=None, after=False):
             if given.get("defer"):
                 left = written(text, ops, given)
                 assert rows(timeless(left)) == rows(timeless(model.to_string())), "carried on, the model is not the file written: %s" % first_difference(rows(timeless(left)), rows(timeless(model.to_string())))
-            if after:  # and the same steps once more on the model carried on, against the file read anew
+            if after and not given.get("libraries"):  # and the same steps once more on the model carried on, against the file read anew
+                # (not from the same open library: IfcOpenShell gives what it took from it before)
                 both(model.to_string(), ops, {**given, "changeset_id": "%s after" % given["changeset_id"][:190]}, model=model, known=known, after=False)
                 return {"outcome": "taken back: same", "refused": None, "model": None, "known": None, "text": model.to_string()}
     return {"outcome": "taken back: %s" % back, "refused": refused, "model": model if back == "same" else None, "known": known if back == "same" else None,
@@ -161,7 +186,7 @@ def both(text, ops, given=None, n=1, model=None, known=None, after=False):
 
 class BothWays(PLAIN):
     """The change set of the suite, whose every apply is first tried both ways on a copy of its model."""
-    n = 0
+    n = orders = 0
     folder = None
 
     def __init__(self, model, *args, **given):
@@ -180,6 +205,8 @@ class BothWays(PLAIN):
             BothWays.n += 1
             got = both(text, ops, self._given, BothWays.n, after=True)
             names = sorted({str(op.get("tool")) for op in ops if isinstance(op, dict)})
+            if BothWays.orders:
+                got["outcome"], BothWays.orders = got["outcome"] + ", with the order of the file", 0
             with open(os.path.join(self.folder, "%d.jsonl" % os.getpid()), "a", encoding="utf-8") as f:
                 f.write(json.dumps([names, got["outcome"], got["refused"] is not None, self.m.schema]) + "\n")
         return super().apply(ops)
@@ -207,7 +234,7 @@ def main(folder):
     print("%d applies tried both ways; %s; by schema %s" % (n, outcomes, schemas))
     missing = [x for x in operations if x not in tried]
     print("%d of %d operations applied; not: %s" % (len(operations) - len(missing), len(operations), ", ".join(missing) or "none"))
-    unproved = [x for x in operations if x in tried and "taken back: same" not in tried[x]]
+    unproved = [x for x in operations if x in tried and not any(o.startswith("taken back: same") for o in tried[x])]
     print("applied but never taken back to the very same model: %s" % (", ".join(unproved) or "none"))
     print("applied: %s" % ",".join(x for x in operations if x in tried))
     return 0

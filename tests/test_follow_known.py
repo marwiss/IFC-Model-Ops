@@ -134,6 +134,16 @@ class FollowKnown(unittest.TestCase):
         core.Touched(model, known)
         self.assertIn("not told", ChangeSet(model, known=known, touched=touched).known_fault)
 
+    def test_one_made_with_a_globalid_that_is_there_already(self):
+        model, there = base("IFC4")
+        for of in ("A", "B"):  # one that the change touches too, and one that it leaves
+            known, touched = know(model)
+            model.by_id(there["A"][0]).Name = "Another"
+            model.create_entity("IfcWall", GlobalId=there[of][1])
+            touched.let_go()
+            self.assertEqual(touched.back(), "same")
+            self.assertEqual(model.by_guid(there[of][1]).id(), there[of][0])
+
     def test_what_the_text_of_the_file_tells(self):
         import tempfile
         for schema in SCHEMAS:
@@ -198,6 +208,51 @@ class FollowKnown(unittest.TestCase):
                 continue
             both_ways.carry(cs, touched, known)
         self.assertIsNone(known.fault())
+
+    def test_the_rules_near_a_change_are_those_of_the_whole_file(self):
+        """broken_rules(files=True) on what a change wrote and named finds what the rules find in the whole file, in changes made at random."""
+        import random
+        rnd = random.Random(20)
+        model, _ = base("IFC4X3_ADD2")
+        rules, known = core._ifc_where_rules(model.schema_identifier), core.Known(model)
+
+        def whole():
+            every = list(model)
+            return core._ifc_rules_broken(model, rules, every, values_of=every, files=True, unread=set())
+
+        def named(values, out):
+            for v in values:
+                if isinstance(v, tuple) and v:
+                    out.add(v[1]) if v[0] == "#" else named(v, out)
+            return out
+        had, kinds, breaking, files = whole(), {}, 0, 0
+        for e in model:
+            kinds.setdefault(e.is_a(), []).append(e.id())
+        for n in range(150):
+            touched = core.Touched(model, known)
+            e = model.by_id(rnd.choice(kinds["IfcProject" if n % 15 == 0 else rnd.choice(sorted(kinds))]))
+            try:
+                k = rnd.randrange(len(e))
+                v = e[k]
+                if n % 15 == 0:
+                    model.create_entity("IfcProject", "%022d" % n, Name="Another")
+                elif rnd.random() < 0.2:
+                    model.remove(e)
+                else:
+                    e[k] = v[:-1] if isinstance(v, tuple) else -v if isinstance(v, float) else None if hasattr(v, "is_a") else "x"
+            except Exception:
+                pass  # not every value can be written
+            touched.let_go()
+            there = [i for i in touched.old | touched.made if core._there(model, i) is not None]
+            also = named([core._packed_value(x) for i in there for x in model.by_id(i)], named([v for was in touched.was.values() for v in was[0]], set()))
+            new = whole() - had
+            got = core.broken_rules(model, there, also=[i for i in also if core._there(model, i) is not None], files=True)
+            self.assertEqual(set(got["broken"]) - had, new)
+            self.assertEqual(got["global_rules"], [])
+            breaking, files = breaking + bool(new), files + any(i is None for _, i in new)
+            self.assertEqual(touched.back(), "same")
+        self.assertGreater(breaking, 20)
+        self.assertGreater(files, 5)
 
 
 if __name__ == "__main__":
