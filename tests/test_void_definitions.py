@@ -52,7 +52,16 @@ class VoidDefinitionsTest(unittest.TestCase):
                 self.assertFalse([n for n in cs.notes if "could not be made" in n], cs.notes)
                 sets = self.sets(model, "A2", rel)
                 self.assertEqual(sets["Pset_WallCommon"]["FireRating"], "EI60")
+                # What is said of a wall leaves its form alone, and so no quantities are written (1.171.0); another form of it has them written.
+                self.assertFalse([n for n in sets if n.startswith("Qto_")], sorted(sets))
+                self.assertEqual(model.by_type("IfcElementQuantity"), ())
+                cs = core.ChangeSet(model)
+                cs.apply([{"tool": "edit_element", "id": a, "height": 2.4}])
+                self.assertFalse([n for n in cs.notes if "could not be made" in n], cs.notes)
+                sets = self.sets(model, "A2", rel)
                 self.assertAlmostEqual(sets["Qto_WallBaseQuantities"]["Length"], 6)
+                self.assertAlmostEqual(sets["Qto_WallBaseQuantities"]["Height"], 2.4)
+                self.assertEqual(sets["Pset_WallCommon"]["FireRating"], "EI60")
                 self.assertEqual({x.Name for x in model.by_id(rel).RelatedObjects}, {"A2", "B"})
                 self.assertIsNone(model.by_id(rel).RelatingPropertyDefinition)
 
