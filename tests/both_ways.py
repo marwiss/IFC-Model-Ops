@@ -94,39 +94,62 @@ def alone(text, ops, given, ids, lists=None):
     return report(cs, refused, ids), timeless(model.to_string())
 
 
-class Twin:
-    """Another process, with other hashes of texts, that applies the same change set by the model alone."""
-    process = None
+class Aside:
+    """A process of its own that does what is asked of it, a function of this file by name. It is let go when it has been given MOST_GIVEN
+    characters of models, since IfcOpenShell keeps some of every model that is read for as long as its process lives."""
+    MOST_GIVEN = 10_000_000
 
-    @classmethod
-    def alone(cls, text, ops, given, ids):
+    def __init__(self, seed=None):
+        self.seed, self.process, self.given = seed, None, 0
+
+    def ask(self, name, text, *args):
         import pickle
         import subprocess
-        if cls.process is None:
-            seed = "2" if os.environ.get("PYTHONHASHSEED") == "1" else "1"
-            cls.process = subprocess.Popen([sys.executable, os.path.abspath(__file__), "--twin"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                           env={**os.environ, "PYTHONHASHSEED": seed, "PYTHONIOENCODING": "utf-8"})
-        pickle.dump((text, ops, given, ids), cls.process.stdin)
-        cls.process.stdin.flush()
-        return pickle.load(cls.process.stdout)
+        if self.process is not None and self.given > self.MOST_GIVEN:
+            self.end()
+        if self.process is None:
+            env = {**os.environ, **({"PYTHONHASHSEED": self.seed} if self.seed else {})}
+            self.process, self.given = subprocess.Popen([sys.executable, os.path.abspath(__file__), "--aside"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env), 0
+        self.given += len(text)
+        pickle.dump((name, text, args), self.process.stdin)
+        self.process.stdin.flush()
+        fault, answer = pickle.load(self.process.stdout)
+        if fault:
+            raise AssertionError(fault)
+        return answer
+
+    def end(self):
+        self.process.stdin.close()
+        self.process.wait()
+        self.process.stdout.close()
+        self.process = None
 
     @staticmethod
     def serve():
         import pickle
+        import traceback
         out, sys.stdout = sys.stdout.buffer, sys.stderr
         while True:
             try:
-                asked = pickle.load(sys.stdin.buffer)
+                name, text, args = pickle.load(sys.stdin.buffer)
             except EOFError:
                 return 0
-            pickle.dump(alone(*asked), out)
+            try:
+                answer = None, globals()[name](text, *args)
+            except Exception as exc:
+                answer = str(exc) if isinstance(exc, AssertionError) else traceback.format_exc(), None
+            pickle.dump(answer, out)
             out.flush()
+
+
+TWIN = Aside("2" if os.environ.get("PYTHONHASHSEED") == "1" else "1")  # with other hashes of texts than this process
+HELPER = Aside()
 
 
 def same_twice(text, ops, given, ids, want):
     """Fails when the change set gives another report or file the second time, by the model alone. An open library cannot be sent to
     another process, so that one is applied again in this."""
-    again = alone(text, ops, given, ids) if given.get("libraries") else Twin.alone(text, ops, given, ids)
+    again = alone(text, ops, given, ids) if given.get("libraries") else TWIN.ask("alone", text, ops, given, ids)
     if again != want:
         k = 0 if again[0] != want[0] else 1
         raise AssertionError("the %s is not the same twice by the model alone: %s" % (("report", "file")[k], first_difference(want[k], again[k])))
@@ -223,6 +246,13 @@ def both(text, ops, given=None, n=1, model=None, known=None, after=False):
             "text": text if refused is not None else model.to_string() if back == "same" else written(text, ops, given)}
 
 
+def tried(text, ops, given, n):
+    """What both says, for another process: (outcome, whether it was refused)."""
+    got = both(text, ops, given, n, after=True)
+    orders, BothWays.orders = BothWays.orders, 0
+    return got["outcome"] + (", with the order of the file" if orders else ""), got["refused"] is not None
+
+
 class BothWays(PLAIN):
     """The change set of the suite, whose every apply is first tried both ways on a copy of its model."""
     n = orders = 0
@@ -242,12 +272,12 @@ class BothWays(PLAIN):
             except Exception:
                 return super().apply(ops)
             BothWays.n += 1
-            got = both(text, ops, self._given, BothWays.n, after=True)
+            # An open library cannot be sent to another process.
+            asked = text, ops, self._given, BothWays.n
+            outcome, refused = tried(*asked) if self._given.get("libraries") else HELPER.ask("tried", *asked)
             names = sorted({str(op.get("tool")) for op in ops if isinstance(op, dict)})
-            if BothWays.orders:
-                got["outcome"], BothWays.orders = got["outcome"] + ", with the order of the file", 0
             with open(os.path.join(self.folder, "%d.jsonl" % os.getpid()), "a", encoding="utf-8") as f:
-                f.write(json.dumps([names, got["outcome"], got["refused"] is not None, self.m.schema]) + "\n")
+                f.write(json.dumps([names, outcome, refused, self.m.schema]) + "\n")
         return super().apply(ops)
 
 
@@ -280,4 +310,4 @@ def main(folder):
 
 
 if __name__ == "__main__":
-    sys.exit(Twin.serve() if sys.argv[1] == "--twin" else main(sys.argv[1]))
+    sys.exit(Aside.serve() if sys.argv[1] == "--aside" else main(sys.argv[1]))

@@ -68,7 +68,7 @@ jobs:
       - name: Install IfcOpenShell and pytest
         run: |
           python3 -m venv .venv
-          .venv/bin/pip install -q "ifcopenshell==0.9.0.post1" pytest pytest-xdist
+          .venv/bin/pip install -q "ifcopenshell==0.9.0.post1" "ifc5d==0.9.0" pytest pytest-xdist
       - name: By the model alone and by what is known of it (tests/both_ways.py)
         env:
           PART: ${{ matrix.part }}
@@ -78,7 +78,7 @@ jobs:
           (while sleep 3; do awk '/MemAvailable/ {print int($2 / 1024)}' /proc/meminfo; done > "$RUNNER_TEMP/left") & watch=$!
           for file in $files; do
             echo "$file"
-            FOLLOW_KNOWN="$RUNNER_TEMP/both" .venv/bin/python -m pytest -q -n auto "$file" || failed=1
+            FOLLOW_KNOWN="$RUNNER_TEMP/both" .venv/bin/python -m pytest -q -n auto "$file" || [ $? = 5 ] || failed=1  # 5: a file whose tests are all skipped
             echo "at least $(sort -n "$RUNNER_TEMP/left" | head -1) MB left so far"
           done
           kill $watch
