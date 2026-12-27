@@ -131,3 +131,12 @@ What each version of ifc-model-ops brought, the latest last. Notes of earlier ve
 - **The same file each time** (1.170.0): a change set with an id gives the walls' joins the same GlobalIds each time it is applied, also where one step made a join and a later one undid it.
   In 1.156.3 to 1.169.0 such a join (IfcRelConnectsPathElements) got a GlobalId at random, so that a proposal and its approval gave different files. The files were sound: the joins were of the
   same walls, in the same way, each with a GlobalId of its own.
+- **A step writes what it was asked for** (1.171.0): a step that leaves the form alone, such as a name, a property, a material, a classification, a status, a document or another storey, is not followed
+  by anything else. Before, the work after the steps went by everything a change set had touched: a renamed wall got a Qto_ set, a classified roof slab or a door got IsExternal, a room got its boundaries
+  anew, and the plan symbol of a named door was drawn again. The base quantities, IsExternal, the space boundaries, the casings and the plan symbols follow the elements that were made or whose form or place
+  a step changed. What `set_properties` says of IsExternal stands; it was written over from the storey's topology. A new material leaves the quantities as they are: the core writes no weight, and one the file
+  has is to be written anew by who wrote it. An interference that says that a frame lies within a wall changes the wall's net volume, which is written. An IfcRelDefinesByTemplate that had no property set in the file is left. `compute_quantities` and `compute_space_boundaries` write what was left out, when it is wanted.
+- **A new material for an IfcWallStandardCase** (1.171.0): `assign` gives an element of a StandardCase class its material as one layer, as thick as those it had together, or as the profiles it had, in
+  a usage that lies as before. Before it got the material alone, which the schema does not allow for those classes (HasMaterialLayerSetUsage). Its type keeps its layers.
+- **A type keeps its form when its wall gets another** (1.171.0): ArchiCAD writes a wall's shape once, as the wall's own and as its type's (IfcRepresentationMap). An element that shares its shape so gets one of its own,
+  with its styles and layers, before a step changes it. Before, a new height or another join of the wall changed the type too, and so everything else drawn by it.

@@ -44,7 +44,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.170.0"
+__version__ = "1.171.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -9717,6 +9717,11 @@ class _WallPieces:
         that is not to be demolished."""
         new = next((p for p in self.pieces_in(opening) if self.standing(p) == "NEW"), None)
         return new if new is not None and all(self.standing(d) == "DEMOLISH" for d in self.doors_in(opening)) else None
+
+    def closed_openings(self):
+        """{STEP id: that of the new piece of wall that closes it in the finished house, or None} of the openings with a piece of wall in them (closing)."""
+        found = [(p.FillsVoids[0].RelatingOpeningElement, p) for p in self.whole_pieces() if p.FillsVoids]
+        return {o.id(): getattr(self.closing(o), "id", lambda: None)() for o, _p in found}
 
     def whole_pieces(self):
         """The pieces of wall in the model's openings: read once, and then with those the steps make."""
@@ -25305,7 +25310,7 @@ class _PlanSymbols:
         where there was one of plan_symbol's form, on the door itself or on its type."""
         import ifcopenshell.util.element as el
         types = {}
-        for i in dict.fromkeys([r["id"] for r in self.created] + list(self.changed)):
+        for i in self.formed():
             try:
                 e = self.m.by_id(i)
             except Exception:
@@ -29416,6 +29421,10 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         self.second_level = set()  # ids of spaces compute_space_boundaries gives second-level boundaries at the end of the change set
         self.rebounded = set()  # ids of the spaces whose first-level boundaries were written anew
         self.measured = set()  # ids of elements whose only change is their base quantities (compute_quantities); see reshaped
+        self.same_form = set()  # ids of elements that only steps which leave the form alone changed (leaves_form, 1.171.0)
+        self.bare_links = set()  # ids of the IfcRelDefinesByTemplate that had no property set before the change set
+        self.closed_anew = set()  # ids of openings that a status closed with a piece of wall, or opened: another thing bounds the room there (1.171.0)
+        self._keeps = False  # whether the step at work leaves the form alone
         self._hands = {}  # door and window type id -> its type of the other hand, made once (hand_type, 1.36.0)
         self.undone = {}  # frozenset of two walls' ids -> what their joins were that a change of the walls undid (keep_join)
         self.moved_above = {}  # id of a roof or slab that moved: its walls as they were, for follow_moved
@@ -29870,11 +29879,32 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
 
     def touch(self, e):
         self._step_touched.add(e.id())
-        self.measured.discard(e.id())  # changed by a step that is not only measuring
+        if not self._keeps:
+            self.same_form.discard(e.id())
+            self.measured.discard(e.id())  # changed by a step that is not only measuring
+        elif e.id() not in self.changed and not self.created.of(e.id()):
+            self.same_form.add(e.id())
         self.asked_rooms.pop(e.id(), None)
         if self.created.of(e.id()):
             return
         self.changed[e.id()] = self.record(e, self.container(e))
+
+    # The operations that write what is said of an element and never its form or its place (1.171.0). One that is not named here is taken to change the form.
+    LEAVES_FORM = frozenset((
+        "set_attributes", "set_properties", "define_pset_template", "set_quantities", "remove_psets", "remove_properties", "add_classification", "set_classification",
+        "remove_classification", "assign", "set_material", "set_material_style", "set_face_style", "assign_layer", "edit_layer", "remove_layer", "set_document", "set_library",
+        "set_library_information", "set_group", "set_group_parent", "create_group", "set_asset", "assign_actor", "assign_resource", "assign_objective", "set_approval",
+        "set_status", "create_phase", "assign_phase", "remove_phase", "set_reference_designation", "set_responsible_party", "set_service_life", "set_performance_history",
+        "reference_elements", "relate_interference", "tidy_owner_history", "tidy_relations", "adopt_guids", "renew_guids"))
+    LEAVES_FORM_ATTRIBUTES = frozenset(("Name", "Description", "LongName", "ObjectType", "ElementType", "Tag"))
+
+    def leaves_form(self, name, op):
+        """Whether an operation leaves the form of what it changes alone, so that neither base quantities nor joins, room boundaries and IsExternal
+        have anything to follow (F624 a, 1.171.0)."""
+        if name == "set_entity_attributes":
+            given = op.get("attributes")
+            return isinstance(given, dict) and set(given) <= self.LEAVES_FORM_ATTRIBUTES
+        return name in self.LEAVES_FORM
 
     # -- the right class (decision B-57.2): every class and enumeration value an operation sets is checked against the schema
     def schema_def(self):
@@ -32215,7 +32245,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         if not everywhere:
             return
         spaces, changed = {}, []
-        for into, ids in ((spaces, sorted(self.unbounded)), (changed, self.reshaped())):
+        for into, ids in ((spaces, sorted(self.unbounded)), (changed, self.reshaped() + sorted(self.closed_anew))):
             for i in ids:
                 try:
                     e = self.m.by_id(i)
@@ -33417,14 +33447,37 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             if material:
                 mat = self.named_material(str(material), category)  # the file's material of the name, or a new one
                 for target in [e] + [p for p in self.stair_parts(e) + self.stringers_of(e) if p.id() not in own]:
+                    usage = self.standard_usage(target, mat)
                     try:
                         ifcopenshell.api.material.unassign_material(self.m, products=[target])
                     except Exception:
                         pass
-                    ifcopenshell.api.material.assign_material(self.m, products=[target], type="IfcMaterial", material=mat)
+                    if usage is None:
+                        ifcopenshell.api.material.assign_material(self.m, products=[target], type="IfcMaterial", material=mat)
+                    else:
+                        self.associate(target, usage)
                     if target is not e:
                         self.touch(target)
             self.touch(e)
+
+    def standard_usage(self, e, material):
+        """The usage that gives an element of a StandardCase class, which IFC lets have no other kind of material, a new material (1.171.0): one layer as
+        thick as those it had together, or the profiles it had, all of the material, and lying as before. A set of its own is made, since what it had
+        may be its type's. None for an element of another class, or without a usage from before."""
+        own = next((r.RelatingMaterial for r in (getattr(e, "HasAssociations", None) or ()) if r.is_a("IfcRelAssociatesMaterial") and r.RelatingMaterial is not None
+                    and r.RelatingMaterial.is_a() in ("IfcMaterialLayerSetUsage", "IfcMaterialProfileSetUsage", "IfcMaterialProfileSetUsageTapering")), None)
+        if own is None or not e.is_a().endswith("StandardCase"):
+            return None
+        if own.is_a("IfcMaterialLayerSetUsage"):
+            thick = sum(float(x.LayerThickness or 0.0) for x in own.ForLayerSet.MaterialLayers or ())
+            made = self.m.create_entity("IfcMaterialLayerSet", MaterialLayers=[self.m.create_entity("IfcMaterialLayer", Material=material, LayerThickness=thick)])
+            return self.m.create_entity("IfcMaterialLayerSetUsage", made, *list(own)[1:])
+
+        def of(profiles):
+            made = [self.m.create_entity(p.is_a(), *[material if k == "Material" else v for k, v in p.get_info(recursive=False).items() if k not in ("id", "type")])
+                    for p in profiles.MaterialProfiles or ()]
+            return self.m.create_entity("IfcMaterialProfileSet", MaterialProfiles=made, CompositeProfile=profiles.CompositeProfile)
+        return self.m.create_entity(own.is_a(), *[of(v) if hasattr(v, "is_a") and v.is_a("IfcMaterialProfileSet") else v for v in own])
 
     def assign_holder(self, op):
         """assign's container (P-111): a spatial element that IFC lets contain elements, by its name (a storey also as
@@ -34642,10 +34695,10 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
 
     def shape_shared(self, shape):
         """Whether another object draws itself with this shape too, or with a representation, an item, a profile or a placement of it: as a
-        file is where what is alike has been written once. A profile that a material profile set holds is meant to be shared, and points
+        file is where what is alike has been written once, or its type's map shows the element's own representation (1.171.0), as ArchiCAD writes it. A profile that a material profile set holds is meant to be shared, and points
         and directions are never changed under another user (set_point, set_direction)."""
         reps = list(shape.Representations or ())
-        if len(getattr(shape, "ShapeOfProduct", None) or ()) > 1 or any(len(getattr(r, "OfProductRepresentation", None) or ()) > 1 for r in reps):
+        if len(getattr(shape, "ShapeOfProduct", None) or ()) > 1 or any(len(getattr(r, "OfProductRepresentation", None) or ()) > 1 or getattr(r, "RepresentationMap", None) for r in reps):
             return True
         own, left = {}, [i for r in reps for i in r.Items or ()]
         while left:
@@ -34693,7 +34746,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         reps = list(old.Representations)
         self.m.remove(old)
         for r in reps:
-            if not getattr(r, "OfProductRepresentation", None):
+            if not getattr(r, "OfProductRepresentation", None) and not getattr(r, "RepresentationMap", None):
                 ifcopenshell.api.geometry.remove_representation(self.m, representation=r)
 
     def own_shapes(self, e):
@@ -45144,6 +45197,8 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         order = op.get("implied_order")
         if order not in (None, True, False):
             raise DataspatiumError("implied_order must be true, false or null")
+        if any(x.is_a("IfcWall") and y.is_a("IfcElementAssembly") for x, y in ((a, b), (b, a))):
+            self._keeps = False  # a wall counts without its frame, which the relationship alone says is its (without_frames)
         between = [r for r in self.interferences(a) if b in (r.RelatingElement, r.RelatedElement)]
         same = [r for r in between if _ifc_text(r.InterferenceType) == (kind or "")]
         if op.get("remove") is True:
@@ -51245,11 +51300,11 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
 
     def drop_template_links(self):
         """An IfcRelDefinesByTemplate left without property sets (their elements deleted or their sets removed) goes, since IFC
-        requires one set at least (1.30.0)."""
+        requires one set at least (1.30.0). One that was so before is the file's own fault, and stays (1.171.0)."""
         if self.m.schema == "IFC2X3":
             return
         for rel in list(self.m.by_type("IfcRelDefinesByTemplate")):
-            if not rel.RelatedPropertySets:
+            if not rel.RelatedPropertySets and rel.id() not in self.bare_links:
                 self.m.remove(rel)
 
     def finish_properties(self):
@@ -51595,8 +51650,8 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         MethodOfMeasurement BaseQuantities (add_qto): a set the element has of its own is updated, one it shares is left alone. Each
         quantity has the name in IfcOpenShell's template for the file's schema (IFC4X3 spells the wall's footprint areas
         GrossFootPrintArea and NetFootPrintArea), and one the template lacks is left out; IFC2X3 has no templates and gets IFC4's
-        names. An element of another form gets none."""
-        todo = list(dict.fromkeys([r["id"] for r in self.created] + list(self.changed)))
+        names. An element of another form gets none, and so does one whose form no step has changed (leaves_form, 1.171.0)."""
+        todo = self.formed()
         for i in todo:
             try:
                 e = self.m.by_id(i)
@@ -51958,7 +52013,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
                         self.edit_qto(qto=written, properties=rest)
             done += wrote
             if wrote or gone:
-                only = e.id() not in self.changed and not self.created.of(e.id())
+                only = (e.id() not in self.changed or e.id() in self.same_form or e.id() in self.measured) and not self.created.of(e.id())
                 self.touch(e)
                 if only:
                     self.measured.add(e.id())
@@ -53096,8 +53151,12 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
 
     def reshaped(self):
         """The ids of what the change set created or changed, without the elements whose only change is their base quantities
-        (compute_quantities), which neither bound spaces anew nor take IsExternal from the topology."""
-        return [i for i in dict.fromkeys([r["id"] for r in self.created] + list(self.changed)) if i not in self.measured]
+        (compute_quantities) or what is said of them (leaves_form, 1.171.0), which neither bound spaces anew nor take IsExternal from the topology."""
+        return [i for i in self.formed() if i not in self.measured]
+
+    def formed(self):
+        """The ids of what the change set created or gave another form or place: what the work after the steps goes by (leaves_form, 1.171.0)."""
+        return [i for i in dict.fromkeys([r["id"] for r in self.created] + list(self.changed)) if i not in self.same_form]
 
     def write_external(self):
         """IsExternal at the end of apply. The walls the change set created or changed are external when they run along the outer
@@ -54681,6 +54740,8 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         self._settled = None
         previous = self.owner_settings()
         void = self.take_void_definitions()
+        if self.m.schema != "IFC2X3":
+            self.bare_links = {r.id() for r in self.m.by_type("IfcRelDefinesByTemplate") if not r.RelatedPropertySets}
         try:
             self.apply_all(ops)
             if ops and not self._unit_named and self.project_unit("LENGTHUNIT") is None:
@@ -54929,8 +54990,12 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
                 with self.deriving(self.steps_done + 1), self.ordering():
                     self._now = self.steps_done + 1
                     given = self.checked_fields(self.as_named(op), name)
-                    before, pieces = self.ports_sized(self.step_segments(name, given)), self.pieces_now()
+                    self._keeps = self.leaves_form(name, given)
+                    before, pieces = self.ports_sized(self.step_segments(name, given)), {} if self._keeps else self.pieces_now()
+                    closed = self.closed_openings() if self._keeps else {}
                     fn(given)
+                    if closed:
+                        self.closed_anew.update(i for i, by in self.closed_openings().items() if closed.get(i) != by)
                     if pieces:
                         self.pieces_anew(pieces)
                     if before:
@@ -54943,7 +55008,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             except Exception as exc:
                 raise DataspatiumError("step %d (%s): %s: %s" % (i + 1, name, type(exc).__name__, exc))
             finally:
-                self._now = None
+                self._now, self._keeps = None, False
             self.steps_done += 1
             self.step_log.append(self.step_record(mark, self.steps_done, name))
 
