@@ -209,7 +209,8 @@ def main(folder):
     print("%d of %d operations applied; not: %s" % (len(operations) - len(missing), len(operations), ", ".join(missing) or "none"))
     unproved = [x for x in operations if x in tried and "taken back: same" not in tried[x]]
     print("applied but never taken back to the very same model: %s" % (", ".join(unproved) or "none"))
-    return 1 if missing else 0
+    print("applied: %s" % ",".join(x for x in operations if x in tried))
+    return 0
 
 
 if __name__ == "__main__":

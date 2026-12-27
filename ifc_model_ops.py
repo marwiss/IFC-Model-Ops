@@ -27584,7 +27584,7 @@ def _there(model, i):
         return None
 
 
-_INVERSES = {}  # (schema, the class that refers, the attribute's place, the class referred to or None for any) -> the inverse attributes it is listed in
+_INVERSES = {}  # (schema, the class that refers, the attribute's place, the class referred to or None for any) -> the inverse attributes it is listed in; schema -> them all
 
 
 def _inverse_names(schema, cls, place, target=None):
@@ -27593,13 +27593,22 @@ def _inverse_names(schema, cls, place, target=None):
     key = (schema, cls, place, target)
     if key not in _INVERSES:
         d = _ifc_schema(schema)
-        whole = x = d.declaration_by_name(cls).as_entity()
-        up, name = set(), whole.attribute_by_index(place).name()
-        while x is not None:
-            up.add(x.name())
-            x = x.supertype()
-        _INVERSES[key] = tuple(sorted({i.name() for t in ([d.declaration_by_name(target).as_entity()] if target else d.entities()) for i in t.all_inverse_attributes()
-                                       if i.attribute_reference().name() == name and i.entity_reference().name() in up and i.bound2() != 1 and i.name() != "RepresentationsInContext"}))
+        if schema not in _INVERSES:  # what each inverse attribute of the schema is the inverse of
+            _INVERSES[schema] = {}
+            for t in d.entities():
+                for i in t.inverse_attributes():
+                    if i.bound2() != 1 and i.name() != "RepresentationsInContext":
+                        _INVERSES[schema].setdefault(i.attribute_reference().name(), []).append((i.entity_reference().name(), t.name(), i.name()))
+
+        def line(name):
+            x, out = d.declaration_by_name(name).as_entity(), set()
+            while x is not None:
+                out.add(x.name())
+                x = x.supertype()
+            return out
+        there = _INVERSES[schema].get(d.declaration_by_name(cls).as_entity().attribute_by_index(place).name(), ())
+        froms, tos = (line(cls), line(target) if target else None) if there else ((), None)
+        _INVERSES[key] = tuple(sorted({n for e, t, n in there if e in froms and (tos is None or t in tos)}))
     return _INVERSES[key]
 
 
@@ -38438,6 +38447,8 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         loose, self._loose = self._loose, None
         i = loose.rfind(1) if loose else -1
         while i >= 0:
+            if self.touched is not None:
+                self.touched.touch(i)
             self.m.remove(self.m.by_id(i))
             i = loose.rfind(1, 0, i)
         self.m.recalculate_id_counter()
@@ -56565,6 +56576,17 @@ def _ifc_where_rules(schema_identifier):
                 source = fh.read()
             scope = {}
             exec(compile(source, "%s.py" % key, "exec"), scope)
+            whole, kinds = scope.get("typeof"), {}  # the classes of a class are the same for all its instances, and half the time of the rules (1.170.0)
+
+            def typeof(inst):
+                if not hasattr(inst, "is_a") or not inst:
+                    return whole(inst)
+                cls = inst.is_a(True)
+                if cls not in kinds:
+                    kinds[cls] = frozenset(whole(inst))
+                return scope["express_set"](kinds[cls])
+            if whole is not None and "express_set" in scope:
+                scope["typeof"] = typeof
             rules = [r for r in scope.values() if isinstance(r, type) and hasattr(r, "SCOPE")]
             S = w.schema_by_name(key)
             subtypes = {}
