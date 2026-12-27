@@ -27642,15 +27642,20 @@ class Known:
     and says so in ChangeSet.known_fault.
 
     count (instances), top (the highest STEP id), void (the relationships whose property set is missing), unowned (whether an IFC2X3 file
-    has rooted objects without an owner history) and, by holders(), who has a GlobalId. The GlobalIds are kept as 8 bytes each."""
+    has rooted objects without an owner history) and, by holders(), who has a GlobalId. The GlobalIds are kept as 8 bytes each. path: the file the model was opened from, unchanged since; what it says is then read
+    out of its text, which is many times faster than asking the model for each GlobalId, where every row can be told."""
 
-    def __init__(self, model, check=False):
+    def __init__(self, model, check=False, path=None):
         self.file, self.check = model, bool(check)
         self.count, self.top = len(model.entity_names()), int(model.get_max_id() or 0)
-        self.guids = self.read_guids(model)
+        told = self.told_by(path) if path is not None else None
         self.over = {}  # {STEP id: its GlobalId now, or None} of what advance() was told of; the packed numbers say nothing of these
         self.more = {}  # {GlobalId: the STEP ids of them that have it}
-        self.void = {r.id() for r in model.by_type("IfcRelDefinesByProperties") if r.RelatingPropertyDefinition is None}
+        if told is not None:
+            self.guids, self.void = told
+        else:
+            self.guids = self.read_guids(model)
+            self.void = {r.id() for r in model.by_type("IfcRelDefinesByProperties") if r.RelatingPropertyDefinition is None}
         self.unowned = model.schema == "IFC2X3" and any(e.OwnerHistory is None for e in model.by_type("IfcRoot"))
 
     @staticmethod
@@ -27660,6 +27665,52 @@ class Known:
     def read_guids(self, model):
         import array
         return array.array("Q", sorted(self.packed(e[0], e.id()) for e in model.by_type("IfcRoot")))
+
+    BLOCK = 1 << 23
+
+    def told_by(self, path):
+        """(guids, void) out of the file's text, or None when its rows cannot all be told: every rooted object of the model must have been found with
+        a GlobalId of 22 characters first in a row of its own, and every relationship to a property set with that set last."""
+        import array
+        import re
+        first = re.compile(rb"\n#(\d+)[ ]?=[ ]?(IFC[A-Z0-9]+)[ ]?\([ ]?'([0-9A-Za-z_$]{22})'")
+        last = re.compile(rb"=[ ]?IFCRELDEFINESBYPROPERTIES[^\r\n]*,[ ]?#(\d+)[ ]?\)[ ]?;")  # in the order of the rows that `first` finds
+        schema, rooted = _ifc_schema(str(self.file.schema_identifier)), {}
+
+        def is_rooted(cls):
+            try:
+                d = schema.declaration_by_name(cls.decode()).as_entity()
+            except Exception:
+                return False
+            while d is not None and d.name() != "IfcRoot":
+                d = d.supertype()
+            return d is not None
+        found, there, links, sets = array.array("Q"), set(), [], []
+        try:
+            with open(path, "rb") as f:
+                rest = b""
+                while True:
+                    more = f.read(self.BLOCK)
+                    data = rest + more
+                    cut = max(data.rfind(b"\n#"), 0) if more else len(data)
+                    data, rest = data[:cut], data[cut:]
+                    for i, cls, guid in first.findall(data):
+                        if cls not in rooted:
+                            rooted[cls] = is_rooted(cls)
+                        if rooted[cls]:
+                            there.add(int(i))
+                            found.append(self.packed(guid.decode(), int(i)))
+                            if cls == b"IFCRELDEFINESBYPROPERTIES":
+                                links.append(int(i))
+                    sets.extend(map(int, last.findall(data)))
+                    if not more:
+                        break
+        except (OSError, ValueError, OverflowError):
+            return None
+        if len(there) != len(found) or len(found) != len(self.file.by_type("IfcRoot")) or len(sets) != len(links) or len(links) != len(self.file.by_type("IfcRelDefinesByProperties")):
+            return None
+        asked = (self.file.by_id(i) for i, to in zip(links, sets) if to not in there)
+        return array.array("Q", sorted(found)), {r.id() for r in asked if r.RelatingPropertyDefinition is None}
 
     def holders(self, guid):
         """The STEP ids of the rooted objects that had the GlobalId, as the model was before what a change set going on has done, or may

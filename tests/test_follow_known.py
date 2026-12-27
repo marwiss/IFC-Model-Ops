@@ -134,6 +134,27 @@ class FollowKnown(unittest.TestCase):
         core.Touched(model, known)
         self.assertIn("not told", ChangeSet(model, known=known, touched=touched).known_fault)
 
+    def test_what_the_text_of_the_file_tells(self):
+        import tempfile
+        for schema in SCHEMAS:
+            model, there = base(schema)
+            ChangeSet(model).apply([{"tool": "set_properties", "ids": [there["A"][1]], "pset": "Pset_WallCommon", "properties": {"FireRating": "EI60"}}])
+            model.by_id(there["B"][0]).GlobalId = there["A"][1]  # two that share one
+            text = model.to_string()
+            pset = next(e for e in model.by_type("IfcPropertySet") if e.Name == "Pset_WallCommon")
+            row = next(x for x in text.splitlines() if x.startswith("#%d=" % pset.id()))
+            for name, given, told in (("as written", text, True), ("with spaces", text.replace("=IFC", "= IFC"), True), ("a set that is not there", text.replace(row + "\n", ""), True),
+                                      ("rows on one line", text.replace(";\n#", ";#"), False), ("rows on two lines", text.replace("=IFCWALL(", "=IFCWALL(\n"), False)):
+                with self.subTest(schema=schema, name=name), tempfile.TemporaryDirectory() as folder:
+                    path = os.path.join(folder, "it.ifc")
+                    with open(path, "w", encoding="utf-8", newline="\n") as f:
+                        f.write(given)
+                    opened = both_ways.open_text(given)
+                    alone, read = core.Known(opened), core.Known(opened, path=path)
+                    self.assertEqual((alone.guids, alone.void, alone.count, alone.top, alone.unowned), (read.guids, read.void, read.count, read.top, read.unowned))
+                    self.assertEqual(told, read.told_by(path) is not None)
+                    self.assertEqual(len(alone.void), int(name == "a set that is not there"))
+
     def test_the_self_check_finds_what_was_done_untold(self):
         def add(model, there):
             model.create_entity("IfcWall", GlobalId="0" * 22)
