@@ -1,0 +1,183 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Known and Touched (1.170.0): what a host knows of a whole model that it keeps open. With them a change set gives what it gives by the
+model alone, through series of changes, refusals and changes taken back, and what is not so is found by the self-check."""
+import importlib.util
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+import ifc_model_ops as core  # noqa: E402
+if importlib.util.find_spec("ifcopenshell") is None:
+    raise unittest.SkipTest("needs IfcOpenShell")
+import both_ways  # noqa: E402
+from test_guid_changes import SCHEMAS, WALL, base  # noqa: E402
+
+ChangeSet = both_ways.PLAIN  # not the suite's, when that is tried both ways itself
+APPLICATION = {"application": {"identifier": "try", "name": "Try", "version": "1", "developer": "Try"}}
+
+
+def series(there):
+    """Changes one after another, each a change set of its own; those marked are refused."""
+    a, b = there["A"][1], there["B"][1]
+    return [
+        ([{**WALL, "name": "D", "start": [0, 0], "end": [0, 5]}], False),
+        ([{"tool": "delete_elements", "ids": ["there is none"], "confirm": True}], True),
+        ([{"tool": "edit_element", "id": a, "name": "A1"}], None),
+        ([{"tool": "transform_elements", "ids": [b], "dx": 0, "dy": 1, "dz": 0}], None),
+        ([{**WALL, "name": "E"}, {"tool": "create_wall", "storey": "No such storey"}], True),  # refused when something is made already
+        ([{"tool": "edit_element", "id": a, "thickness": 0.3}], None),
+        ([{"tool": "set_properties", "ids": [a], "pset": "Pset_WallCommon", "properties": {"FireRating": "EI60"}}], None),
+        ([{"tool": "delete_elements", "ids": [b], "confirm": True}], None),
+        ([{**WALL, "name": "F", "storey": "Plan 2", "start": [0, 0], "end": [0, 5]}], False),
+        ([{"tool": "copy_elements", "ids": [a], "dx": 0, "dy": 9, "dz": 0}], None),
+    ]
+
+
+def know(model, check=False):
+    known = core.Known(model, check)
+    return known, core.Touched(model, known)
+
+
+class FollowKnown(unittest.TestCase):
+    def test_a_series_gives_what_the_file_read_anew_gives(self):
+        for schema in SCHEMAS:
+            for history in (None, APPLICATION):
+                with self.subTest(schema=schema, history=bool(history)):
+                    model, there = base(schema)
+                    text, opened, known, carried, done = model.to_string(), None, None, 0, 0
+                    for n, (ops, refused) in enumerate(series(there)):
+                        got = both_ways.both(text, ops, {"history": history, "defer": True}, n, opened, known)
+                        if refused is not None:
+                            self.assertEqual(refused, got["refused"] is not None, got["refused"])
+                        done += got["refused"] is None
+                        carried += opened is not None
+                        text, opened, known = got["text"], got["model"], got["known"]
+                    self.assertGreaterEqual(done, 6)
+                    self.assertGreaterEqual(carried, 6)
+
+    def test_nothing_is_read_of_the_whole_model(self):
+        model, _ = base("IFC4")
+        known, touched = know(model)
+        asked, whole = [], model.__class__
+
+        class Watched(whole):
+            def by_type(self, cls, include_subtypes=True):
+                asked.append(cls)
+                return whole.by_type(self, cls, include_subtypes)
+
+            def entity_names(self):
+                asked.append("every instance")
+                return whole.entity_names(self)
+        model.__class__ = Watched
+        try:
+            cs = ChangeSet(model, changeset_id="x", history=APPLICATION, known=known, touched=touched)
+            cs.apply([{**WALL, "name": "D", "start": [0, 0], "end": [0, 5]}])
+            touched.let_go()
+            cs.findings(ids=touched.old | touched.made)
+        finally:
+            model.__class__ = whole
+        self.assertEqual(touched.back(), "same")
+        self.assertNotIn("IfcRoot", asked)
+        self.assertNotIn("IfcRelDefinesByProperties", asked)
+        self.assertNotIn("every instance", asked)
+
+    def test_one_that_shares_the_globalid_is_checked_too(self):
+        model, there = base("IFC4")
+        a, b, c = (model.by_id(there[x][0]) for x in "ABC")
+        c.GlobalId = b.GlobalId
+        for named in (a, b):  # b shares it already, and a gets it in the change
+            known, touched = know(model)
+            cs = ChangeSet(model, known=known, touched=touched)
+            cs.apply([])
+            named.GlobalId = b.GlobalId
+            touched.let_go()
+            ids = {named.id()}
+            got = cs.findings(ids=ids)
+            self.assertEqual(got, ChangeSet(model).findings(ids=ids))
+            self.assertGreater(got[1], 0)
+
+    def test_a_relationship_without_its_property_set(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema=schema):
+                model, there = base(schema)
+                wall = there["A"]
+                cs = ChangeSet(model)
+                cs.apply([{"tool": "set_properties", "ids": [wall[1]], "pset": "Pset_WallCommon", "properties": {"FireRating": "EI60"}}])
+                rel = next(r for r in model.by_type("IfcRelDefinesByProperties") if wall[0] in {x.id() for x in r.RelatedObjects})
+                model.remove(rel.RelatingPropertyDefinition)
+                self.assertEqual(core.Known(model).void, {rel.id()})
+                got = both_ways.both(model.to_string(), [{"tool": "set_properties", "ids": [wall[1]], "pset": "Pset_WallCommon", "properties": {"FireRating": "EI30"}}], after=True)
+                self.assertIsNone(got["refused"])
+
+    def test_objects_of_ifc2x3_without_an_owner_history(self):
+        model, _ = base("IFC2X3")
+        for e in model.by_type("IfcRoot")[:4]:
+            e.OwnerHistory = None
+        known, touched = know(model)
+        self.assertTrue(known.unowned)
+        ChangeSet(model, known=known, touched=touched).apply([])
+        self.assertFalse([e for e in model.by_type("IfcRoot") if e.OwnerHistory is None])
+
+    def test_what_is_of_another_model_is_not_gone_by(self):
+        model, _ = base("IFC4")
+        other, _ = base("IFC4")
+        known, touched = know(other)
+        self.assertIn("another model", ChangeSet(model, known=known, touched=touched).known_fault)
+        known, touched = know(model)
+        touched.let_go()
+        cs = ChangeSet(model, known=known, touched=touched)
+        self.assertIn("not told", cs.known_fault)
+        self.assertIsNone(cs.known)
+        core.Touched(model, known)
+        self.assertIn("not told", ChangeSet(model, known=known, touched=touched).known_fault)
+
+    def test_the_self_check_finds_what_was_done_untold(self):
+        def add(model, there):
+            model.create_entity("IfcWall", GlobalId="0" * 22)
+
+        def remove(model, there):
+            model.remove(model.by_id(there["C"][0]))
+
+        def rename(model, there):
+            model.by_id(there["C"][0]).GlobalId = "0" * 22
+        want = {add: "highest STEP id", remove: "number of instances", rename: "GlobalIds"}
+        for untold, words in want.items():
+            for check in (True, False):
+                with self.subTest(untold=untold.__name__, check=check):
+                    model, there = base("IFC4")
+                    known = core.Known(model, check)
+                    untold(model, there)
+                    alone = both_ways.open_text(model.to_string())
+                    touched = core.Touched(model, known)
+                    cs = ChangeSet(model, changeset_id="x", known=known, touched=touched)
+                    if check or untold is add:  # the highest STEP id is always looked at
+                        self.assertIn(words, cs.known_fault)
+                        steps = [{**WALL, "name": "D", "start": [0, 0], "end": [0, 5]}]
+                        cs.apply(steps)
+                        ChangeSet(alone, changeset_id="x").apply(steps)
+                        self.assertEqual(model.to_string(), alone.to_string())
+                    else:
+                        self.assertIsNone(cs.known_fault)
+
+    def test_the_self_check_agrees_through_a_series(self):
+        model, there = base("IFC4")
+        known = core.Known(model, True)
+        for n, (ops, _) in enumerate(series(there)):
+            touched = core.Touched(model, known)
+            cs = ChangeSet(model, changeset_id="s%d" % n, defer=True, known=known, touched=touched)
+            self.assertIsNone(cs.known_fault)
+            try:
+                cs.apply(ops)
+            except core.ModelOpsError:
+                touched.let_go()
+                self.assertEqual(touched.back(), "same")
+                continue
+            both_ways.carry(cs, touched, known)
+        self.assertIsNone(known.fault())
+
+
+if __name__ == "__main__":
+    unittest.main()

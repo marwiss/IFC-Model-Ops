@@ -40,6 +40,11 @@ jobs:
         env:  # [variants] in the commit message tries every way of writing a model by itself (tests/test_variants.py)
           VARIANTS: ${{ contains(github.event.head_commit.message, '[variants]') && 'all' || '' }}
         run: .venv/bin/python -m pytest -q -n auto tests
+      - name: Every change set by the model alone and by what is known of it
+        if: contains(github.event.head_commit.message, '[both ways]')
+        run: |
+          FOLLOW_KNOWN="$RUNNER_TEMP/both" .venv/bin/python -m pytest -q -n auto tests || failed=1
+          .venv/bin/python tests/both_ways.py "$RUNNER_TEMP/both" && [ -z "$failed" ]
       - name: Pace of comparing and checking versions
         if: contains(github.event.head_commit.message, '[measure]') || contains(github.event.head_commit.message, '[measure only]')
         run: |
