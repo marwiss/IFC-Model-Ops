@@ -58,6 +58,53 @@ class FollowKnown(unittest.TestCase):
                     self.assertGreaterEqual(done, 6)
                     self.assertGreaterEqual(carried, 6)
 
+    def test_what_lists_an_instance_stands_in_its_order_when_taken_back(self):
+        """Also a list that the schema lets hold a single instance, and those of an instance that was away meanwhile, of another class even."""
+        model, there = base("IFC2X3")
+        a, b = (model.by_id(there[k][0]) for k in ("A", "B"))
+        b.Representation.Representations = a.Representation.Representations  # shared, which IFC2X3 does not allow and files have
+        owner = a.OwnerHistory
+        for n in range(3):
+            pset = model.create_entity("IfcPropertySet", "%022d" % n, owner, "Set %d" % n, None, [model.create_entity("IfcPropertySingleValue", "Told")])
+            model.create_entity("IfcRelDefinesByProperties", "%022d" % (n + 9), owner, None, None, [a, b], pset)
+        text = model.to_string()
+        model = both_ways.open_text(text)
+        known, before = core.Known(model), both_ways.lists_of(model)
+        i, shape = there["A"][0], model.by_id(there["A"][0]).Representation.id()
+
+        def another_class(m):
+            rels = [(r, r.RelatedObjects) for r in m.by_id(i).IsDefinedBy]
+            guid = m.by_id(i).GlobalId
+            m.remove(m.by_id(i))
+            e = m.create_entity("IfcDoor", guid, id=i)
+            for r, others in reversed(rels):
+                r.RelatedObjects = [e, *(x for x in others if x.id() != i)]
+
+        def own_shape(m):
+            pds = m.by_id(shape)
+            pds.Representations = [m.create_entity("IfcShapeRepresentation", *list(pds.Representations[0]))]
+        for change in (another_class, own_shape):
+            with self.subTest(change.__name__):
+                touched = core.Touched(model, known)
+                change(model)
+                touched.let_go()
+                self.assertEqual(touched.back(), "same")
+                self.assertEqual((model.to_string(), both_ways.lists_of(model)), (text, before))
+
+    def test_what_refers_to_an_instance_is_met_by_step_id(self):
+        """IfcOpenShell gives it as a set, whose order follows where the model lies in memory."""
+        model, there = base("IFC4")
+        cs, e = ChangeSet(model), model.by_id(there["A"][0])
+        for n in range(40):
+            model.create_entity("IfcRelDefinesByProperties", "%022d" % n, None, None, None, [e], model.create_entity("IfcPropertySet", "%022d" % (n + 99), None, "S"))
+        with cs.ordering():
+            got = [x.id() for x in model.get_inverse(e)]
+            with cs.ordering():
+                self.assertEqual([x.id() for x in model.get_inverse(e)], got)
+            self.assertEqual([x.id() for x in model.get_inverse(e)], got)
+        self.assertEqual(got, sorted(got))
+        self.assertIsInstance(model.get_inverse(e), set)
+
     def test_nothing_is_read_of_the_whole_model(self):
         model, _ = base("IFC4")
         known, touched = know(model)

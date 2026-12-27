@@ -27587,6 +27587,14 @@ def _ids_there(instances):
             yield i
 
 
+def _id_or_last(x):
+    """The STEP id to put an instance in order by; one that is removed already in a batch that is not done stands last."""
+    try:
+        return x.id()
+    except RuntimeError:
+        return float("inf")
+
+
 def _there(model, i):
     """The instance with that STEP id, or None."""
     try:
@@ -27599,8 +27607,9 @@ _INVERSES = {}  # (schema, the class that refers, the attribute's place, the cla
 
 
 def _inverse_names(schema, cls, place, target=None):
-    """The inverse attributes of the class target that list those of cls that refer to it by the attribute at place, but one that holds a single
-    instance, and a context's list of every representation in it, which nothing goes through in its order. Of any class without target."""
+    """The inverse attributes of the class target that list those of cls that refer to it by the attribute at place, but a context's list of every
+    representation in it, which nothing goes through in its order. Of any class without target. One that the schema lets hold a single instance is
+    there too, for a file may have several in it all the same (a shape that two elements share in IFC2X3)."""
     key = (schema, cls, place, target)
     if key not in _INVERSES:
         d = _ifc_schema(schema)
@@ -27608,7 +27617,7 @@ def _inverse_names(schema, cls, place, target=None):
             _INVERSES[schema] = {}
             for t in d.entities():
                 for i in t.inverse_attributes():
-                    if i.bound2() != 1 and i.name() != "RepresentationsInContext":
+                    if i.name() != "RepresentationsInContext":
                         _INVERSES[schema].setdefault(i.attribute_reference().name(), []).append((i.entity_reference().name(), t.name(), i.name()))
 
         def line(name):
@@ -27620,6 +27629,15 @@ def _inverse_names(schema, cls, place, target=None):
         there = _INVERSES[schema].get(d.declaration_by_name(cls).as_entity().attribute_by_index(place).name(), ())
         froms, tos = (line(cls), line(target) if target else None) if there else ((), None)
         _INVERSES[key] = tuple(sorted({n for e, t, n in there if e in froms and (tos is None or t in tos)}))
+    return _INVERSES[key]
+
+
+def _inverses_of(schema, cls):
+    """(the inverse attribute, the attribute it is the inverse of) of a class, but a context's list of its representations."""
+    key = (schema, cls)
+    if key not in _INVERSES:
+        _INVERSES[key] = tuple((i.name(), i.attribute_reference().name()) for i in _ifc_schema(schema).declaration_by_name(cls).as_entity().all_inverse_attributes()
+                               if i.name() != "RepresentationsInContext")
     return _INVERSES[key]
 
 
@@ -27860,7 +27878,7 @@ class Touched:
         """The inverse attributes that the change altered put in the order they had, with what is new last by STEP id. Whether they all are."""
         for (i, name), (attribute, had) in self.lists.items():
             t = _there(self.file, i)
-            if t is None:
+            if t is None or (name, attribute) not in _inverses_of(self.schema, t.is_a()):  # gone, or of a class that has no such list
                 continue
             now = [x.id() for x in getattr(t, name)]
             there, was = set(now), set(had)
@@ -27884,13 +27902,18 @@ class Touched:
                 self.note_lists(element, index, {x.id() for x in _named_by(value)} if isinstance(value, (tuple, list)) else ())
 
     def store_delete(self, element):
-        for i in _ids_there(self.file.get_inverse(element)):  # what names it is written anew without it
+        users = list(_ids_there(self.file.get_inverse(element)))
+        for i in users:  # what names it is written anew without it
             self.touch(i)
         if element.id():
             self.touch(element.id())
             if element.id() not in self.made:
                 for n in range(len(element)):
                     self.note_lists(element, n)
+                if len(users) > 1:  # and what lists them for it, for it may come back, as itself or as another class
+                    for name, attribute in _inverses_of(self.schema, element.is_a()):
+                        if (element.id(), name) not in self.lists:
+                            self.lists[(element.id(), name)] = (attribute, [i for i in _ids_there(getattr(element, name)) if i not in self.made])
 
     def batch(self):
         pass
@@ -34526,26 +34549,16 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
     # ---- ports of copies (P-289): end ------------------------------------------------------------------------------------------
 
     def copy_class(self, e):
-        """IfcOpenShell's copy_class of e, with the model's get_inverse giving its relationships in the order of their ids while it
-        runs (1.35.0): copy_class copies them as it meets them, and a set's own order is not the same from one run to the next, so
-        the copies' derived GlobalIds would not be either. Its disconnect_port empties FlowDirection on the copies' ports and on those the
+        """IfcOpenShell's copy_class of e, which copies its relationships as it meets them: the copies' derived GlobalIds are the same from one
+        run to the next since ordering() gives them by STEP id. Its disconnect_port empties FlowDirection on the copies' ports and on those the
         originals' are connected to, and its unassign_port leaves the originals' ports in a set's order: both are put back (1.82.1)."""
         import ifcopenshell.api.root
         m = self.m
-        inverse = m.get_inverse
-
-        def ordered(*args, **kwargs):
-            got = inverse(*args, **kwargs)
-            return dict.fromkeys(sorted(got, key=lambda x: x.id())).keys() if isinstance(got, (set, frozenset)) else got
         ports = [e] if e.is_a("IfcPort") else self.own_ports(e)
         flows = [(p, p.FlowDirection) for p in ports if p.is_a("IfcDistributionPort")]
         flows += [(q, q.FlowDirection) for p in ports for r in self.port_links(p) for q in (r.RelatingPort, r.RelatedPort) if q is not None and q.is_a("IfcDistributionPort")]
         nests = [(r, list(r.RelatedObjects)) for r in (getattr(e, "IsNestedBy", None) or ()) if any(p.is_a("IfcPort") for p in r.RelatedObjects or ())]
-        m.get_inverse = ordered
-        try:
-            copy = ifcopenshell.api.root.copy_class(m, product=e)
-        finally:
-            del m.get_inverse
+        copy = ifcopenshell.api.root.copy_class(m, product=e)
         for r, order in nests:
             if list(r.RelatedObjects) != order:
                 r.RelatedObjects = order
@@ -54975,13 +54988,25 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
 
     @contextlib.contextmanager
     def ordering(self):
-        """While the block runs, the sets that IfcOpenShell's API writes in this thread have a fixed order (_set_hold, 1.126.0)."""
+        """While the block runs, the sets that IfcOpenShell's API writes in this thread have a fixed order (_set_hold, 1.126.0), and what refers to
+        an instance (get_inverse) is given by STEP id (1.170.0): IfcOpenShell gives it as a set, whose order follows where the model lies in
+        memory, so that the same change of the same file could name another element first or write its instances with other STEP ids."""
         _set_hold()
         before, _ORDERS.on = getattr(_ORDERS, "on", False), True
+        m, mine = self.m, "get_inverse" not in vars(self.m)
+        if mine:
+            inverse = m.get_inverse
+
+            def ordered(*args, **kwargs):
+                got = inverse(*args, **kwargs)
+                return dict.fromkeys(sorted(got, key=_id_or_last)).keys() if isinstance(got, (set, frozenset)) else got
+            m.get_inverse = ordered
         try:
             yield
         finally:
             _ORDERS.on = before
+            if mine:
+                del m.get_inverse
 
     def deriving(self, step):
         """While the block runs, the GlobalIds made in this thread are derived for the step (derived_global_id), when the change

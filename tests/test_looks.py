@@ -95,7 +95,8 @@ class LayerTest(unittest.TestCase):
         change.apply([{"tool": "assign_layer", "ids": ids, "name": "Large"}])
         took = time.perf_counter() - start
         self.assertEqual(len(layer.AssignedItems), 8400)
-        self.assertLess(took, 1.0, "2.5 s before")
+        if not os.environ.get("FOLLOW_KNOWN"):  # with it every change set is made several times over (tests/both_ways.py)
+            self.assertLess(took, 1.0, "2.5 s before")
 
     def test_an_item_on_a_layer_and_the_last_one_deleted(self):
         model = house("IFC4")
