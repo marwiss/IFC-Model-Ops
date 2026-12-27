@@ -211,6 +211,9 @@ class FollowKnown(unittest.TestCase):
                     alone, read = core.Known(opened), core.Known(opened, path=path)
                     self.assertEqual((alone.guids, alone.void, alone.count, alone.top, alone.unowned), (read.guids, read.void, read.count, read.top, read.unowned))
                     self.assertEqual(told, read.told_by(path) is not None)
+                    host = core.Known(opened, told={"count": alone.count, "guids": alone.guids, "void": sorted(alone.void), "unowned": alone.unowned})  # a host that read the file itself
+                    self.assertEqual((host.count, host.top, host.void, host.unowned, host.holders(there["A"][1])), (alone.count, alone.top, alone.void, alone.unowned, alone.holders(there["A"][1])))
+                    self.assertEqual(core.Known.packed("123456789", 5), 0xCBF43926 << 32 | 5)
                     self.assertEqual(len(alone.void), int(name == "a set that is not there"))
 
     def test_the_self_check_finds_what_was_done_untold(self):

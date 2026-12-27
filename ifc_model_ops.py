@@ -27676,12 +27676,18 @@ class Known:
     and says so in ChangeSet.known_fault.
 
     count (instances), top (the highest STEP id), void (the relationships whose property set is missing), unowned (whether an IFC2X3 file
-    has rooted objects without an owner history) and, by holders(), who has a GlobalId. The GlobalIds are kept as 8 bytes each. path: the file the model was opened from, unchanged since; what it says is then read
-    out of its text, which is many times faster than asking the model for each GlobalId, where every row can be told."""
+    has rooted objects without an owner history) and, by holders(), who has a GlobalId. The GlobalIds are kept as 8 bytes each (packed). path: the file the model was opened from, unchanged since; what it says is then read
+    out of its text, which is many times faster than asking the model for each GlobalId, where every row can be told. told: what a host that has been
+    through the file itself says instead of all this, {"count", "guids" (an array of packed numbers, sorted), "void" (STEP ids), "unowned"}."""
 
-    def __init__(self, model, check=False, path=None):
+    def __init__(self, model, check=False, path=None, told=None):
         self.file, self.check = model, bool(check)
-        self.count, self.top = len(model.entity_names()), int(model.get_max_id() or 0)
+        self.over, self.more = {}, {}  # as below
+        self.top = int(model.get_max_id() or 0)
+        if told is not None:
+            self.count, self.guids, self.void, self.unowned = int(told["count"]), told["guids"], set(told["void"]), bool(told["unowned"])
+            return
+        self.count = len(model.entity_names())
         told = self.told_by(path) if path is not None else None
         self.over = {}  # {STEP id: its GlobalId now, or None} of what advance() was told of; the packed numbers say nothing of these
         self.more = {}  # {GlobalId: the STEP ids of them that have it}
@@ -27694,7 +27700,9 @@ class Known:
 
     @staticmethod
     def packed(guid, i):
-        return (hash(guid) & 0xFFFFFFFF) << 32 | i
+        """A GlobalId and who has it as one number: the text's CRC-32 above the STEP id."""
+        import zlib
+        return zlib.crc32((guid or "").encode("utf-8", "replace")) << 32 | i
 
     def read_guids(self, model):
         import array
