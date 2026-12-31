@@ -140,3 +140,7 @@ What each version of ifc-model-ops brought, the latest last. Notes of earlier ve
   a usage that lies as before. Before it got the material alone, which the schema does not allow for those classes (HasMaterialLayerSetUsage). Its type keeps its layers.
 - **A type keeps its form when its wall gets another** (1.171.0): ArchiCAD writes a wall's shape once, as the wall's own and as its type's (IfcRepresentationMap). An element that shares its shape so gets one of its own,
   with its styles and layers, before a step changes it. Before, a new height or another join of the wall changed the type too, and so everything else drawn by it.
+- **A wall that gets another height is as external as it was** (1.172.0): `edit_element` with a wall's height, and nothing that moves it in the plan or changes how thick it is, writes no IsExternal from the storey's
+  topology and says nothing of it. Before, a wall whose file did not say got one. The topology is then not read either, which was most of the time such a step took in a large model.
+- **What is known of a whole model, from a host that read the file itself** (1.172.0): `Known(model, told={"count", "guids", "void", "unowned"})` takes it as it is said, and asks the model for nothing. The
+  numbers in `guids` are the CRC-32 of each GlobalId above its STEP id (`Known.packed`), which any language can count out. A model of 290 MB took seven to eight seconds to be asked.

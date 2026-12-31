@@ -284,5 +284,38 @@ class TheTypeKeepsItsForm(unittest.TestCase):
                     self.assertEqual(before, [drawn(k.MappedRepresentation) for k in t.RepresentationMaps])
 
 
+class IsExternalFollowsThePlan(unittest.TestCase):
+    house = QuantitiesFollowTheForm.house
+
+    def told(self, *steps):
+        """What the walls say of IsExternal after some steps on S, and how many times the storeys' topology was read."""
+        m = self.house()
+        read, real = [], core._ifc_topology
+        core._ifc_topology = lambda *a, **k: read.append(1) or real(*a, **k)
+        try:
+            cs = core.ChangeSet(m)
+            cs.apply([dict(s, id=named(m, "S").GlobalId) for s in steps])
+        finally:
+            core._ifc_topology = real
+        said = {n: el.get_pset(named(m, n), "Pset_WallCommon", "IsExternal") for n in "SE"}
+        return said, len(read), " ".join(cs.notes)
+
+    def test_another_height_says_nothing_of_it(self):
+        said, _read, notes = self.told({"tool": "edit_element", "height": 3.0})
+        self.assertEqual(said, {"S": None, "E": None})
+        self.assertNotIn("IsExternal", notes)
+
+    def test_another_thickness_does_and_so_do_the_two_together(self):
+        thick, high = {"tool": "edit_element", "thickness": 0.3}, {"tool": "edit_element", "height": 3.0}
+        for steps in ((thick,), (thick, high), (high, thick), (dict(thick, height=3.0),)):
+            with self.subTest(steps=steps):
+                self.assertIs(self.told(*steps)[0]["S"], True)
+
+    def test_a_wall_made_and_made_higher_is_told(self):
+        m = self.house()
+        core.ChangeSet(m).apply([{"tool": "create_wall", "storey": "Plan 1", "start": [3, 0], "end": [3, 4], "thickness": 0.1, "height": 2.5, "name": "I"}, {"tool": "edit_element", "id": "new-1", "height": 2.4}])
+        self.assertIs(el.get_pset(named(m, "I"), "Pset_WallCommon", "IsExternal"), False)
+
+
 if __name__ == "__main__":
     unittest.main()

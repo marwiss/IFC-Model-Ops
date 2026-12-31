@@ -44,7 +44,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.171.0"
+__version__ = "1.172.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -27676,12 +27676,18 @@ class Known:
     and says so in ChangeSet.known_fault.
 
     count (instances), top (the highest STEP id), void (the relationships whose property set is missing), unowned (whether an IFC2X3 file
-    has rooted objects without an owner history) and, by holders(), who has a GlobalId. The GlobalIds are kept as 8 bytes each. path: the file the model was opened from, unchanged since; what it says is then read
-    out of its text, which is many times faster than asking the model for each GlobalId, where every row can be told."""
+    has rooted objects without an owner history) and, by holders(), who has a GlobalId. The GlobalIds are kept as 8 bytes each (packed). path: the file the model was opened from, unchanged since; what it says is then read
+    out of its text, which is many times faster than asking the model for each GlobalId, where every row can be told. told: what a host that has been
+    through the file itself says instead of all this, {"count", "guids" (an array of packed numbers, sorted), "void" (STEP ids), "unowned"}."""
 
-    def __init__(self, model, check=False, path=None):
+    def __init__(self, model, check=False, path=None, told=None):
         self.file, self.check = model, bool(check)
-        self.count, self.top = len(model.entity_names()), int(model.get_max_id() or 0)
+        self.over, self.more = {}, {}  # as below
+        self.top = int(model.get_max_id() or 0)
+        if told is not None:
+            self.count, self.guids, self.void, self.unowned = int(told["count"]), told["guids"], set(told["void"]), bool(told["unowned"])
+            return
+        self.count = len(model.entity_names())
         told = self.told_by(path) if path is not None else None
         self.over = {}  # {STEP id: its GlobalId now, or None} of what advance() was told of; the packed numbers say nothing of these
         self.more = {}  # {GlobalId: the STEP ids of them that have it}
@@ -27694,7 +27700,9 @@ class Known:
 
     @staticmethod
     def packed(guid, i):
-        return (hash(guid) & 0xFFFFFFFF) << 32 | i
+        """A GlobalId and who has it as one number: the text's CRC-32 above the STEP id."""
+        import zlib
+        return zlib.crc32((guid or "").encode("utf-8", "replace")) << 32 | i
 
     def read_guids(self, model):
         import array
@@ -29425,6 +29433,8 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         self.bare_links = set()  # ids of the IfcRelDefinesByTemplate that had no property set before the change set
         self.closed_anew = set()  # ids of openings that a status closed with a piece of wall, or opened: another thing bounds the room there (1.171.0)
         self._keeps = False  # whether the step at work leaves the form alone
+        self.same_plan = set()  # ids of elements that only steps which leave their place in the plan changed (leaves_plan, 1.172.0)
+        self._upright = False  # whether the step at work leaves the plan alone
         self._hands = {}  # door and window type id -> its type of the other hand, made once (hand_type, 1.36.0)
         self.undone = {}  # frozenset of two walls' ids -> what their joins were that a change of the walls undid (keep_join)
         self.moved_above = {}  # id of a roof or slab that moved: its walls as they were, for follow_moved
@@ -29879,6 +29889,10 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
 
     def touch(self, e):
         self._step_touched.add(e.id())
+        if not self._keeps and not self._upright:
+            self.same_plan.discard(e.id())
+        elif not self._keeps and (e.id() not in self.changed or e.id() in self.same_form) and not self.created.of(e.id()):
+            self.same_plan.add(e.id())
         if not self._keeps:
             self.same_form.discard(e.id())
             self.measured.discard(e.id())  # changed by a step that is not only measuring
@@ -29905,6 +29919,16 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             given = op.get("attributes")
             return isinstance(given, dict) and set(given) <= self.LEAVES_FORM_ATTRIBUTES
         return name in self.LEAVES_FORM
+
+    def leaves_plan(self, name, op):
+        """Whether an operation leaves every wall where it stands in the plan, as thick as it is, so that what lies outside and inside is as it was
+        (1.172.0): a wall that gets another height."""
+        if name != "edit_element" or not {k for k in self.EDIT_FIELDS if op.get(k) is not None} <= {"height", "name"}:
+            return False
+        try:
+            return self.edit_kind(self.entity(op.get("id"))) == "wall"
+        except DataspatiumError:
+            return False  # the step says why it cannot be done
 
     # -- the right class (decision B-57.2): every class and enumeration value an operation sets is checked against the schema
     def schema_def(self):
@@ -53164,10 +53188,11 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         bound its rooms otherwise, and the doors and windows in them take their wall's value; on a storey whose walls do not close,
         or that has walls the topology cannot read, they are left alone, and so is a wall that bounds no room, with a note. A curtain
         wall counts as a wall (Pset_CurtainWallCommon; its parts are parts of it). The roof slabs and roofs the change set created or
-        changed are external. A value that was in the model already stays (set_external). Since 1.115.0 the walls that stand right in a building, a
+        changed are external. A value that was in the model already stays (set_external), and an element whose place in the plan no step has changed
+        is as external as it was, so that nothing is said of it (leaves_plan, 1.172.0). Since 1.115.0 the walls that stand right in a building, a
         facility such as a bridge or a part of one are read together as a storey's are, and a wall that stands elsewhere is named in a note."""
         walls, storeys, apart = [], {}, []
-        for i in dict.fromkeys(self.reshaped() + sorted(self._outdoors)):
+        for i in dict.fromkeys([i for i in self.reshaped() if i not in self.same_plan] + sorted(self._outdoors)):
             try:
                 e = self.m.by_id(i)
             except Exception:
@@ -54990,7 +55015,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
                 with self.deriving(self.steps_done + 1), self.ordering():
                     self._now = self.steps_done + 1
                     given = self.checked_fields(self.as_named(op), name)
-                    self._keeps = self.leaves_form(name, given)
+                    self._keeps, self._upright = self.leaves_form(name, given), self.leaves_plan(name, given)
                     before, pieces = self.ports_sized(self.step_segments(name, given)), {} if self._keeps else self.pieces_now()
                     closed = self.closed_openings() if self._keeps else {}
                     fn(given)
@@ -55008,7 +55033,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             except Exception as exc:
                 raise DataspatiumError("step %d (%s): %s: %s" % (i + 1, name, type(exc).__name__, exc))
             finally:
-                self._now, self._keeps = None, False
+                self._now, self._keeps, self._upright = None, False, False
             self.steps_done += 1
             self.step_log.append(self.step_record(mark, self.steps_done, name))
 
@@ -56184,6 +56209,8 @@ def _topo_plan(walls, tol, north=(1.0, 0.0, "model"), shapes=False, yards=None):
     (shapely, counter-clockwise) and its "net_area" inside the walls' faces, for create_spaces; neither goes into JSON. yards
     (called with the closed areas, their union and the length of a mere meeting) says which of them are courtyards: they are no
     rooms, a wall along one is external, and they are listed in "courtyards" with why."""
+    import numpy
+    from shapely import intersection, length, prepare
     from shapely.geometry import LineString
     from shapely.geometry.polygon import orient
     from shapely.ops import polygonize_full, unary_union
@@ -56208,19 +56235,18 @@ def _topo_plan(walls, tol, north=(1.0, 0.0, "model"), shapes=False, yards=None):
     polygons = list(polygonize_full(edges)[0].geoms)
     rooms = sorted((p for p in polygons if p.area > TOPOLOGY_MIN_ROOM and not p.buffer(-TOPOLOGY_MIN_WIDTH / 2.0).is_empty),
                    key=lambda p: (round(p.centroid.y), round(p.centroid.x, 6), -round(p.area, 6)))  # a room around another comes first
-    tree = STRtree(geoms)
+    tree, lines = STRtree(geoms), numpy.array(geoms, dtype=object)
     meets = 2.0 * tol + 0.01  # a wall that only meets a boundary runs at most 2 * tol inside its buffer
     out_of_doors = yards(rooms, unary_union(polygons), meets) if yards is not None and rooms else {}
     courts = [(rooms[i], why) for i, why in sorted(out_of_doors.items())]
     rooms = [r for i, r in enumerate(rooms) if i not in out_of_doors]
 
     def along(zone):
-        out = []
-        for j in tree.query(zone):
-            part = geoms[int(j)].intersection(zone)
-            if part.length > meets:
-                out.append((int(j), part))
-        return out
+        # All of them in one call each (1.172.0): shapely takes as long to be called as to work, in a browser several times as long.
+        near = tree.query(zone)
+        prepare(zone)
+        parts = intersection(lines[near], zone)
+        return [(int(j), part) for j, part, long in zip(near, parts, length(parts)) if long > meets]
 
     neighbours = [set() for _ in rooms]
     room_tree = STRtree(rooms)
