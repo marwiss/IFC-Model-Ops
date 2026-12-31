@@ -386,6 +386,24 @@ class Fills(unittest.TestCase):
                         self.assertEqual(got[4] if side == "left" else got[1], 0.15 if side == "left" else -0.15, (way, side, y0))
                         self.assertTrue(got[1] >= -0.15 and got[4] <= 0.15, (way, side, y0, got))
 
+    def test_a_type_drawn_anew(self):
+        """edit_fill_type draws a type from the opening's side: one whose shape lies about its middle, or whose windows have several sizes, is refused, not laid beside its openings."""
+        step = {"tool": "edit_fill_type", "partitioning": "SINGLE_PANEL", "lining_depth": 0.1}
+        m, cs, _, (a, b, c), typ = self.house("revit")
+        was = self.box(b)
+        cs.apply([dict(step, type=typ.GlobalId)])
+        self.assertEqual(self.box(b)[0::3], [3.0, 4.0])
+        self.assertEqual(self.box(b)[4], was[4])  # and its face in the wall where it was
+        for way, words in (("archicad", "about its middle"), ("revit", "have 2 sizes")):
+            m, cs, _, (a, b, c), typ = self.house(way)
+            if way == "revit":
+                a.OverallWidth = 1.1
+            was = self.box(b)
+            with self.assertRaises(core.ModelOpsError) as caught:
+                cs.apply([dict(step, type=typ.GlobalId)])
+            self.assertIn(words, str(caught.exception))
+            self.assertEqual(self.box(b), was)
+
     def test_offset_and_sill(self):
         m, cs, _, (a, b, c), typ = self.house("revit")
         self.assertEqual({k: v for k, v in cs.parameters(b).items() if k in ("offset", "width", "height", "sill")}, {"offset": 3.0, "width": 1.0, "height": 1.2, "sill": 0.9})

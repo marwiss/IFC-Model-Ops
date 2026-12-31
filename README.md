@@ -20,7 +20,7 @@ Build and change IFC models (building information models in the open standard IF
 the rooms. One catalogue names the operations, and one Python core carries them out with
 [IfcOpenShell](https://ifcopenshell.org/). Use it from Python, from the command line, or let an AI agent use it through MCP.
 
-Version 1.173.0 has 201 operations (catalogue 1.140.0). The core uses no network, and writes what the IFC standard prescribes.
+Version 1.173.0 has 201 operations (catalogue 1.141.0). The core uses no network, and writes what the IFC standard prescribes.
 
 ## Install
 

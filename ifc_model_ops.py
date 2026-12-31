@@ -29812,6 +29812,11 @@ class _ChangeSet(_Resizing, _TypeSolids, _FillParts, _Handrails, _StairRailings,
         layers_to_parts {ids, layers: [{..., taper}]}: a slab that falls toward drains over a level underside, whose layer with taper true takes up the fall; create_slab and
         edit_element give such a slab a type with layers, without a layer set usage.
 
+    Since 1.173.0 (catalogue 1.141.0):
+        edit_element, split_slab, mirror_elements, change_type and extend_walls take slabs that another program drew as one outline extruded straight up or down, and edit_element
+            the size and place of an opening, a door or a window whose shape is its type's or another program's; the others of the type keep theirs. create_opening and
+            swap_fill place a type without a lining depth by its shape, and edit_fill_type refuses a type that ArchiCAD drew about its middle or for several sizes.
+
     Since 1.166.0 (catalogue 1.140.0):
         fit_spaces {ids}: rooms drawn anew to the walls round them as they stand, with their quantities and boundaries; refused when the walls do not close.
 
@@ -47338,6 +47343,7 @@ class _ChangeSet(_Resizing, _TypeSolids, _FillParts, _Handrails, _StairRailings,
                                        % (_ifc_text(t.Name), "its %ss" % kind if facts["occurrences"] else "this change set"))
         elif facts["width"] is None:
             raise DataspatiumError("type %r has no %s in the model to take its size from; give width and height" % (_ifc_text(t.Name), kind))
+        front = self.drawn_from_side(t, facts)
         given = {k: op.get(k) for k in keys + ("width", "height")}
         merged = {"width": facts["width"], "height": facts["height"], keys[0]: facts.get(keys[0]),
                   "lining_depth": facts["lining_depth"], "lining_thickness": facts["lining_thickness"], "frame_depth": facts["frame_depth"]}
@@ -47350,7 +47356,7 @@ class _ChangeSet(_Resizing, _TypeSolids, _FillParts, _Handrails, _StairRailings,
             merged["leaf_gap"] = facts["leaf_gap"]
         merged.update({k: v for k, v in given.items() if v is not None})
         merged = {k: v for k, v in merged.items() if v is not None}
-        old_depth = facts["lining_depth"] or 0.0
+        old_depth = facts["lining_depth"] or front  # where no lining says it, the shape does
         w, h, d = self.fill_size(merged, *((0.9, 2.1) if kind == "door" else (1.2, 1.2)))  # refused, if at all, before anything is changed
         sizes = self.fill_parts(merged, w, d)
         if kind == "door":
@@ -47379,6 +47385,21 @@ class _ChangeSet(_Resizing, _TypeSolids, _FillParts, _Handrails, _StairRailings,
         self.touch(t)
         if occ:
             self.notes.append("type %s: its %d %s%s follow%s it" % (_ifc_text(t.Name), len(occ), kind, "" if len(occ) == 1 else "s", "s" if len(occ) == 1 else ""))
+
+    def drawn_from_side(self, t, facts):
+        """Refuse a type whose doors and windows a shape drawn anew from the opening's side would lay beside their openings, or give a size that is not theirs, as
+        those of a type that ArchiCAD drew about its middle or for several sizes (1.173.0). Else how far out its shape reaches (metres), 0 without one."""
+        import ifcopenshell.util.element as el
+        occ, bodies = el.get_types(t), [m for m in t.RepresentationMaps or () if self.is_body(m.MappedRepresentation)]
+        sizes = {tuple(round(float(v) * self.scale, 4) for v in (o.OverallWidth, o.OverallHeight)) for o in occ if o.OverallWidth and o.OverallHeight}
+        pts = [_cs_at(_cs_axes(m.MappingOrigin), p) for m in bodies for i in m.MappedRepresentation.Items or () for p in self.drawn_points(i)]
+        middle = (min(p[0] for p in pts) + max(p[0] for p in pts)) / 2.0 if pts else None
+        why = ("its %ss have %d sizes" % (facts["kind"], len(sizes)) if len(sizes) > 1 else "it has %d shapes" % len(bodies) if len(bodies) > 1 and occ
+               else "its shape lies about its middle and not from the opening's side" if occ and middle is not None and facts["width"] and middle < self.u(facts["width"]) / 4.0 else None)
+        if why:
+            raise DataspatiumError("type %r cannot be drawn anew: another program drew it, and %s; edit_element changes the size of one %s, and swap_fill gives one in an opening of create_opening's form another type"
+                                   % (_ifc_text(t.Name) or "", why, facts["kind"]))
+        return max(p[1] for p in pts) * self.scale if pts else 0.0
 
     def seat_fills(self, t, kind, occ, old_depth, new_depth):
         """The doors or windows of a type kept flush with their wall's face when its lining's depth changes (metres)."""
