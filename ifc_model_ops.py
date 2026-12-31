@@ -44,7 +44,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.173.0"
+__version__ = "1.174.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -28114,17 +28114,17 @@ class _Resizing:
         return _cs_compose(T, src), scale
 
     # -- where a door or window grows
-    def grown(self, f, x, dw, dh):
+    def grown(self, f, x, dw, dh, slack):
         """(along the wall, up): how a door's or window's points in its wall's coordinates move when its opening, whose lower corner at the wall's start stays, grows by dw and
         dh (file units). It grows in its panes and leaves: the gaps between the coordinates its body has, at least a third as wide as the widest, each by its share. A
-        door grows in height only in the uppermost of them, so that the handle keeps its height above the floor."""
+        door grows in height only in the uppermost of them, so that the handle keeps its height above the floor. A refusal says the sizes less slack, as the person gave them (fill_slack)."""
         s, tol = self.scale, self.u(1e-4)
         W = _cs_compose(_cs_invert(_cs_placement(f["wall"].ObjectPlacement)), _cs_placement(x.ObjectPlacement))
         each = [self.drawn_points(i) for r in _cs_bodies(x) for i in r.Items or ()]
         if not self.along(W) or not each or not all(each):
             raise self.cannot(x, "it is turned in its opening" if not self.along(W) else "it has no body whose size can be read", "create_opening")
         out = []
-        for k, lo, size, more in ((0, f["offset"] / s, f["width"] / s, dw), (2, f["sill"] / s, f["height"] / s, dh)):
+        for k, lo, size, more, less in ((0, f["offset"] / s, f["width"] / s, dw, slack["width"]), (2, f["sill"] / s, f["height"] / s, dh, slack["height"])):
             hi, at = lo + size, sorted({round(min(max(_cs_at(W, p)[k], lo), lo + size), 9) for pts in each for p in pts})
             gaps = [(a, b) for a, b in zip(at, at[1:]) if b - a > tol]
             if not gaps or at[-1] - at[0] < 0.5 * (hi - lo):
@@ -28136,7 +28136,7 @@ class _Resizing:
             free = sum(b - a for a, b in gaps)
             if abs(more) > 1e-12 and free + more < max(0.1 * free, self.u(0.02)):
                 raise DataspatiumError("%s cannot be %.4g m %s: its frame and lining keep their sizes, and it must be more than %.4g m"
-                                       % (self.element_label(x), (size + more) * s, "high" if k else "wide", (size - free + max(0.1 * free, self.u(0.02))) * s))
+                                       % (self.element_label(x), (size + more) * s - less, "high" if k else "wide", (size - free + max(0.1 * free, self.u(0.02))) * s - less))
             out.append(_Stretch(0.0, [(a, b, more * (b - a) / free) for a, b in gaps], self.u(1e-5)))
         return out
 
@@ -36669,6 +36669,16 @@ class _ChangeSet(_Resizing, _TypeSolids, _FillParts, _Handrails, _StairRailings,
             raise DataspatiumError("%s #%d would reach beyond wall #%d %r, whose body runs from %.3g to %.3g m from its start and from %.3g to %.3g m up; give an offset, width, sill and height within it"
                                    % (e.is_a(), e.id(), wall.id(), _ifc_text(wall.Name) or "", bx0, bx1, bz0, bz1))
 
+    def fill_slack(self, e, f):
+        """How much wider and higher the hole of f (opening_frame) is than the door or window e in it says of itself, in metres: 0 for the opening,
+        in a round one, which goes by its diameter, and for one that says nothing or the same as its hole. edit_element takes, and parameters reads, a door's or a window's own size (1.174.0)."""
+        out = {}
+        for k, a in (("width", "OverallWidth"), ("height", "OverallHeight")):
+            own = getattr(e, a, None) if e != f["opening"] and not f["round"] else None
+            more = f[k] - float(own) * self.scale if own else 0.0
+            out[k] = more if abs(more) > 1e-4 else 0.0
+        return out
+
     def edit_opening(self, e, op):
         """edit_element on an opening (opening_frame) or the door or window in it: offset (metres from the wall's start, along it), sill
         (above the wall's base), width and height, or a round one's diameter, about its middle unless offset or sill says otherwise, the
@@ -36702,9 +36712,10 @@ class _ChangeSet(_Resizing, _TypeSolids, _FillParts, _Handrails, _StairRailings,
             raise DataspatiumError("opening %s is round: give diameter, not width and height" % self.element_label(opening))
         new = {k: (_cs_num(op, k, positive=k in ("width", "height")) if op.get(k) is not None else v)
                for k, v in (("offset", offset), ("width", width), ("sill", sill), ("height", height))}
-        for k, a in (("width", "OverallWidth"), ("height", "OverallHeight")):  # a door or window may be smaller than its hole: they change as much
-            if op.get(k) is not None and e != opening and getattr(e, a, None) and abs(float(getattr(e, a)) * self.scale - f[k]) > 1e-4:
-                new[k] += f[k] - float(getattr(e, a)) * self.scale
+        slack = self.fill_slack(e, f)
+        for k in ("width", "height"):  # a door or window may be smaller than its hole: they change as much
+            if op.get(k) is not None:
+                new[k] += slack[k]
         self.check_within(e, f, new)
         resize = abs(new["width"] - width) > 1e-9 or abs(new["height"] - height) > 1e-9
         dw, dh = self.u(new["width"] - width), self.u(new["height"] - height)
@@ -36716,7 +36727,7 @@ class _ChangeSet(_Resizing, _TypeSolids, _FillParts, _Handrails, _StairRailings,
                     raise self.cannot(x, "its shape is its type's or another program's, and its wall is curved or leans, so its size cannot change", "create_opening")
                 if self.own_parts(x):
                     raise self.cannot(x, "it is made of parts, so its size cannot change", "create_opening")
-                grown.append((x, *self.grown(f, x, dw, dh)))
+                grown.append((x, *self.grown(f, x, dw, dh, slack)))
             else:
                 boxes.append(b)
         if resize:
@@ -37054,7 +37065,7 @@ class _ChangeSet(_Resizing, _TypeSolids, _FillParts, _Handrails, _StairRailings,
         """What edit_element reads of an element, for the read tool get_parameters: its id, GlobalId, class, name and kind (wall, slab,
         opening, roof, or null when edit_element can change only its name), and its kind's measures in metres and degrees: a wall's start
         and end in its storey's plane, thickness, height and type, and cut, the most height a roof's cut leaves it; a slab's outline, thickness and type; a space's height; an opening's (also for its door
-        or window) wall, offset, width and height (a round one's diameter, 1.87.0) and sill; a roof's shape, pitch, overhang, base, thickness and direction. A note says why an element of another
+        or window) wall, offset, width and height (a round one's diameter, 1.87.0; a door's or a window's own, 1.174.0) and sill; a roof's shape, pitch, overhang, base, thickness and direction. A note says why an element of another
         form has no measures."""
         import ifcopenshell.util.element as el
         kind = self.edit_kind(e)
@@ -37102,6 +37113,9 @@ class _ChangeSet(_Resizing, _TypeSolids, _FillParts, _Handrails, _StairRailings,
                     low, high, y0, y1 = y + f["hole"]["y"][0], y + f["hole"]["y"][1], f["form"]["y0"], f["form"]["y1"]
                     out.update(depth=r6((min(high, y1) - max(low, y0)) * self.scale), side="left" if high > y1 else "right")
                 out.update(wall=f["wall"].id(), offset=r6(f["offset"]), width=r6(f["width"]), height=r6(f["height"]), sill=r6(f["sill"]))
+                if not f["round"]:  # a door's or a window's own size where it says another than its hole's (1.174.0)
+                    slack = self.fill_slack(e, f)
+                    out.update(width=r6(f["width"] - slack["width"]), height=r6(f["height"] - slack["height"]))
                 if f["round"]:
                     out.update(diameter=out["width"], width=None, height=None)
             elif kind == "roof":
