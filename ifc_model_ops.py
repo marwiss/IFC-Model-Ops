@@ -36671,10 +36671,10 @@ class _ChangeSet(_Resizing, _TypeSolids, _FillParts, _Handrails, _StairRailings,
 
     def fill_slack(self, e, f):
         """How much wider and higher the hole of f (opening_frame) is than the door or window e in it says of itself, in metres: 0 for the opening,
-        and for one that says nothing or the same as its hole. edit_element takes, and parameters reads, a door's or a window's own size (1.174.0)."""
+        in a round one, which goes by its diameter, and for one that says nothing or the same as its hole. edit_element takes, and parameters reads, a door's or a window's own size (1.174.0)."""
         out = {}
         for k, a in (("width", "OverallWidth"), ("height", "OverallHeight")):
-            own = getattr(e, a, None) if e != f["opening"] else None
+            own = getattr(e, a, None) if e != f["opening"] and not f["round"] else None
             more = f[k] - float(own) * self.scale if own else 0.0
             out[k] = more if abs(more) > 1e-4 else 0.0
         return out

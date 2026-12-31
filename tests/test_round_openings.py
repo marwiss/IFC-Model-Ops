@@ -12,6 +12,7 @@ sys.path.insert(0, HERE)
 import ifc_model_ops as core  # noqa: E402
 if importlib.util.find_spec("ifcopenshell") is None:
     raise unittest.SkipTest("needs IfcOpenShell")
+import ifcopenshell.guid  # noqa: E402
 from test_core import rule_errors  # noqa: E402
 from test_shapes import SCHEMAS, house, quantity, run  # noqa: E402
 from test_stairs import refused  # noqa: E402
@@ -61,6 +62,16 @@ class RoundOpeningTest(unittest.TestCase):
                 run(model, {"tool": "edit_element", "id": wall.GlobalId, "start": [0, 1], "end": [0, 6]})
                 self.assertEqual(world(o)[0], [(-0.17, 3.2, 1.2), (0.17, 3.2, 1.2)], "along with the wall")
                 self.assertEqual(rule_errors(model), [])
+
+    def test_a_window_in_it_goes_by_the_diameter(self):
+        """What a window in a round opening says of its own size counts for nothing: the diameter is the opening's (1.174.0)."""
+        model = house("IFC4")
+        o = run(model, WALL, HOLE).refs["new-2"]
+        w = model.create_entity("IfcWindow", GlobalId=ifcopenshell.guid.new(), Name="F", ObjectPlacement=o.ObjectPlacement, OverallWidth=0.3, OverallHeight=0.3)
+        model.create_entity("IfcRelFillsElement", GlobalId=ifcopenshell.guid.new(), RelatingOpeningElement=o, RelatedBuildingElement=w)
+        p, cs = read(model, w), core._ChangeSet(model)
+        self.assertEqual((p["diameter"], p["width"], p["height"]), (0.4, None, None))
+        self.assertEqual(cs.fill_slack(w, cs.opening_frame(w)), {"width": 0.0, "height": 0.0})
 
     def test_recess(self):
         for schema in SCHEMAS:
