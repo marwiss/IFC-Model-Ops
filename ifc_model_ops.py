@@ -44,7 +44,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.172.0"
+__version__ = "1.173.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -4753,7 +4753,7 @@ class _SolidForms:
         if self.sloping_slab(slab):
             f, lift = self.sloped_frame(slab), 0.0
         else:
-            g = self.slab_frame(slab, True)
+            g = self.lay_slab(slab)
             rep, item = self.body_item(slab)
             f = {"rel": _cs_compose(g["M"], _cs_invert(_cs_axes(item.Position))), "rep": rep, "item": item, "outline": g["outline"], "corners": g["corners"], "holes": g["holes"], "thickness": g["thickness"], "sloped": None}
             lift = g["top"] * self.scale
@@ -27992,7 +27992,514 @@ class Touched:
             return None
 
 
-class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _WallPieces, _NestedHeld, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Networks, _Insulation, _Takeovers, _Framing, _LayerParts, _SlabParts, _Rebars, _RoomFinishes, _RoomParts, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays, _Wholes, _Alike, _Requests, _References, _ServiceLives, _SlabSplits, _Origins):
+class _NotStretched(Exception):
+    """A form that stretch_item gives no other size, in words."""
+
+
+class _Stretch:
+    """How the points along one axis move when an opening gets another size (1.173.0): what lies in a gap grows evenly there, and what lies between two
+    gaps moves with its size kept. gaps are (from, to, how much it grows) in rising order, shift what lies below them moves."""
+
+    def __init__(self, shift, gaps, tol):
+        self.shift, self.gaps, self.tol = shift, [g for g in gaps if abs(g[2]) > 1e-12], tol
+
+    def __call__(self, u):
+        return u + self.shift + sum(e * min(1.0, max(0.0, (u - a) / (b - a))) for a, b, e in self.gaps)
+
+    def crosses(self, u, v):
+        """Whether what reaches from u to v would change its size."""
+        lo, hi = min(u, v), max(u, v)
+        return any(lo < b - self.tol and hi > a + self.tol for a, b, _ in self.gaps)
+
+    def seen(self, sign, was, now):
+        """The same in coordinates whose axis runs along (sign 1) or against (-1) this one, with the origin at was, and at now afterwards."""
+        if sign > 0:
+            return _Stretch(self.shift + was - now, [(a - was, b - was, e) for a, b, e in self.gaps], self.tol)
+        return _Stretch(now - was - self.shift - sum(e for _, _, e in self.gaps), [(was - b, was - a, e) for a, b, e in reversed(self.gaps)], self.tol)
+
+
+class _Resizing:
+    """Another width and height for openings, doors and windows drawn in another way than create_opening's (1.173.0): by a type's shape or by
+    another program. The panes and the leaves grow, the frames, the linings and the handles keep their sizes."""
+
+    LOOSE_FACES = ("IfcFacetedBrep", "IfcShellBasedSurfaceModel", "IfcFaceBasedSurfaceModel", "IfcClosedShell", "IfcOpenShell", "IfcConnectedFaceSet", "IfcFace",
+                   "IfcFaceBound", "IfcFaceOuterBound", "IfcPolyLoop", "IfcCartesianPoint")
+    TESSELLATED = ("IfcTriangulatedFaceSet", "IfcPolygonalFaceSet", "IfcIndexedPolygonalFace", "IfcIndexedPolygonalFaceWithVoids", "IfcCartesianPointList3D")
+    LOOSE_LINES = ("IfcGeometricSet", "IfcGeometricCurveSet", "IfcPolyline", "IfcIndexedPolyCurve", "IfcCartesianPointList2D", "IfcCartesianPointList3D", "IfcCartesianPoint")
+
+    def drawn_frame(self, e):
+        """opening_frame for an opening another program drew: any forms that together are one box through a straight, upright wall, extruded in any
+        direction. hole is then None, and the wall's extent is that of its body; the refusal of cannot says what is in the way."""
+        s, tol = self.scale, self.u(1e-4)
+        opening = e if e.is_a("IfcOpeningElement") else next((r.RelatingOpeningElement for r in (getattr(e, "FillsVoids", None) or ())), None)
+        if opening is None:
+            raise self.cannot(e, "it fills no opening", "create_opening")
+        wall = next((r.RelatingBuildingElement for r in (getattr(opening, "VoidsElements", None) or ())), None)
+        if wall is None or not wall.is_a("IfcWall"):
+            raise self.cannot(e, "its opening is in %s, not in a wall" % ("no element" if wall is None else "%s #%d" % (wall.is_a(), wall.id())), "create_opening")
+        if not self.movable(opening) or _cs_placement(wall.ObjectPlacement) is None:
+            raise self.cannot(e, "the placement of its opening cannot be read", "create_opening")
+        O = _cs_compose(_cs_invert(_cs_placement(wall.ObjectPlacement)), _cs_placement(opening.ObjectPlacement))
+        pts = [_cs_at(O, p) for r in _cs_bodies(opening) for i in r.Items or () for p in self.drawn_points(i)]
+        if not self.along(O) or not pts:
+            raise self.cannot(e, "its opening is %s" % ("of a form that cannot be read" if self.along(O) else "turned in its wall"), "create_opening")
+        x0, x1, z0, z1 = min(p[0] for p in pts), max(p[0] for p in pts), min(p[2] for p in pts), max(p[2] for p in pts)
+        round_ = any(i.is_a() == "IfcExtrudedAreaSolid" and self.solid_rings(i.SweptArea)[1] == "fixed" for r in _cs_bodies(opening) for i in r.Items or ())
+        if round_ or any(min(p[0] - x0, x1 - p[0]) > tol or min(p[2] - z0, z1 - p[2]) > tol for p in pts):
+            raise self.cannot(e, "its opening is not rectangular", "create_opening")
+        form = self.wall_form(wall)
+        if form is not None and (form["arc"] is not None or form["slant"] != 0.0):
+            raise self.cannot(e, "its wall is curved or leans", "create_opening")
+        if form is not None:
+            bx0, bx1, bz0, bz1 = min(form["lo"]), max(form["hi"]), form["base"], form["base"] + form["height"]
+        else:
+            _rep, item = self.body_item(wall)
+            m = _cs_axes(item.Position) if item is not None and item.is_a("IfcExtrudedAreaSolid") else None
+            rings = self.solid_rings(item.SweptArea)[0] if m is not None else None
+            if not rings or any(len(c) == 4 for c in rings[0]) or abs(m[2][2] - 1.0) > 1e-9 or abs((_cs_unit([float(c) for c in item.ExtrudedDirection.DirectionRatios]) or [0.0] * 3)[2] - 1.0) > 1e-9:
+                raise self.cannot(e, "how far its wall reaches cannot be read%s" % (", which is cut along a roof or another element" if item is not None and item.is_a("IfcBooleanResult") else ""), "create_opening")
+            body = [_cs_at(m, (c[0], c[1], 0.0)) for c in rings[0]]
+            bx0, bx1, bz0, bz1 = min(p[0] for p in body), max(p[0] for p in body), m[3][2], m[3][2] + float(item.Depth)
+        return {"opening": opening, "wall": wall, "hole": None, "round": False, "form": {"arc": None, "slant": 0.0}, "cos": 1.0,
+                "fillings": [r.RelatedBuildingElement for r in (getattr(opening, "HasFillings", None) or ())],
+                "offset": x0 * s, "width": (x1 - x0) * s, "sill": z0 * s, "height": (z1 - z0) * s, "bx0": bx0 * s, "bx1": bx1 * s, "bz0": bz0 * s, "bz1": bz1 * s}
+
+    @staticmethod
+    def along(m):
+        """Whether a matrix runs along or against the wall, and stands upright."""
+        return abs(abs(m[0][0]) - 1.0) < 1e-6 and abs(m[2][2] - 1.0) < 1e-6
+
+    @staticmethod
+    def solid_rings(profile):
+        """(the outlines of a profile as corners with arcs, its kind): rectangle, free, or fixed for one that can move but not grow; (None, None) when it cannot be read."""
+        if profile.is_a() == "IfcRectangleProfileDef":
+            return [[tuple(p) for p in _cs_profile_points(profile)]], "rectangle"
+        if profile.is_a() in ("IfcArbitraryClosedProfileDef", "IfcArbitraryProfileDefWithVoids"):
+            rings = [_cs_curve_corners(profile.OuterCurve)] + [_cs_hole_corners(c) for c in getattr(profile, "InnerCurves", None) or ()]
+            return (rings, "free") if all(rings) else (None, None)
+        if profile.is_a("IfcCircleProfileDef"):
+            m, r = _cs_axes(profile.Position), float(profile.Radius)
+            return [[tuple(_cs_at(m, (x, y, 0.0))[:2]) for x, y in ((-r, -r), (r, -r), (r, r), (-r, r))]], "fixed"
+        pts = [tuple(p) for p in _cs_profile_points(profile)]
+        return ([pts], "fixed") if pts else (None, None)
+
+    def drawn_points(self, item, depth=0):
+        """The points an item's extent is read from, in its own coordinates; [] when a part of it cannot be read."""
+        if item.is_a("IfcMappedItem") and depth < 8:
+            T, _ = self.map_frame(item)
+            each = [self.drawn_points(i, depth + 1) for i in item.MappingSource.MappedRepresentation.Items or ()]
+            return [_cs_at(T, p) for pts in each for p in pts] if all(each) else []
+        if item.is_a() == "IfcExtrudedAreaSolid":
+            rings, _ = self.solid_rings(item.SweptArea)
+            m, d = _cs_axes(item.Position), _cs_unit([float(c) for c in item.ExtrudedDirection.DirectionRatios])
+            return [_cs_at(m, (x + d[0] * k, y + d[1] * k, d[2] * k)) for x, y in _cs_chords(rings[0]) for k in (0.0, float(item.Depth))] if rings and d else []
+        if item.is_a("IfcTessellatedFaceSet"):
+            return [[float(c) for c in p] for p in item.Coordinates.CoordList]
+        if item.is_a() in self.LOOSE_FACES:
+            parts = list(self.m.traverse(item))
+            return [([float(c) for c in p.Coordinates] + [0.0])[:3] for p in parts if p.is_a("IfcCartesianPoint")] if all(p.is_a() in self.LOOSE_FACES for p in parts) else []
+        return []
+
+    @staticmethod
+    def map_frame(item):
+        """(the matrix from a map's items to where the mapped item draws them, its scale); a plan's operator has only two axes."""
+        op, src = item.MappingTarget, _cs_axes(item.MappingSource.MappingOrigin)
+        if op.is_a("IfcCartesianTransformationOperator3D"):
+            T, scale = _cs_operator(op)
+        else:
+            x = _cs_unit([float(c) for c in op.Axis1.DirectionRatios][:2] + [0.0]) if op.Axis1 is not None else [1.0, 0.0, 0.0]
+            y = _cs_unit([float(c) for c in op.Axis2.DirectionRatios][:2] + [0.0]) if op.Axis2 is not None else [-x[1], x[0], 0.0]
+            scale = float(op.Scale) if op.Scale is not None else 1.0
+            T = [x, y, [0.0, 0.0, 1.0], ([float(c) for c in op.LocalOrigin.Coordinates] + [0.0])[:3]]
+        return _cs_compose(T, src), scale
+
+    # -- where a door or window grows
+    def grown(self, f, x, dw, dh):
+        """(along the wall, up): how a door's or window's points in its wall's coordinates move when its opening, whose lower corner at the wall's start stays, grows by dw and
+        dh (file units). It grows in its panes and leaves: the gaps between the coordinates its body has, at least a third as wide as the widest, each by its share. A
+        door grows in height only in the uppermost of them, so that the handle keeps its height above the floor."""
+        s, tol = self.scale, self.u(1e-4)
+        W = _cs_compose(_cs_invert(_cs_placement(f["wall"].ObjectPlacement)), _cs_placement(x.ObjectPlacement))
+        each = [self.drawn_points(i) for r in _cs_bodies(x) for i in r.Items or ()]
+        if not self.along(W) or not each or not all(each):
+            raise self.cannot(x, "it is turned in its opening" if not self.along(W) else "it has no body whose size can be read", "create_opening")
+        out = []
+        for k, lo, size, more in ((0, f["offset"] / s, f["width"] / s, dw), (2, f["sill"] / s, f["height"] / s, dh)):
+            hi, at = lo + size, sorted({round(min(max(_cs_at(W, p)[k], lo), lo + size), 9) for pts in each for p in pts})
+            gaps = [(a, b) for a, b in zip(at, at[1:]) if b - a > tol]
+            if not gaps or at[-1] - at[0] < 0.5 * (hi - lo):
+                raise self.cannot(x, "its body does not fill its opening, so what would grow cannot be told", "create_opening")
+            widest = max(b - a for a, b in gaps)
+            gaps = [(a, b) for a, b in gaps if b - a >= widest / 3.0]
+            if k == 2 and x.is_a("IfcDoor"):
+                gaps = gaps[-1:]
+            free = sum(b - a for a, b in gaps)
+            if abs(more) > 1e-12 and free + more < max(0.1 * free, self.u(0.02)):
+                raise DataspatiumError("%s cannot be %.4g m %s: its frame and lining keep their sizes, and it must be more than %.4g m"
+                                       % (self.element_label(x), (size + more) * s, "high" if k else "wide", (size - free + max(0.1 * free, self.u(0.02))) * s))
+            out.append(_Stretch(0.0, [(a, b, more * (b - a) / free) for a, b in gaps], self.u(1e-5)))
+        return out
+
+    # -- forms made another size, in a copy that only they use
+    def stretch_rep(self, rep, gx, gz):
+        for i in list(rep.Items or ()):
+            self.stretch_item(i, gx, gz)
+
+    def stretch_item(self, item, gx, gz):
+        """An item's points moved by gx along x and gz along z, in place; _NotStretched for a form that would become another one: an edge that is
+        neither along the axis nor inside a flat face must not lie where it grows."""
+        if item.is_a() == "IfcExtrudedAreaSolid":
+            return self.stretch_solid(item, gx, gz)
+        if item.is_a("IfcBoundingBox"):
+            lo = [float(c) for c in item.Corner.Coordinates]
+            hi = [lo[0] + float(item.XDim), lo[1] + float(item.YDim), lo[2] + float(item.ZDim)]
+            item.Corner = self.point(round(gx(lo[0]), 9), lo[1], round(gz(lo[2]), 9))
+            item.XDim, item.ZDim = round(gx(hi[0]) - gx(lo[0]), 9), round(gz(hi[2]) - gz(lo[2]), 9)
+            return None
+        parts = {p.id(): p for p in self.m.traverse(item) if p.id()}.values()
+        kinds = {p.is_a() for p in parts}
+        faces = item.is_a() in self.LOOSE_FACES or item.is_a() in self.TESSELLATED
+        if not kinds <= set((self.LOOSE_FACES if item.is_a() in self.LOOSE_FACES else self.TESSELLATED) if faces else self.LOOSE_LINES):
+            raise _NotStretched("an %s" % item.is_a() if item.is_a() not in self.LOOSE_LINES + self.LOOSE_FACES else "an %s" % sorted(kinds - set(self.LOOSE_LINES + self.LOOSE_FACES))[0])
+        if faces:
+            self.straight_faces(self.face_rings(item, parts), gx, gz)
+        else:
+            for c in parts:
+                pts = [p.Coordinates for p in c.Points] if c.is_a("IfcPolyline") else c.Points.CoordList if c.is_a("IfcIndexedPolyCurve") else ()
+                if c.is_a("IfcIndexedPolyCurve") and any(s.is_a("IfcArcIndex") and any(gx.crosses(pts[a - 1][0], pts[b - 1][0]) for a, b in zip(s.wrappedValue, s.wrappedValue[1:])) for s in c.Segments or ()):
+                    raise _NotStretched("an arc over what would grow")
+                if any(not self.straight(a, b, gx, gz) for a, b in zip(pts, pts[1:])):
+                    raise _NotStretched("a slanting line over what would grow")
+        there = lambda c: [round(gx(float(c[0])), 9) + 0.0] + [float(v) for v in c[1:2]] + [round(gz(float(v)), 9) + 0.0 for v in c[2:3]]  # noqa: E731
+        for p in parts:
+            if p.is_a("IfcCartesianPoint"):
+                p.Coordinates = there(p.Coordinates)
+            elif p.is_a() in ("IfcCartesianPointList2D", "IfcCartesianPointList3D"):
+                p.CoordList = [there(c) for c in p.CoordList]
+        return None
+
+    @staticmethod
+    def straight(a, b, gx, gz):
+        """Whether the edge from a to b keeps its direction: it lies along the axis it grows along, or nothing of it grows."""
+        for k, g in ((0, gx), (2, gz)):
+            if k < len(a) and g.crosses(float(a[k]), float(b[k])) and any(abs(float(a[j]) - float(b[j])) > g.tol for j in range(len(a)) if j != k):
+                return False
+        return True
+
+    @staticmethod
+    def face_rings(item, parts):
+        """The faces of a body of faces, each as its rings of points."""
+        if item.is_a("IfcTessellatedFaceSet"):
+            pts = [tuple(float(c) for c in p) for p in item.Coordinates.CoordList]
+            at = lambda i: pts[(item.PnIndex[i - 1] if getattr(item, "PnIndex", None) else i) - 1]  # noqa: E731
+            if item.is_a("IfcTriangulatedFaceSet"):
+                return [[[at(i) for i in t]] for t in item.CoordIndex]
+            return [[[at(i) for i in r] for r in (f.CoordIndex, *(getattr(f, "InnerCoordIndices", None) or ()))] for f in item.Faces]
+        return [[[tuple(float(c) for c in p.Coordinates) for p in b.Bound.Polygon] for b in f.Bounds] for f in parts if f.is_a() == "IfcFace"]
+
+    def straight_faces(self, faces, gx, gz):
+        """_NotStretched when an edge would turn: one that is not straight, unless it only divides a flat face, as in triangles or where a hole's ring is joined to the outer one."""
+        odd = {}
+        for rings in faces:
+            normal = [0.0, 0.0, 0.0]
+            for p, q in zip(rings[0], rings[0][1:] + rings[0][:1]):
+                normal = [normal[0] + (p[1] - q[1]) * (p[2] + q[2]), normal[1] + (p[2] - q[2]) * (p[0] + q[0]), normal[2] + (p[0] - q[0]) * (p[1] + q[1])]
+            normal = _cs_unit(normal)
+            for ring in rings:
+                for p, q in zip(ring, ring[1:] + ring[:1]):
+                    if not self.straight(p, q, gx, gz):
+                        odd.setdefault(frozenset(tuple(round(c / gx.tol) for c in v) for v in (p, q)), []).append(normal)
+        for normals in odd.values():
+            if len(normals) != 2 or None in normals or abs(abs(_cs_dot(*normals)) - 1.0) > 1e-6:
+                raise _NotStretched("a slanting or curved edge over what would grow")
+
+    def stretch_solid(self, item, gx, gz):
+        """An extruded solid whose outline or length grows: its profile and its position made anew, or only moved when nothing of it grows."""
+        A, d, depth = _cs_axes(item.Position), _cs_unit([float(c) for c in item.ExtrudedDirection.DirectionRatios]), float(item.Depth)
+        rings, kind = self.solid_rings(item.SweptArea)
+        if not rings or d is None:
+            raise _NotStretched("a profile of a kind that cannot be read (%s)" % item.SweptArea.is_a())
+        run = [c * depth for c in _cs_turn(A, d)]
+        at = lambda p: _cs_at(A, (p[0], p[1], 0.0))  # noqa: E731
+        end = lambda p: [a + b for a, b in zip(p, run)]  # noqa: E731
+        new = lambda p: [gx(p[0]), p[1], gz(p[2])]  # noqa: E731
+        drawn = [[at(p) for p in _cs_chords(r)] for r in rings]
+        pts = [q for ring in drawn for p in ring for q in (p, end(p))]
+        spans = [(min(p[k] for p in pts), max(p[k] for p in pts)) for k in (0, 2)]
+        if not gx.crosses(*spans[0]) and not gz.crosses(*spans[1]):
+            origin = [A[3][0] + gx(spans[0][0]) - spans[0][0], A[3][1], A[3][2] + gz(spans[1][0]) - spans[1][0]]
+        else:
+            edges = [e for ring in drawn for e in zip(ring, ring[1:] + ring[:1])] + [(ring[0], end(ring[0])) for ring in drawn]
+            if kind == "fixed" or any(not self.straight(a, b, gx, gz) for a, b in edges):
+                raise _NotStretched("a slanting or curved edge over what would grow")
+            origin, foot = new(A[3]), new(drawn[0][0])
+            origin = [o + _cs_dot([a - b for a, b in zip(foot, origin)], A[2]) * z for o, z in zip(origin, A[2])]
+            item.Depth = round(math.dist(new(end(drawn[0][0])), foot), 9)
+            back = lambda x, y: tuple(round(_cs_dot([a - b for a, b in zip(new(at((x, y))), origin)], A[k]), 9) + 0.0 for k in (0, 1))  # noqa: E731
+            was = item.SweptArea
+            rings = [_cs_moved(r, back) for r in rings]
+            if kind == "rectangle":
+                R = _cs_axes(was.Position)
+                us, vs = [[p[0] * R[k][0] + p[1] * R[k][1] for p in rings[0]] for k in (0, 1)]
+                u, v = (min(us) + max(us)) / 2.0, (min(vs) + max(vs)) / 2.0
+                middle = [u * R[0][k] + v * R[1][k] for k in (0, 1)]
+                place = self.m.createIfcAxis2Placement2D(self.point(*[round(c, 9) + 0.0 for c in middle]), self.direction(R[0][0], R[0][1]))
+                item.SweptArea = self.m.createIfcRectangleProfileDef(was.ProfileType, was.ProfileName, place, round(max(us) - min(us), 9), round(max(vs) - min(vs), 9))
+            else:
+                item.SweptArea = self.holed_profile(self.outline_curve(rings[0]), [self.hole_curve(r) for r in rings[1:]])
+                item.SweptArea.ProfileName = was.ProfileName
+            self.drop(was)
+        position = item.Position
+        item.Position = self.placement_of([A[0], A[1], A[2], origin], False)
+        self.drop(position)
+
+    # -- an opening, and a door or window in it
+    def shape_again(self, shape):
+        """A copy of a shape with its looks, whose maps are the same ones."""
+        import ifcopenshell.util.element as el
+        new = el.copy_deep(self.m, shape, exclude=["IfcGeometricRepresentationContext", "IfcRepresentationMap"])
+        self.carry_looks(shape, new)
+        return new
+
+    def stretch_opening(self, f, dw, dh):
+        """The shape of an opening of drawn_frame made dw wider and dh higher from the corner that stays, all its representations."""
+        s, opening = self.scale, f["opening"]
+        O = _cs_compose(_cs_invert(_cs_placement(f["wall"].ObjectPlacement)), _cs_placement(opening.ObjectPlacement))
+        x, z, w, h = f["offset"] / s, f["sill"] / s, f["width"] / s, f["height"] / s
+        gx = _Stretch(0.0, [(x, x + w, dw)], self.u(1e-5)).seen(1.0 if O[0][0] > 0 else -1.0, O[3][0], O[3][0])
+        gz = _Stretch(0.0, [(z, z + h, dh)], self.u(1e-5)).seen(1.0, O[3][2], O[3][2])
+        old = opening.Representation
+        opening.Representation = self.shape_again(old)
+        try:
+            for r in opening.Representation.Representations:
+                self.stretch_rep(r, gx, gz)
+        except _NotStretched as why:
+            raise self.cannot(opening, "its form has %s" % why, "create_opening")
+        self.drop_shape(old)
+        self.leave_behind(opening, *self.OPENING_KEYS)
+
+    def stretch_fill(self, x, f, gx, gz, dw, dh):
+        """A door or window of any form, in a wall, made another size by gx and gz (grown), its placement at the same place in its opening. A shape its type
+        has is stretched in a type of its own (type_sized), so that no other door or window changes."""
+        import ifcopenshell.util.element as el
+        s, plane = self.scale, _cs_placement(f["wall"].ObjectPlacement)
+        W = _cs_compose(_cs_invert(plane), _cs_placement(x.ObjectPlacement))
+
+        def held(p, lo, size, more):  # a point's place in the opening: at an edge it stays at that edge, between them it keeps its share
+            return p + more * min(1.0, max(0.0, (p - lo) / size))
+        spot = lambda p: (held(p[0], f["offset"] / s, f["width"] / s, dw), held(p[2], f["sill"] / s, f["height"] / s, dh))  # noqa: E731
+        sx, at = 1.0 if W[0][0] > 0 else -1.0, spot(W[3])
+        old, t = x.Representation, el.get_type(x)
+        new, maps, gone = self.shape_again(old), {}, []
+        for was, rep in zip(old.Representations, new.Representations):
+            try:
+                for i in list(rep.Items or ()):
+                    if not i.is_a("IfcMappedItem"):
+                        self.stretch_item(i, gx.seen(sx, W[3][0], at[0]), gz.seen(1.0, W[3][2], at[1]))
+                        continue
+                    T, scale = self.map_frame(i)
+                    if abs(scale - 1.0) > 1e-9 or not self.along(T):
+                        raise _NotStretched("its type's shape turned or scaled")
+                    M = _cs_compose(W, T)
+                    to = spot(M[3])
+                    key = i.MappingSource.id(), tuple(round(v, 6) for v in (M[0][0], M[3][0], M[3][2]))
+                    if key not in maps:
+                        maps[key] = self.map_again(i.MappingSource, gx.seen(1.0 if M[0][0] > 0 else -1.0, M[3][0], to[0]), gz.seen(1.0, M[3][2], to[1]))
+                    i.MappingSource = maps[key]
+                    move = [sx * (to[0] - at[0]) - T[3][0], 0.0, to[1] - at[1] - T[3][2]]
+                    if any(abs(c) > 1e-9 for c in move):
+                        was_at, i.MappingTarget = i.MappingTarget, el.copy(self.m, i.MappingTarget)
+                        i.MappingTarget.LocalOrigin = self.point(*[round(float(a) + b, 9) for a, b in zip(was_at.LocalOrigin.Coordinates, move)])
+                        self.drop(was_at)
+            except _NotStretched as why:
+                if (rep.RepresentationIdentifier or "") in ("Body", "Facetation", "Reference", ""):
+                    raise self.cannot(x, "its form has %s" % why, "create_opening")
+                gone.append((was, rep, why))
+        reps = {a.id(): None if any(r == g[1] for g in gone) else r for a, r in zip(old.Representations, new.Representations)}
+        if gone:  # a drawing of it, such as a door's swing in the plan
+            new.Representations = [r for r in new.Representations if all(r != g[1] for g in gone)]
+            for _, rep, why in gone:
+                self.drop(rep, keep=[rep.ContextOfItems])
+            self.note_once("the %s drawing of %s has %s, so it was taken off with the old size; create_plan_symbols draws a plan symbol" % (gone[0][0].RepresentationIdentifier, self.element_label(x), gone[0][2]))
+        x.Representation = new
+        lost = [m for g in gone for m in self.maps_drawn(g[0])]
+        pairs = [(self.m.by_id(k[0]), m) for k, m in maps.items()] + [(m, None) for m in lost]
+        self.type_sized(x, t, pairs, reps, f, dw, dh)
+        was_drawn = [m.id() for m, _ in pairs]
+        self.drop_shape(old)
+        for i in was_drawn:  # those that went with the shape are gone
+            m = _there(self.m, i)
+            if m is not None and m.is_a("IfcRepresentationMap"):
+                self.drop_map(m)
+        move = [at[0] - W[3][0], 0.0, at[1] - W[3][2]]
+        if any(abs(c) > 1e-9 for c in move):
+            self.shift(x, plane, move)
+
+    def map_again(self, rmap, gx, gz):
+        """A type's representation map copied, with its looks and its shape aspects, and stretched."""
+        import types
+        import ifcopenshell.util.element as el
+        rep = rmap.MappedRepresentation
+        new = el.copy_deep(self.m, rep, exclude=["IfcGeometricRepresentationContext", "IfcRepresentationMap"])
+        self.carry_looks(types.SimpleNamespace(Representations=[rep]), types.SimpleNamespace(Representations=[new]))
+        self.stretch_rep(new, gx, gz)
+        out = self.m.createIfcRepresentationMap(el.copy_deep(self.m, rmap.MappingOrigin), new)
+        pairs = {a.id(): b for a, b in zip(rep.Items, new.Items)}
+        for a in sorted(getattr(rmap, "HasShapeAspects", None) or (), key=lambda r: r.id()):
+            reps = [self.m.createIfcShapeRepresentation(r.ContextOfItems, r.RepresentationIdentifier, r.RepresentationType, items)
+                    for r in a.ShapeRepresentations for items in [[pairs[i.id()] for i in r.Items if i.id() in pairs]] if items]
+            if reps:
+                self.m.create_entity("IfcShapeAspect", ShapeRepresentations=reps, Name=a.Name, Description=a.Description, ProductDefinitional=a.ProductDefinitional, PartOfProductDefinitionShape=out)
+        return out
+
+    @staticmethod
+    def maps_drawn(rep):
+        """The maps a representation draws."""
+        return [i.MappingSource for i in rep.Items or () if i.is_a("IfcMappedItem")]
+
+    def type_sized(self, x, t, pairs, reps, f, dw, dh):
+        """Which type a door or window has in its new size: the same when it is the only one of it, and also when the type's doors and windows already have
+        several sizes or shapes, which then has one more; one in the model that has just this name and shape; else a copy of it with a GlobalId of its own. The other doors and
+        windows of the type keep it, their size and their shape. pairs is (a map x drew, the map it draws now or None), reps the representation each of x's own became."""
+        import ifcopenshell.util.element as el
+        if t is None or not hasattr(t, "RepresentationMaps"):
+            return
+        s = self.scale
+        was = tuple(float(v) * s if v else k for v, k in zip((x.OverallWidth, x.OverallHeight), (f["width"], f["height"])))
+        now = (was[0] + dw * s, was[1] + dh * s)
+        others = [o for o in el.get_types(t) if o != x]
+        others_draw = {m.id() for o in others for r in (o.Representation.Representations if getattr(o, "Representation", None) is not None else ()) for m in self.maps_drawn(r)}
+        new = {m.id(): n for m, n in pairs}
+        own = [m for m in t.RepresentationMaps or () if m.MappedRepresentation.id() in reps and not m.MapUsage]  # ArchiCAD: the type shows x's own representation
+        new.update((m.id(), self.m.createIfcRepresentationMap(el.copy_deep(self.m, m.MappingOrigin), reps[m.MappedRepresentation.id()]) if reps[m.MappedRepresentation.id()] is not None else None) for m in own)
+        mixed = sum(self.is_body(m.MappedRepresentation) for m in t.RepresentationMaps or ()) > 1 or any(
+            getattr(o, k, None) and abs(float(getattr(o, k)) * s - v) > 1e-6 for o in others for k, v in zip(("OverallWidth", "OverallHeight"), was))
+        name = self.sized_name(t.Name, was, now)
+        named = name if name is not None else ("%s (%d x %d)" % (_ifc_text(t.Name) or "", *(round(v * 1000.0) for v in now))).strip()
+        drawn = [n for _, n in pairs if n is not None]
+        alike = next(((c, found) for c in self.m.by_type(t.is_a(), include_subtypes=False) if c != t and _ifc_text(c.Name) == named for found in [self.same_maps(c, drawn)] if found), None) if drawn and not mixed else None
+        if mixed or (not others and alike is None):
+            kept = [[m] if m.id() not in new else ([m] if m.id() in others_draw else []) + [new[m.id()]] for m in t.RepresentationMaps or ()]
+            t.RepresentationMaps = [m for k in kept for m in k if m is not None] or None
+            if not others and name is not None:
+                self.rename_sized(x, t, name)
+            if not mixed:
+                self.fill_sizes[t.id()] = now
+        else:
+            if alike is not None:
+                into, found = alike
+                same = {n.id(): c for n, c in zip(drawn, found)}
+                for r in x.Representation.Representations:
+                    for i in r.Items or ():
+                        if i.is_a("IfcMappedItem") and i.MappingSource.id() in same:
+                            i.MappingSource = same[i.MappingSource.id()]
+                for n in drawn:
+                    self.drop_map(n)
+                into.RepresentationMaps = list(into.RepresentationMaps or ()) + [new[m.id()] for m in own if new[m.id()] is not None]
+            else:
+                into = self.copy_class(t)
+                into.RepresentationMaps = [new[m.id()] for m in t.RepresentationMaps or () if new.get(m.id()) is not None] or None
+                if getattr(into, "Tag", None) is not None:
+                    into.Tag = None  # the other program's number of the type it was
+                self.leave_library(into)
+                self.share_material(t, into)
+                self.register(into, ref=False)
+                self.fill_sizes[into.id()] = now
+                self.note_once("%s %r has %d more of its own size, which stay as they are: %s has got a type of its own, %r" % (t.is_a(), _ifc_text(t.Name) or "", len(others), self.element_label(x), named))
+            for rel in [r for r in (getattr(x, "IsTypedBy", None) or getattr(x, "IsDefinedBy", None) or ()) if r.is_a("IfcRelDefinesByType")]:
+                rest = [o for o in rel.RelatedObjects if o.id() != x.id()]
+                if rest:
+                    rel.RelatedObjects = rest
+                else:
+                    self.remove_relation(rel)
+            t.RepresentationMaps = [m for m in t.RepresentationMaps or () if m not in own] or None
+            self.relate_type(x, into)
+            into.Name = t.Name if alike is None else into.Name
+            self.rename_sized(x, into, named)
+            if not others:
+                self.note_once("type %s %r types nothing any more; purge_unused removes such types" % (t.is_a(), _ifc_text(t.Name) or ""))
+        for m in own:
+            self.drop_map(m)
+        self.touch(t)
+        self.type_offsets(el.get_type(x), was, f, dw, dh)
+        self.say_old_sizes(x, was, now)
+
+    def same_maps(self, t, maps):
+        """The maps of a type whose shapes are those of maps, in their order; None unless it has them all."""
+        def told(rep):
+            out = []
+            for p in self.m.traverse(rep):
+                if not p.is_a("IfcRepresentationContext") and not p.is_a("IfcPresentationItem"):
+                    flat = [v for k in p for v in ((w for c in k for w in (c if isinstance(c, tuple) else (c,))) if isinstance(k, tuple) else (k,)) if isinstance(v, float)]
+                    out.append((p.is_a(), tuple(round(v, 5) + 0.0 for v in flat))) if flat else None
+            return rep.RepresentationIdentifier, sorted(out)
+        have = [(told(m.MappedRepresentation), m) for m in t.RepresentationMaps or ()]
+        out = [next((m for k, m in have if k == told(n.MappedRepresentation)), None) for n in maps]
+        return None if None in out else out
+
+    @staticmethod
+    def sized_name(name, was, now):
+        """A name in which the size stands, such as 1000 x 2100, 0915 x 2134mm or 10x21, with the new one there; None for a name that does not say it."""
+        hits = []
+
+        def put(m):
+            for unit in (1000.0, 100.0, 10.0, 1.0):
+                for turn in (1, -1):
+                    if all(abs(float(m.group(k).replace(",", ".")) / unit - v) <= 0.0006 for k, v in zip((1, 3), was[::turn])):
+                        hits.append(m)
+                        text = [("%.4f" % (v * unit)).rstrip("0").rstrip(".") for v in now[::turn]]
+                        text = [c.zfill(len(m.group(k))) if m.group(k).startswith("0") and unit > 1.0 else c.replace(".", ",") if "," in m.group(k) else c for k, c in zip((1, 3), text)]
+                        return text[0] + m.group(2) + text[1]
+            return m.group(0)
+        out = re.sub(r"(?<![\d.,])(\d+(?:[.,]\d+)?)(\s*(?:mm|cm|m)?\s*[xX\u00d7*]\s*)(\d+(?:[.,]\d+)?)(?![\d.,]*\d)", put, _ifc_text(name) or "")
+        return out if hits else None
+
+    def rename_sized(self, x, t, name):
+        """A type named by its new size, and its door or window where its own name or ObjectType held the type's."""
+        old, t.Name = _ifc_text(t.Name) or "", name
+        for k in ("Name", "ObjectType"):
+            text = _ifc_text(getattr(x, k, None)) or ""
+            if old and old in text and old != name:
+                setattr(x, k, text.replace(old, name))
+
+    def leave_library(self, t):
+        """A type that has become another than the library's is no more said to be from there."""
+        for rel in list(getattr(t, "HasAssociations", None) or ()):
+            if rel.is_a("IfcRelAssociatesLibrary"):
+                rest = [x for x in rel.RelatedObjects if x != t]
+                if rest:
+                    rel.RelatedObjects = rest
+                else:
+                    self.remove_relation(rel)
+
+    def type_offsets(self, t, was, f, dw, dh):
+        """The shares of the width and the height at which a window type says its mullions and transoms stand, where the panes did not grow alike."""
+        for p in getattr(t, "HasPropertySets", None) or ():
+            if p.is_a("IfcWindowLiningProperties") and f.get("grown"):
+                for keys, g, lo, size, more in ((("FirstMullionOffset", "SecondMullionOffset"), f["grown"][0], f["offset"], was[0], dw), (("FirstTransomOffset", "SecondTransomOffset"), f["grown"][1], f["sill"], was[1], dh)):
+                    for k in keys:
+                        v = getattr(p, k, None)
+                        if v and 0.0 < v < 1.0 and more:
+                            lo_, size_ = lo / self.scale, size / self.scale
+                            setattr(p, k, round((g(lo_ + v * size_) - g(lo_)) / (size_ + more), 6))
+
+    def say_old_sizes(self, x, was, now):
+        """A note of the properties other programs gave a door or window, or its type, that still say its old width or height: they are theirs, and are left."""
+        import ifcopenshell.util.element as el
+        sets = [(r.RelatingPropertyDefinition, "Quantities") for r in getattr(x, "IsDefinedBy", None) or () if r.is_a("IfcRelDefinesByProperties")]
+        sets += [(p, "") for p in getattr(el.get_type(x), "HasPropertySets", None) or ()]
+        out = set()
+        for p, _ in sets:
+            for q in (getattr(p, "HasProperties", None) or ()) if p.is_a("IfcPropertySet") else (getattr(p, "Quantities", None) or ()) if p.is_a("IfcElementQuantity") and not (p.Name or "").startswith("Qto_") else ():
+                v = q.NominalValue.wrappedValue if q.is_a("IfcPropertySingleValue") and q.NominalValue is not None else q[3] if q.is_a("IfcPhysicalSimpleQuantity") else None
+                for word, a, b in (("width", was[0], now[0]), ("height", was[1], now[1])):
+                    if q.Name.lower() in (word, "overall" + word) and isinstance(v, float) and abs(a - b) > 1e-6 and abs(v * self.scale - a) < 1e-4:
+                        out.add("%s.%s" % (_ifc_text(p.Name), _ifc_text(q.Name)))
+        if out:
+            self.note_once("%s has the new size, but these values that another program wrote still say the old one: %s; set_properties or set_quantities changes them" % (self.element_label(x), ", ".join(sorted(out)[:8])))
+
+
+class _ChangeSet(_Resizing, _TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _WallPieces, _NestedHeld, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Networks, _Insulation, _Takeovers, _Framing, _LayerParts, _SlabParts, _Rebars, _RoomFinishes, _RoomParts, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays, _Wholes, _Alike, _Requests, _References, _ServiceLives, _SlabSplits, _Origins):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -29304,6 +29811,11 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
     Since 1.156.0 (catalogue 1.130.0):
         layers_to_parts {ids, layers: [{..., taper}]}: a slab that falls toward drains over a level underside, whose layer with taper true takes up the fall; create_slab and
         edit_element give such a slab a type with layers, without a layer set usage.
+
+    Since 1.173.0 (catalogue 1.141.0):
+        edit_element, split_slab, mirror_elements, change_type and extend_walls take slabs that another program drew as one outline extruded straight up or down, and edit_element
+            the size and place of an opening, a door or a window whose shape is its type's or another program's; the others of the type keep theirs. create_opening and
+            swap_fill place a type without a lining depth by its shape, and edit_fill_type refuses a type that ArchiCAD drew about its middle or for several sizes.
 
     Since 1.166.0 (catalogue 1.140.0):
         fit_spaces {ids}: rooms drawn anew to the walls round them as they stand, with their quantities and boundaries; refused when the walls do not close.
@@ -34174,7 +34686,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
                     self.set_local(pl, _cs_compose(_cs_invert(_cs_placement(pl.PlacementRelTo)), _cs_compose(R, _cs_compose(_cs_placement(pl), self.MIRROR_X))))
                     self.mirror_shape(e, 0.0)
                 else:
-                    f = self.slab_frame(e, True)
+                    f = self.lay_slab(e)
                     image = lambda r: _cs_moved(_cs_reversed(r), lambda x, y: mirrored((x, y)))  # noqa: E731
                     if f["holes"]:  # 1.128.0: both drawn anew, since edit_slab keeps the holes where they are
                         back, held = _cs_invert(f["M"]), self.hold_nested([e])
@@ -35971,7 +36483,10 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
     def slab_frame(self, slab, voids=False):
         """A slab of create_slab's form as edit_element reads it: its body (one outline of straight edges extruded straight up), the
         matrix M of the body's position in the storey's plane, its outline there (metres; corners with its arcs, outline with them as chords), its thickness (metres) and the height of its
-        top in the slab's coordinates (file units); else the refusal of cannot. voids takes a profile with holes too (1.127.0), given as holes."""
+        top in the slab's coordinates (file units); else the refusal of cannot. voids takes a profile with holes too (1.127.0), given as holes.
+        Since 1.173.0 the same slab drawn another way is read too: its profile a rectangle, or turned so that its z axis points down, and
+        extruded up or down, as Revit writes a floor. M is then where create_slab would have it, and otherwise is true: lay_slab draws it so
+        before its body is changed."""
         s = self.scale
         storey = self.container(slab)
         S = _cs_placement(storey.ObjectPlacement) if storey is not None else None
@@ -35979,13 +36494,13 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         bodies = _cs_bodies(slab)
         items = list(bodies[0].Items or ()) if len(bodies) == 1 else []
         item = items[0] if len(items) == 1 and items[0].is_a("IfcExtrudedAreaSolid") else None
-        profile = item.SweptArea if item is not None else None
-        curve = profile.OuterCurve if profile is not None and profile.is_a() in ("IfcArbitraryClosedProfileDef",) + (("IfcArbitraryProfileDefWithVoids",) if voids else ()) else None
-        inner = [_cs_hole_corners(c) for c in getattr(profile, "InnerCurves", None) or ()] if curve is not None else []
-        why, M = None, None
+        corners, holes = self.slab_corners(item.SweptArea, voids) if item is not None else (None, [])
+        why, M, position, d = None, None, None, None
         if S is None or P is None:
             why = "it is in no storey, or its placement cannot be read"
-        elif not _cs_curve_corners(curve) or not all(inner):
+        elif item is None:
+            why = self.other_body(bodies, items)
+        elif not corners or not all(holes):
             why = "its body is not one outline of straight edges and arcs extruded"
         else:
             position = _cs_axes(item.Position)
@@ -35993,13 +36508,68 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             d = _cs_unit([float(c) for c in item.ExtrudedDirection.DirectionRatios])
             if self.sloping_slab(slab):
                 why = "its top slopes (create_slab's slope)"
-            elif d is None or abs(d[2] - 1.0) > 1e-9 or abs(position[2][2] - 1.0) > 1e-9 or abs(M[2][2] - 1.0) > 1e-6:
-                why = "it is not extruded straight up"
+            elif abs(M[2][2]) < 0.05:
+                why = "it stands on edge"
+            elif abs(abs(M[2][2]) - 1.0) > 1e-6 and d is not None and abs(abs(d[2]) - 1.0) < 1e-9:
+                why = "its top slopes and its edges are at right angles to it, where create_slab draws a sloping slab with its edges plumb"
+            elif d is None or abs(abs(d[2]) - 1.0) > 1e-9 or abs(abs(position[2][2]) - 1.0) > 1e-9 or abs(M[2][2] - position[2][2]) > 1e-6:
+                why = "it is not extruded straight up or down from a level outline"
         if why:
             raise self.cannot(slab, why, "create_slab")
-        corners = _cs_moved(_cs_curve_corners(curve), lambda x, y: tuple(c * s for c in _cs_at(M, (x, y, 0.0))[:2]))
-        return {"item": item, "M": M, "outline": _cs_chords(corners), "corners": corners, "holes": [_cs_moved(r, lambda x, y: tuple(c * s for c in _cs_at(M, (x, y, 0.0))[:2])) for r in inner],
-                "thickness": float(item.Depth) * s, "top": _cs_axes(item.Position)[3][2] + float(item.Depth)}
+        there = lambda ring: _cs_moved(ring, lambda x, y: tuple(c * s for c in _cs_at(M, (x, y, 0.0))[:2]))  # noqa: E731
+        corners, holes = there(corners), [there(h) for h in holes]
+        start, end = position[3][2], position[3][2] + position[2][2] * d[2] * float(item.Depth)
+        otherwise = item.SweptArea.is_a("IfcRectangleProfileDef") or position[2][2] < 0.0 or d[2] < 0.0
+        if otherwise:  # turned half a turn about its x axis when its z axis points down, and with its origin on the underside
+            M = _cs_compose(M, [[1.0, 0.0, 0.0], [0.0, 1.0 if position[2][2] > 0.0 else -1.0, 0.0], [0.0, 0.0, 1.0 if position[2][2] > 0.0 else -1.0], [0.0, 0.0, 0.0]])
+            M = [M[0], M[1], M[2], [M[3][0], M[3][1], M[3][2] + min(start, end) - start]]
+        return {"item": item, "M": M, "outline": _cs_chords(corners), "corners": corners, "holes": holes, "thickness": float(item.Depth) * s, "top": max(start, end), "otherwise": otherwise}
+
+    @staticmethod
+    def slab_corners(profile, voids=False):
+        """(the outline, the holes) of a slab's profile as corners with their arcs, in its plane: an arbitrary one, or a rectangle (1.173.0);
+        (None, []) for a profile of another kind."""
+        if profile.is_a() == "IfcRectangleProfileDef":
+            return [tuple(p) for p in _cs_profile_points(profile)], []
+        if profile.is_a() not in ("IfcArbitraryClosedProfileDef",) + (("IfcArbitraryProfileDefWithVoids",) if voids else ()):
+            return None, []
+        return _cs_curve_corners(profile.OuterCurve), [_cs_hole_corners(c) for c in getattr(profile, "InnerCurves", None) or ()]
+
+    @staticmethod
+    def other_body(bodies, items):
+        """Why a body that is not one extruded solid cannot be changed by measures, in words (1.173.0)."""
+        if not bodies:
+            return "it has no body"
+        if len(bodies) > 1 or len(items) != 1:
+            return "its body is %d forms together, not one outline extruded" % (len(items) if len(bodies) == 1 else len(bodies))
+        kind = items[0].is_a()
+        if items[0].is_a("IfcBooleanResult"):
+            return "its body is an outline extruded and then cut (%s), and what is cut off would not follow" % kind
+        if items[0].is_a("IfcMappedItem"):
+            return "its body is its type's (%s)" % kind
+        return "its body is only faces (%s): the file does not say which outline and thickness they come from" % kind if not items[0].is_a("IfcSweptAreaSolid") else "its body is not one outline of straight edges and arcs extruded"
+
+    def lay_slab(self, slab):
+        """slab_frame of a slab whose body is drawn as create_slab draws it from here on (1.173.0): its outline seen from above, extruded up from its
+        underside. Nothing moves in space, and its solid, styles and layers are the same."""
+        f = self.slab_frame(slab, True)
+        if not f["otherwise"]:
+            return f
+        item = f["item"]
+        A, d = _cs_axes(item.Position), _cs_unit([float(c) for c in item.ExtrudedDirection.DirectionRatios])
+        corners, holes = self.slab_corners(item.SweptArea, True)
+        if A[2][2] < 0.0:
+            corners, *holes = [_cs_reversed(_cs_moved(r, lambda x, y: (x, -y))) for r in (corners, *holes)]
+        exact = lambda ring: _cs_moved(ring, lambda x, y: (round(x, 9) + 0.0, round(y, 9) + 0.0))  # noqa: E731
+        was, position = item.SweptArea, item.Position
+        item.SweptArea = self.holed_profile(self.outline_curve(exact(corners)), [self.hole_curve(exact(h)) for h in holes])
+        item.SweptArea.ProfileName = was.ProfileName
+        self.drop(was)
+        self.set_direction(item, "ExtrudedDirection", (0.0, 0.0, 1.0))
+        under = min(A[3][2], A[3][2] + A[2][2] * d[2] * float(item.Depth))
+        item.Position = self.placement_of([A[0], [-A[0][1], A[0][0], 0.0], [0.0, 0.0, 1.0], [A[3][0], A[3][1], under]], False)
+        self.drop(position)
+        return self.slab_frame(slab, True)
 
     def sloping_slab(self, slab):
         """Whether a slab is of create_slab's sloping form (catalogue 1.34.0): one profile in a plane that slopes, neither level nor
@@ -36040,6 +36610,8 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         f = self.slab_frame(slab, True)
         thickness, typ = self.edit_thickness(slab, op, "slab", f["thickness"]) if fit is None else (fit[0], None)
         top = f["top"] + (self.u(fit[1]) if fit is not None else 0.0)
+        if op.get("outline") is not None or abs(thickness - f["thickness"]) > 1e-9 or abs(top - f["top"]) > 1e-12:
+            f = self.lay_slab(slab)
         item = f["item"]
         if op.get("outline") is not None:
             back = _cs_invert(f["M"])
@@ -36063,11 +36635,11 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             self.give_type(slab, typ, "AXIS3", "NEGATIVE", 0.0)
         self.touch(slab)
 
-    def opening_frame(self, e):
+    def opening_frame(self, e, drawn=False):
         """An opening of create_opening's form in a wall of create_wall's form, or the door or window in it, as edit_element reads it:
         the opening, its wall, its body (hole), its doors and windows, its offset from the wall's start, width, sill above the
         wall's base and height (metres), and the extent of the wall's body along it and up (bx0, bx1, bz0, bz1, metres); else the refusal
-        of cannot."""
+        of cannot, or with drawn the same of an opening another program drew (drawn_frame, 1.173.0)."""
         s = self.scale
         opening = e if e.is_a("IfcOpeningElement") else next((r.RelatingOpeningElement for r in (getattr(e, "FillsVoids", None) or ())), None)
         if opening is None:
@@ -36076,6 +36648,8 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         box = self.opening_box(opening, wall) if wall is not None else None
         item, form = self.hole(opening), (self.wall_form(wall) if wall is not None else None)
         if wall is None or not wall.is_a("IfcWall") or box is None or item is None or form is None or not self.movable(opening):
+            if drawn:
+                return self.drawn_frame(e)
             raise self.cannot(e, "it is not an opening of create_opening's form in a wall of create_wall's form", "create_opening")
         if form["arc"] is not None:  # along the arc
             bx0, bx1 = min(form["arc"]["from"]) * form["arc"]["r"], max(form["arc"]["to"]) * form["arc"]["r"]
@@ -36098,7 +36672,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
     def edit_opening(self, e, op):
         """edit_element on an opening (opening_frame) or the door or window in it: offset (metres from the wall's start, along it), sill
         (above the wall's base), width and height, or a round one's diameter, about its middle unless offset or sill says otherwise, the
-        opening and its doors and windows together; the opening must stay within the wall's body. A door or window placed in the opening follows it (one placed elsewhere is moved as much), and their bodies,
+        opening and its doors and windows together, also as other programs draw them and as their types' shapes are (_Resizing, 1.173.0); the opening must stay within the wall's body. A door or window placed in the opening follows it (one placed elsewhere is moved as much), and their bodies,
         OverallWidth and OverallHeight take the new size; a door or window that moved bounds the spaces whose edge it then stands on
         (fit_spaces)."""
         host = next((r.RelatingBuildingElement for r in (getattr(e, "VoidsElements", None) or ())), None)
@@ -36108,8 +36682,10 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             self.not_built_up(self.host_of(x) or x, self.CUTS_PARTS)
         if op.get("outline") is not None:
             raise DataspatiumError("%s is in a wall, so it takes offset, width, height and sill; outline is for an opening in a slab" % self.element_label(e))
-        f = self.opening_frame(e)
+        f = self.opening_frame(e, True)
         if op.get("depth") is not None:
+            if f["hole"] is None:
+                raise self.cannot(f["opening"], "it is not a recess of create_opening's form", "create_opening")
             self.edit_recess(f, op)
             if all(op.get(k) is None for k in ("offset", "width", "height", "sill", "diameter")):
                 self.touch(f["opening"])
@@ -36126,14 +36702,28 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             raise DataspatiumError("opening %s is round: give diameter, not width and height" % self.element_label(opening))
         new = {k: (_cs_num(op, k, positive=k in ("width", "height")) if op.get(k) is not None else v)
                for k, v in (("offset", offset), ("width", width), ("sill", sill), ("height", height))}
+        for k, a in (("width", "OverallWidth"), ("height", "OverallHeight")):  # a door or window may be smaller than its hole: they change as much
+            if op.get(k) is not None and e != opening and getattr(e, a, None) and abs(float(getattr(e, a)) * self.scale - f[k]) > 1e-4:
+                new[k] += f[k] - float(getattr(e, a)) * self.scale
         self.check_within(e, f, new)
         resize = abs(new["width"] - width) > 1e-9 or abs(new["height"] - height) > 1e-9
-        boxes = []
+        dw, dh = self.u(new["width"] - width), self.u(new["height"] - height)
+        boxes, grown = [], []
         for x in fillings:
             b = self.wall_box(x)
             if resize and b is None:
-                raise self.cannot(x, "its body is not the box create_opening draws, so its size cannot change", "create_opening")
-            boxes.append(b)
+                if f["form"]["arc"] is not None or f["form"]["slant"] != 0.0:
+                    raise self.cannot(x, "its shape is its type's or another program's, and its wall is curved or leans, so its size cannot change", "create_opening")
+                if self.own_parts(x):
+                    raise self.cannot(x, "it is made of parts, so its size cannot change", "create_opening")
+                grown.append((x, *self.grown(f, x, dw, dh)))
+            else:
+                boxes.append(b)
+        if resize:
+            for x, gx, gz in grown:
+                self.stretch_fill(x, dict(f, grown=(gx, gz)), gx, gz, dw, dh)
+            if f["hole"] is None:
+                self.stretch_opening(f, dw, dh)
         loose = self.loose_fillings(opening)
         form = f["form"]
         d = (self.u(new["offset"] - offset), self.u(new["sill"] - sill) * math.tan(form["slant"]), self.u(new["sill"] - sill))
@@ -36149,13 +36739,16 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             self.slid.update(x.id() for x in fillings)  # the spaces they bound (fit_spaces)
         if resize:
             self.leave_behind(wall, *self.WALL_NETS)
-            h = self.hole(opening)
-            self.set_hole(h, x=(h["x"][0], h["x"][0] + self.u(new["width"])), z=(h["z"][0], h["z"][0] + self.u(new["height"])))
+            if f["hole"] is not None:
+                h = self.hole(opening)
+                self.set_hole(h, x=(h["x"][0], h["x"][0] + self.u(new["width"])), z=(h["z"][0], h["z"][0] + self.u(new["height"])))
             for b in boxes:
                 self.resize_box(b, self.u(new["width"]), self.u(new["height"]))
             for x in fillings:
-                if hasattr(x, "OverallWidth"):
-                    x.OverallWidth, x.OverallHeight = round(self.u(new["width"]), 9), round(self.u(new["height"]), 9)
+                if hasattr(x, "OverallWidth"):  # as much larger as its hole, which is as large as it unless another program drew it otherwise
+                    for k, a, more in (("width", "OverallWidth", dw), ("height", "OverallHeight", dh)):
+                        had = float(getattr(x, a) or 0.0)
+                        setattr(x, a, round(had + more if had and abs(had - self.u(f[k])) > self.u(1e-4) else self.u(new[k]), 9))
         for x in [opening] + fillings + [wall]:
             self.touch(x)
 
@@ -36503,8 +37096,8 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
                     if circle is not None:
                         out.update(at=[r6(v) for v in circle[0]], diameter=r6(2.0 * circle[1]))
                     return out
-                f = self.opening_frame(e)
-                if self.is_recess(f["opening"]) and f["form"]["arc"] is None:
+                f = self.opening_frame(e, True)
+                if f["hole"] is not None and self.is_recess(f["opening"]) and f["form"]["arc"] is None:
                     y = _cs_compose(_cs_invert(_cs_placement(f["wall"].ObjectPlacement)), _cs_placement(f["opening"].ObjectPlacement))[3][1]
                     low, high, y0, y1 = y + f["hole"]["y"][0], y + f["hole"]["y"][1], f["form"]["y0"], f["form"]["y1"]
                     out.update(depth=r6((min(high, y1) - max(low, y0)) * self.scale), side="left" if high > y1 else "right")
@@ -36815,8 +37408,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         from shapely.geometry import Polygon
         P = _cs_placement(slab.ObjectPlacement)
         f = self.arc_frame(w) or self.wall_frame(w)
-        B = _cs_compose(_cs_compose(_cs_invert(f["S"]), P), _cs_axes(g["item"].Position))  # the slab's body in the wall's storey
-        under = B[3][2]
+        under = _cs_at(_cs_compose(_cs_invert(f["S"]), P), (0.0, 0.0, g["top"] - self.u(g["thickness"])))[2]  # the slab's underside in the wall's storey
         T = _cs_compose(_cs_invert(f["S"]), _cs_placement(self.container(slab).ObjectPlacement))
         there = lambda r: [(q[0] * self.scale, q[1] * self.scale) for q in (_cs_at(T, (x / self.scale, y / self.scale, 0.0)) for x, y in _cs_chords(r))]  # noqa: E731
         outline = there(g["corners"])
@@ -41956,13 +42548,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
                     swapped = self.hand_swapped(getattr(pset, key, None))
                     if swapped is not None:
                         setattr(pset, key, swapped)
-        for rel in list(getattr(new, "HasAssociations", None) or ()):
-            if rel.is_a("IfcRelAssociatesLibrary"):  # the library holds typ, not its mirror image
-                rest = [x for x in rel.RelatedObjects if x != new]
-                if rest:
-                    rel.RelatedObjects = rest
-                else:
-                    self.remove_relation(rel)
+        self.leave_library(new)  # the library holds typ, not its mirror image
         self.share_material(typ, new)
         self.register(new, ref=False)
         self._hands[typ.id()], self._hands[new.id()] = new, typ
@@ -46757,6 +47343,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
                                        % (_ifc_text(t.Name), "its %ss" % kind if facts["occurrences"] else "this change set"))
         elif facts["width"] is None:
             raise DataspatiumError("type %r has no %s in the model to take its size from; give width and height" % (_ifc_text(t.Name), kind))
+        front = self.drawn_from_side(t, facts)
         given = {k: op.get(k) for k in keys + ("width", "height")}
         merged = {"width": facts["width"], "height": facts["height"], keys[0]: facts.get(keys[0]),
                   "lining_depth": facts["lining_depth"], "lining_thickness": facts["lining_thickness"], "frame_depth": facts["frame_depth"]}
@@ -46769,7 +47356,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             merged["leaf_gap"] = facts["leaf_gap"]
         merged.update({k: v for k, v in given.items() if v is not None})
         merged = {k: v for k, v in merged.items() if v is not None}
-        old_depth = facts["lining_depth"] or 0.0
+        old_depth = facts["lining_depth"] or front  # where no lining says it, the shape does
         w, h, d = self.fill_size(merged, *((0.9, 2.1) if kind == "door" else (1.2, 1.2)))  # refused, if at all, before anything is changed
         sizes = self.fill_parts(merged, w, d)
         if kind == "door":
@@ -46798,6 +47385,21 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
         self.touch(t)
         if occ:
             self.notes.append("type %s: its %d %s%s follow%s it" % (_ifc_text(t.Name), len(occ), kind, "" if len(occ) == 1 else "s", "s" if len(occ) == 1 else ""))
+
+    def drawn_from_side(self, t, facts):
+        """Refuse a type whose doors and windows a shape drawn anew from the opening's side would lay beside their openings, or give a size that is not theirs, as
+        those of a type that ArchiCAD drew about its middle or for several sizes (1.173.0). Else how far out its shape reaches (metres), 0 without one."""
+        import ifcopenshell.util.element as el
+        occ, bodies = el.get_types(t), [m for m in t.RepresentationMaps or () if self.is_body(m.MappedRepresentation)]
+        sizes = {tuple(round(float(v) * self.scale, 4) for v in (o.OverallWidth, o.OverallHeight)) for o in occ if o.OverallWidth and o.OverallHeight}
+        pts = [_cs_at(_cs_axes(m.MappingOrigin), p) for m in bodies for i in m.MappedRepresentation.Items or () for p in self.drawn_points(i)]
+        middle = (min(p[0] for p in pts) + max(p[0] for p in pts)) / 2.0 if pts else None
+        why = ("its %ss have %d sizes" % (facts["kind"], len(sizes)) if len(sizes) > 1 else "it has %d shapes" % len(bodies) if len(bodies) > 1 and occ
+               else "its shape lies about its middle and not from the opening's side" if occ and middle is not None and facts["width"] and middle < self.u(facts["width"]) / 4.0 else None)
+        if why:
+            raise DataspatiumError("type %r cannot be drawn anew: another program drew it, and %s; edit_element changes the size of one %s, and swap_fill gives one in an opening of create_opening's form another type"
+                                   % (_ifc_text(t.Name) or "", why, facts["kind"]))
+        return max(p[1] for p in pts) * self.scale if pts else 0.0
 
     def seat_fills(self, t, kind, occ, old_depth, new_depth):
         """The doors or windows of a type kept flush with their wall's face when its lining's depth changes (metres)."""
@@ -46865,16 +47467,26 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             raise DataspatiumError("side must be left or right (seen from the wall's start toward its end), or null for left")
         name = _ifc_text(typed["type"].Name)
         half, depth = thickness / 2.0, self.u(typed["depth"])
-        if typed["depth"] <= 0:
+        rmap, along, face = typed["map"], 0.0, depth
+        pts = [_cs_at(_cs_axes(rmap.MappingOrigin), p) for i in rmap.MappedRepresentation.Items or () for p in self.drawn_points(i)] if rmap is not None else []
+        if pts:  # 1.173.0: another program's shape may lie about its middle, or from its other side, where the app's begins at the opening's side
+            wide = self.u(typed["width"])
+            along = min((0.0, wide / 2.0, wide), key=lambda v: abs((min(p[0] for p in pts) + max(p[0] for p in pts)) / 2.0 + v - wide / 2.0))
+        back, front = (min(p[1] for p in pts), max(p[1] for p in pts)) if pts else (0.0, depth)
+        if pts and (depth <= 0 or back > depth - self.u(0.001) or front < depth - thickness + self.u(0.001)):  # and where it lies in the wall is read from it when no lining says how deep it is, or it would lie all outside the wall
+            fits = front - back <= thickness + self.u(0.001)
+            face = front if fits else half + (back + front) / 2.0
+            self.notes.append("type %s %s, so its shape says where it stands: %s"
+                              % (name, "gives no lining depth (IfcDoorLiningProperties or IfcWindowLiningProperties)" if depth <= 0 else "has its shape beside its lining, outside the wall", "flush with the wall's face" if fits else "in the middle of the wall, which it is deeper than"))
+        elif typed["depth"] <= 0:
             self.notes.append("type %s gives no lining depth (IfcDoorLiningProperties or IfcWindowLiningProperties), so it stands at the wall's face" % name)
         elif depth > thickness + self.u(0.001):
             self.notes.append("the lining of type %s (%.3g m) is deeper than wall %s (%.3g m), so it stands out of the wall's other face"
                               % (name, typed["depth"], _ifc_text(wall.Name), thickness * self.scale))
         if side == "left":
-            e.ObjectPlacement = self.placement(opening.ObjectPlacement, 0.0, half - depth, 0.0)
+            e.ObjectPlacement = self.placement(opening.ObjectPlacement, 0.0, half - face, 0.0)
         else:
-            e.ObjectPlacement = self.placement(opening.ObjectPlacement, self.u(typed["width"]), depth - half, 0.0, -1.0, 0.0)
-        rmap = typed["map"]
+            e.ObjectPlacement = self.placement(opening.ObjectPlacement, self.u(typed["width"]), face - half, 0.0, -1.0, 0.0)
         if rmap is None and self.own_parts(typed["type"]):
             return  # its parts are its shape (set_out)
         if rmap is None:
@@ -46882,7 +47494,7 @@ class _ChangeSet(_TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms
             leaf = self.u(0.05)
             e.Representation = self.box(self.u(typed["width"]), leaf, self.u(typed["height"]), 0, depth - leaf, 0)  # inside the wall's face
             return
-        target = self.m.createIfcCartesianTransformationOperator3D(self.direction(1, 0, 0), self.direction(0, 1, 0), self.point(0, 0, 0), 1.0, self.direction(0, 0, 1))
+        target = self.m.createIfcCartesianTransformationOperator3D(self.direction(1, 0, 0), self.direction(0, 1, 0), self.point(round(along, 9), 0, 0), 1.0, self.direction(0, 0, 1))
         rep = self.m.createIfcShapeRepresentation(rmap.MappedRepresentation.ContextOfItems, "Body", "MappedRepresentation", [self.m.createIfcMappedItem(rmap, target)])
         e.Representation = self.m.createIfcProductDefinitionShape(None, None, [rep])
 
