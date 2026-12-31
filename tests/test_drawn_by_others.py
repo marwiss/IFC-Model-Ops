@@ -411,6 +411,34 @@ class Fills(unittest.TestCase):
         self.assertEqual((self.box(b)[0::3], self.box(b)[2::3]), ([2.8, 4.2], [0.6, 1.8]))
         self.assertEqual(self.solid(b.FillsVoids[0].RelatingOpeningElement)[0::3], [2.8, 4.2])
 
+    def test_its_own_size(self):
+        """A door or window that says another size than its hole is read as edit_element takes it, and a refusal says what was given; the opening keeps the hole's."""
+        for schema in SCHEMAS:
+            for way in ("revit", "archicad"):
+                for kind, h, sill in (("window", 1.2, 0.9), ("door", 2.1, 0.0)):
+                    case = schema, way, kind
+                    m, cs, _, (a, b, c), typ = self.house(way, kind, schema, h=h, sill=sill)
+                    hole = b.FillsVoids[0].RelatingOpeningElement
+                    for x in (a, b, c):
+                        x.OverallWidth, x.OverallHeight = 0.9, h - 0.1
+                    size = lambda e: tuple(cs.parameters(e)[k] for k in ("offset", "width", "height", "sill"))  # noqa: E731
+                    self.assertEqual((size(b), size(hole)), ((3.0, 0.9, round(h - 0.1, 6), sill), (3.0, 1.0, h, sill)), case)
+                    was = self.box(b)
+                    cs.apply([dict({"tool": "edit_element", "id": b.GlobalId}, **{k: cs.parameters(b)[k] for k in ("offset", "width", "height", "sill")})])
+                    self.assertEqual(self.box(b), was, "what is read and given back changes nothing")
+                    cs.apply([{"tool": "edit_element", "id": b.GlobalId, "width": 1.1, "height": h}])
+                    self.assertEqual((size(b), size(hole)), ((3.0, 1.1, h, sill), (3.0, 1.2, round(h + 0.1, 6), sill)), case)
+                    self.assertEqual((round(b.OverallWidth, 6), round(b.OverallHeight, 6)), (1.1, h), case)
+                    least = {}
+                    for e in (a, a.FillsVoids[0].RelatingOpeningElement):
+                        with self.assertRaises(core.ModelOpsError) as caught:
+                            cs.apply([{"tool": "edit_element", "id": e.GlobalId, "width": 0.06}])
+                        self.assertIn("cannot be 0.06 m wide", str(caught.exception), case)
+                        least[e == a] = float(str(caught.exception).split("more than ")[1].split(" m")[0])
+                    self.assertAlmostEqual(least[False] - least[True], 0.1, 3, case)
+                    cs.apply([{"tool": "edit_element", "id": a.GlobalId, "width": least[True] + 0.001}])  # and what it says is enough is
+                    self.assertAlmostEqual(cs.parameters(a)["width"], least[True] + 0.001, 6, case)
+
     def test_no_with_the_reason(self):
         """What would become another form is refused, and so is what has no room."""
         def slanting(m, wall, x):

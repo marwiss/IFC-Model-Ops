@@ -156,3 +156,5 @@ What each version of ifc-model-ops brought, the latest last. Notes of earlier ve
   face. A shape drawn about its middle, as ArchiCAD's are, is placed in the opening, where it stood half its width beside it.
 - **A type drawn about its middle is not drawn anew from its side** (1.173.0): `edit_fill_type` on a door or window type that ArchiCAD drew about its middle, or for several sizes, moved its doors and windows half their width out of their openings, or gave
   them all one size. It is now refused with the reason. One without a lining depth keeps its face in the wall where it was. The catalogue's descriptions say of slabs, openings, doors, windows and their types which of other programs' forms an operation takes, and which it refuses.
+- **A door or window that says another size than its hole** (1.174.0): `parameters` gives its own width and height, which `edit_element` takes since 1.173.0, where it gave the hole's; what is read can be given back. The opening still
+  gives the hole's, and offset and sill are always the hole's. When its frame leaves no room, `edit_element` says the size that was given, and the least it can have, in the same measure.
