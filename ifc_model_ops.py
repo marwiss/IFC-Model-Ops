@@ -44,7 +44,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.174.0"
+__version__ = "1.175.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -20756,7 +20756,7 @@ class _LayerParts:
         """Refuses what changes the form of a wall or a slab that is built up in parts, and says the way back."""
         built = "wall" if wall.is_a("IfcWall") and _cs_kept_form(wall) is not None else "slab" if self.built_slab(wall) else None
         if built:
-            raise DataspatiumError("%s %s is built up in parts, so %s: take it back to layers with parts_to_layers, change it, and build it up again with layers_to_parts" % (built, self.element_label(wall), why))
+            raise DataspatiumError("%s %s is built up in parts, so %s: take it back to layers with parts_to_layers, change it, and build it up again with layers_to_parts, which without layers uses the same rules in the same change set" % (built, self.element_label(wall), why))
 
     def kept_form(self, wall):
         """_cs_kept_form with a curved wall's arc read against its Axis, as wall_form reads it (1.151.0)."""
@@ -20894,15 +20894,15 @@ class _LayerParts:
         layer's own material in the bays between them; sheet, an IfcPlate SHEET, or one for each `width`; insulation, IfcBuildingElementPart INSULATION;
         cladding and membrane, IfcCovering; solid, an IfcBuildingElementPart with the material's name as its ObjectType; none, no part. A layer without a rule is solid, or none
         when it is ventilated or has no material. The parts are the wall's (IfcRelAggregates), each with its material, and the wall's openings cut them (IfcRelVoidsElement on
-        the whole). Every wall is read before any is changed."""
-        rules = self.layer_rules(op)
+        the whole). Every wall is read before any is changed. Without layers each is built up as it was before parts_to_layers took it back in the same change set (1.175.0)."""
         walls = list({e.id(): e for e in self.elements(op)}.values())
+        rules = self.layer_rules(op) if op.get("layers") is not None else None
         self.join_now("the parts", early=True)
         for w in walls:
             self.seat(w)
             self.own_shapes(w)
-        for plan in [self.layer_plan(w, rules) for w in walls]:
-            (self.build_slab if "slab" in plan else self.build_layers)(plan, rules)
+        for plan, by in [(self.layer_plan(w, by), by) for w in walls for by in [rules or self.rules_again(w)]]:
+            (self.build_slab if "slab" in plan else self.build_layers)(plan, by)
 
     def build_layers(self, plan, rules):
         import ifcopenshell.guid
@@ -21361,7 +21361,8 @@ class _LayerParts:
         lost = [x for p in plans for x in p["lost"]]
         if lost and op.get("lose") is not True:
             raise DataspatiumError("the layers cannot say this of the parts, so it would be lost: %s%s. Give lose true when it may be" % ("; ".join(lost[:12]), "; and %d more" % (len(lost) - 12) if len(lost) > 12 else ""))
-        for p in plans:
+        for w, p in zip(walls, plans):
+            self.keep_rules(w, p)
             (self.unbuild_slab if "slab" in p else self.unbuild)(p)
         if lost:
             self.notes.append("lost with the parts: %s" % "; ".join(lost))
@@ -21403,11 +21404,14 @@ class _LayerParts:
                 lost.append("%s of %s" % (", ".join(what), self.full_label(p)))
             if n is not None:
                 held.setdefault(n, []).append((p, box, told))
-        studs = set()
+        studs, rules, unsure, unknown = set(), [], [], []
         for n, layer, ya, yb in bands:
             parts = held.get(n) or []
             frame = [(p, told) for p, _, told in parts if p.is_a("IfcMember") or p.is_a("IfcBeam")]
-            if frame and not self.frame_as_laid(wall, form, frame, ya, yb):
+            by = self.frame_as_laid(wall, form, frame, ya, yb) if frame else None
+            others = [(p, box[0]) for p, box, _ in parts if not (p.is_a("IfcMember") or p.is_a("IfcBeam"))]
+            self.part_rule(n, layer, [p for p, _ in frame], by, [p for p, _ in others], lambda: self.sheet_width(form, ya, yb, [x for _, x in others]), rules, unsure, unknown)
+            if frame and by is None:
                 lost.append("the frame of wall %s in layer %d (%s), which is not as the rules lay it" % (label, n, self.count_of(len(frame), "part")))
             rest = [p for p, _, _ in parts if not (p.is_a("IfcMember") or p.is_a("IfcBeam"))]
             odd = [p for p in rest if el.get_material(p, should_inherit=False) != layer.Material]
@@ -21427,7 +21431,117 @@ class _LayerParts:
                 full = at(form["hi"], (ya + yb) / 2.0) - at(form["lo"], (ya + yb) / 2.0)
                 if None in solids or abs(sum(x[1].area * (x[3] - x[2]) for x in solids) - full * (yb - ya) * form["height"]) > 0.001 * full * (yb - ya) * form["height"]:
                     lost.append("the parts of layer %d of wall %s, which do not fill the layer as it was built" % (n, label))
-        return {"wall": wall, "form": form, "layers": layers, "back": back, "going": going, "lost": lost, "studs": sorted(studs)}
+        return {"wall": wall, "form": form, "layers": layers, "back": back, "going": going, "lost": lost, "studs": sorted(studs), "rules": rules, "unsure": unsure, "unknown": unknown}
+
+    def part_rule(self, n, layer, frame, by, rest, width, rules, unsure, unknown):
+        """The rule that a layer's parts were made by, as layers_to_parts takes it, added to rules (1.175.0): by is what its frame is laid by (frame_as_laid, joists_as_laid), width tells
+        that of its sheets. What the parts do not tell for certain goes to unsure, and why there is no rule to unknown."""
+        import ifcopenshell.util.element as el
+        where = "layer %d" % n
+        if not frame and not rest:
+            rules.append({"layer": n, "as": "none"})
+            return
+        value = lambda p: str(getattr(p, "PredefinedType", None) or "") if getattr(p, "PredefinedType", None) not in (None, "USERDEFINED", "NOTDEFINED") else _ifc_text(getattr(p, "ObjectType", None))  # noqa: E731
+        kind = lambda p: "sheet" if p.is_a("IfcPlate") else ("membrane" if value(p) == "MEMBRANE" else "cladding") if p.is_a("IfcCovering") else "insulation" if value(p) == "INSULATION" else "solid"  # noqa: E731
+        kinds = {kind(p) for p in rest}
+        if frame:
+            of = {el.get_material(p, should_inherit=False) for p in frame}
+            if by is None:
+                unknown.append("the frame in %s is not as the rules lay it" % where)
+            elif len(of) != 1 or not all(m is not None and m.is_a("IfcMaterial") for m in of):
+                unknown.append("the frame in %s is not of one material" % where)
+            elif kinds - {"insulation"}:
+                unknown.append("%s holds more than a frame and what fills it" % where)
+            else:
+                own = next(iter(of))
+                rule = dict({"layer": n, "as": "frame"}, **{k: v for k, v in by.items() if k != "sure" and v is not None})
+                if rest or own != layer.Material:
+                    rule.update(material=_ifc_text(own.Name), material_category=str(getattr(own, "Category", None) or "").strip().lower() or None)
+                    if rule["material_category"] not in self.MATERIAL_CATEGORIES:
+                        rule["material_category"] = None
+                rule.update({"fill": True} if rest else {})
+                rules.append({k: v for k, v in rule.items() if v is not None})
+                if not by["sure"]:
+                    unsure.append("%s is too short to tell the spacing of its frame, so %g m is taken" % (where, by["spacing"]))
+            return
+        if len(kinds) != 1:
+            unknown.append("%s is made of parts of different kinds" % where)
+            return
+        rule = {"layer": n, "as": kinds.pop()}
+        numbered = re.fullmatch(r".* \d+", _ifc_text(rest[0].Name) or "") is not None and (_ifc_text(getattr(layer, "Name", None)) or (_ifc_text(layer.Material.Name) if layer.Material is not None else "")) != _ifc_text(rest[0].Name)
+        if len(rest) > 1:
+            wide = width() if rule["as"] in ("sheet", "cladding") else None
+            if wide is None:
+                unknown.append("the %d parts of %s are not sheets of one width" % (len(rest), where))
+                return
+            rule["width"] = wide
+        elif rule["as"] in ("sheet", "cladding") and numbered:
+            unsure.append("%s is one sheet, so the width of a sheet cannot be told and it is made whole" % where)
+        rules.append(rule)
+
+    def sheet_width(self, form, ya, yb, spans):
+        """The width in metres that the sheets of a wall's layer were made by, from how far each goes along the wall; None when no width gives them."""
+        arc = form["arc"]
+        middle = abs(arc["r"] - arc["sign"] * (ya + yb) / 2.0) / arc["r"] if arc is not None else 1.0
+        rows, near = sorted(spans), self.u(0.002)
+
+        def span(piece):
+            if arc is not None:
+                return min(piece["from"]) * arc["r"], max(piece["to"]) * arc["r"]
+            xs = piece if len(piece) == 2 else [p[0] for p in piece]
+            return min(xs), max(xs)
+        for k in (3, 6):
+            wide = round((rows[0][1] - rows[0][0]) * middle * self.scale, k)
+            try:
+                laid = sorted(span(p) for p in self.layer_pieces(form, ya, yb, wide)) if wide >= 0.1 else []
+            except DataspatiumError:
+                continue
+            if len(laid) == len(rows) and all(abs(a - c) <= near and abs(b - d) <= near for (a, b), (c, d) in zip(laid, rows)):
+                return wide
+        return None
+
+    def keep_rules(self, e, plan):
+        """What parts_to_layers keeps of how an element was built up, for layers_to_parts without layers later in the same change set (1.175.0)."""
+        self.built_by[e.GlobalId] = {"rules": plan["rules"], "unsure": plan["unsure"], "unknown": plan["unknown"], "layers": self.layers_alike(plan["layers"])}
+
+    @staticmethod
+    def layers_alike(layers):
+        return [(x.Material, round(float(x.LayerThickness or 0.0), 9)) for x in layers.MaterialLayers]
+
+    def rules_again(self, e):
+        """The rules (layer_rules) that an element was built up by before parts_to_layers took it back in this change set, said again when they are not certain."""
+        import ifcopenshell.util.element as el
+        was, label = self.built_by.get(e.GlobalId), self.element_label(e)
+        if was is None:
+            raise DataspatiumError("layers may be left out only for what parts_to_layers took back earlier in the same change set, which %s was not: give a rule per layer" % label)
+        if was["unknown"]:
+            raise DataspatiumError("the rules %s was built up by cannot be told from its parts: %s. Give a rule per layer" % (label, "; ".join(was["unknown"])))
+        usage = el.get_material(e, should_skip_usage=True)
+        if usage is not None and usage.is_a("IfcMaterialLayerSet") and self.layers_alike(usage) != was["layers"]:
+            raise DataspatiumError("%s has other layers than when it was built up: give a rule per layer" % label)
+        if was["unsure"]:
+            self.notes.append("%s is built up as it was, but %s" % (label, "; ".join(was["unsure"])))
+        return self.layer_rules({"layers": was["rules"]})
+
+    def layer_parts_facts(self, given):
+        """What a form shows of walls and slabs that are built up in parts before their form is changed in one change set: parts_to_layers, the change, and layers_to_parts with layers
+        null (1.175.0). One entry per element: {id, name, refused: why parts_to_layers cannot take it back, or null, rules: the rule per layer it is built up by, as layers_to_parts takes
+        them, or null, unknown: why there are none, unsure: what of them is not certain, lost: what is lost, which parts_to_layers refuses unless lose is true, remade: how many parts are
+        made anew with GlobalIds of their own, and restyled: those of them with colours or presentation layers of their own, which go}. Nothing is changed."""
+        out = []
+        for e in list({e.id(): e for e in self.elements(given if isinstance(given, dict) else {"ids": given})}.values()):
+            entry = {"id": e.GlobalId, "name": _ifc_text(e.Name) or "", "refused": None, "rules": None, "unknown": [], "unsure": [], "lost": [], "remade": 0, "restyled": []}
+            out.append(entry)
+            try:
+                plan = self.slab_unbuild_plan(e) if self.built_slab(e) else self.unbuild_plan(e)
+            except DataspatiumError as exc:
+                entry["refused"] = str(exc)
+                continue
+            styled = lambda p: any(getattr(i, "StyledByItem", None) for r in p.Representation.Representations for i in r.Items) or any(  # noqa: E731
+                x.is_a("IfcPresentationLayerAssignment") for r in p.Representation.Representations for y in [r] + list(r.Items) for x in self.m.get_inverse(y))
+            entry.update(rules=None if plan["unknown"] else plan["rules"], unknown=plan["unknown"], unsure=plan["unsure"], lost=plan["lost"], remade=len(plan["going"]),
+                         restyled=[p.GlobalId for p in plan["going"] if p.Representation is not None and styled(p)])
+        return out
 
     @staticmethod
     def count_of(n, word):
@@ -21496,7 +21610,8 @@ class _LayerParts:
         return abs(have - full) <= 0.001 * full
 
     def frame_as_laid(self, wall, form, frame, ya, yb):
-        """Whether the members in a layer stand as frame_wall lays them with some spacing; frame is [(member, its corners in the wall's coordinates, file units)]."""
+        """The rule that the members in a layer stand by, {spacing, thickness, top_plates, header} as frame_wall takes them, None when there is none; frame is
+        [(member, its corners in the wall's coordinates, file units)]. sure is false where another spacing would lay the same studs."""
         s, arc, slant = self.scale, form["arc"], form["slant"]
         kind = lambda p: str(getattr(p, "PredefinedType", None) or getattr(p, "ObjectType", None) or "")  # noqa: E731
         cos = math.cos(slant)
@@ -21515,27 +21630,34 @@ class _LayerParts:
         have = sorted(tuple(round(v, 3) for v in b[0] + b[2]) for _, b in boxes)
         studs = sorted((b for p, b in boxes if kind(p) == "STUD" and _ifc_text(p.Name) != "End stud"), key=lambda b: b[0][0])
         if not studs:
-            return False
+            return None
         thick = round(studs[0][0][1] - studs[0][0][0], 6 if arc is None else 4)
         x0, x1 = studs[0][0][0], max(b[0][1] for b in studs)
         corner = [b[0][0] for p, b in boxes if kind(p) == "STUD" and _ifc_text(p.Name) == "Corner stud"]
         top = max(b[2][1] for _, b in boxes)
         tops = len({round(b[2][0], 3) for p, b in boxes if kind(p) == "PLATE" and b[2][0] > top - 2.0 * thick - 0.001})
         heads = [b[2][1] - b[2][0] for p, b in boxes if kind(p) == "LINTEL"]
-        ways = [spacing for spacing in dict.fromkeys(round((b[0][0] - x0 + thick / 2.0) / n * step, 4) for n in range(1, 40) for b in studs[1:]) if 2.0 * thick <= spacing <= 5.0][:400]
-        for spacing in ways + [5.0]:
+        spacings = dict.fromkeys(round((b[0][0] - x0 + thick / 2.0) / n * step, k) for n in range(1, 40) for b in studs[1:] for k in (3, 4))  # whole millimetres first
+        ways = [0.6] + [spacing for spacing in spacings if 2.0 * thick <= spacing <= 5.0][:800] + [5.0]
+
+        def fits(spacing, count):
+            """Whether the frame laid so has these members; None when it would not lie where they do."""
+            try:
+                laid = self.frame_wall({"id": wall.id(), "spacing": spacing, "thickness": thick, "top_plates": count, "header": max(heads) if heads else None}, dry=(f, y0, wide, (x0, x1, corner)))
+            except DataspatiumError:
+                return False
+            if any(abs(b[1][0] - laid["y0"]) > 0.001 or abs(b[1][1] - laid["y0"] - laid["width"]) > 0.001 for _, b in boxes):
+                return None
+            rows = sorted((round(a, 3), round(b, 3), round(c, 3), round(d, 3)) for a, c, b, d in (q.bounds for q in laid["sides"]))
+            return len(rows) == len(have) and all(max(abs(a - b) for a, b in zip(p, q)) <= 0.0021 for p, q in zip(rows, have))
+        for spacing in ways:
             for count in (1, 2) if form["roofs"] else (max(1, min(2, tops)),):
-                op = {"id": wall.id(), "spacing": spacing, "thickness": thick, "top_plates": count, "header": max(heads) if heads else None}
-                try:
-                    laid = self.frame_wall(op, dry=(f, y0, wide, (x0, x1, corner)))
-                except DataspatiumError:
-                    continue
-                if any(abs(b[1][0] - laid["y0"]) > 0.001 or abs(b[1][1] - laid["y0"] - laid["width"]) > 0.001 for _, b in boxes):
-                    return False
-                rows = sorted((round(a, 3), round(b, 3), round(c, 3), round(d, 3)) for a, c, b, d in (q.bounds for q in laid["sides"]))
-                if len(rows) == len(have) and all(max(abs(a - b) for a, b in zip(p, q)) <= 0.0021 for p, q in zip(rows, have)):
-                    return True
-        return False
+                fit = fits(spacing, count)
+                if fit is None:
+                    return None
+                if fit:
+                    return {"spacing": spacing, "thickness": thick, "top_plates": count, "header": round(max(heads), 4) if heads else None, "sure": spacing != 5.0 and not fits(5.0, count)}
+        return None
 
     def unbuild(self, plan):
         """The body, the Axis' layer set usage and the quantities of a wall as before it was built up, and its parts gone."""
@@ -23095,7 +23217,7 @@ class _SlabParts:
         area, lost, going, held = self.slab_area(g), [], [], {}
         around, bands = area.buffer(near), [(n, x) + self.slab_heights(g, a, b) for n, x, a, b in self.slab_bands(items, g)]
         low, high = min(b[2] for b in bands), max(b[3] for b in bands)
-        lies = []  # how each layer of a slab with falls over a level underside lies, by its height
+        falling, lies = [], []  # the part that takes up the fall, and how each layer of a slab with falls over a level underside lies, by its height
         for p in self.direct_parts(slab):
             solids, what = self.slab_part_solids(p, g), self.part_facts(p)
             if solids and "tops" in g and not g["even"]:
@@ -23103,6 +23225,7 @@ class _SlabParts:
                 body = next(r for r in p.Representation.Representations if r.RepresentationIdentifier == "Body").Items[0]
                 ends = self.uneven_ends(g, body, rel) if body.is_a("IfcFacetedBrep") else None
                 lies.append((-ends[1], ends[2]) if ends is not None else (0.0, "?"))
+                falling += [p] if ends is not None and ends[2] == "FL" else []
             ours = mine = p.is_a("IfcPlate") or p.is_a("IfcCovering") or p.is_a("IfcMember") or p.is_a("IfcBeam") or p.is_a("IfcBuildingElementPart")
             if solids is None:  # of another form: by the box round it
                 back = _cs_invert(_cs_compose(_cs_placement(slab.ObjectPlacement), g["A"]))
@@ -23124,12 +23247,17 @@ class _SlabParts:
                 lost.append("%s of %s" % (", ".join(what), self.full_label(p)))
             if n is not None:
                 held.setdefault(n, []).append((p, solids))
-        joists = set()
+        joists, rules, unsure, unknown = set(), [], [], []
+        member = lambda p: p.is_a("IfcMember") or p.is_a("IfcBeam")  # noqa: E731
+        laid = {n: self.joists_as_laid(slab, g, f, [q for p, q in held[n] if member(p)], [p for p, _ in held[n] if member(p)], a, b) for n, _, a, b in bands if any(member(p) for p, _ in held.get(n) or ())}
+        way = next((by for by in laid.values() if by is not None and by["direction"] is not None), {})
         for n, layer, a, b in bands:
             parts = held.get(n) or []
             frame = [(p, q) for p, q in parts if p.is_a("IfcMember") or p.is_a("IfcBeam")]
             rest = [(p, q) for p, q in parts if not (p.is_a("IfcMember") or p.is_a("IfcBeam"))]
-            if frame and not self.joists_as_laid(slab, g, f, [q for _, q in frame], [p for p, _ in frame], a, b):
+            by = laid.get(n)
+            self.part_rule(n, layer, [p for p, _ in frame], by, [p for p, _ in rest], lambda: self.strip_width({"slab": slab, "g": g, "f": f}, way, [q[0] for _, x in rest for q in x]), rules, unsure, unknown)
+            if frame and by is None:
                 lost.append("the frame of slab %s in layer %d (%s), which is not as the rules lay it" % (label, n, self.count_of(len(frame), "part")))
             joists |= {m.Name for m in (el.get_material(p, should_inherit=False) for p, _ in frame) if m is not None and m != layer.Material and m.is_a("IfcMaterial")}
             lost += ["the material of %s" % self.full_label(p) for p, _ in rest if el.get_material(p, should_inherit=False) != layer.Material]
@@ -23137,22 +23265,48 @@ class _SlabParts:
                 lost.append("the parts of layer %d of slab %s, which do not fill the layer as it was built" % (n, label))
         if not re.fullmatch("(FF)*(FL)?(LL)*", "".join(k for _, k in sorted(lies))):
             lost.append("which layer of slab %s takes up its fall, for its parts do not lie so that one does" % label)
-        return {"slab": slab, "g": g, "rep": rep, "layers": layers, "going": going, "lost": lost, "joists": sorted(joists)}
+        if "tops" in g and not g["even"]:  # one layer takes up the fall
+            mine = [r for r in rules if any(p in falling for p, _ in held.get(r["layer"]) or ())]
+            if len(mine) == 1:
+                mine[0]["taper"] = True
+            else:
+                unknown.append("no one layer takes up the fall")
+        return {"slab": slab, "g": g, "rep": rep, "layers": layers, "going": going, "lost": lost, "joists": sorted(joists), "rules": rules, "unsure": unsure, "unknown": unknown}
+
+    def strip_width(self, plan, rule, areas):
+        """The width in metres that the sheets of a slab's layer were made by along the joists (joist_way), from their outlines; None when no width gives them."""
+        if "tops" in plan["g"]:
+            return None
+        u, near = self.joist_way(plan, rule), self.u(0.003)
+        rows = [[f(x * u[0] + y * u[1] for x, y in a.exterior.coords) for f in (min, max)] for a in areas]
+        along = [x * u[0] + y * u[1] for x, y in self.slab_area(plan["g"]).exterior.coords]
+        x0, x1 = min(along), max(along)
+        for k in (3, 6):
+            wide = round((max(b for a, b in rows if a < x0 + near) - x0) * self.scale, k) if any(a < x0 + near for a, _ in rows) else 0.0
+            if wide < 0.1:
+                continue
+            step = self.u(wide)
+            count = max(1, math.ceil((x1 - x0) / step - 1e-6))
+            at = [min(count - 1, max(0, math.floor((a - x0 + near) / step))) for a, _ in rows]
+            if set(at) == set(range(count)) and all(b <= min(x1, x0 + (i + 1) * step) + near for (_, b), i in zip(rows, at)):
+                return wide
+        return None
 
     def joists_as_laid(self, slab, g, f, solids, parts, low, high):
-        """Whether the members in a layer lie as joist_layout lays them with some spacing."""
+        """The rule that the members in a layer lie by, {spacing, thickness, direction} as slab_joists takes them, None when there is none. sure is false where another
+        spacing would lay the same joists."""
         near = self.u(0.002)
         if f is None or any(len(q) != 1 or abs(q[0][1] - low) > near or abs(q[0][2] - high) > near for q in solids):
-            return False
+            return None
         areas = [q[0][0] for q in solids]
         try:
             cuts = [c[1] for c in self.slab_cuts(slab, g, f, *sorted(v / (g["depth"] * g["d"][2]) for v in (low, high)), narrow=True)]
         except DataspatiumError:
-            return False
+            return None
         run = next((a for a, p in zip(areas, parts) if _ifc_text(p.Name) in ("Joist", "Rafter")), None)
         run = run if run is not None else next((a for a, p in zip(areas, parts) if _ifc_text(p.Name) in ("Trimmer", "Edge joist", "Edge rafter")), None)
         if run is None:
-            return False
+            return None
         ring = list(run.minimum_rotated_rectangle.exterior.coords)
         p, q, r = ring[:3] if math.dist(ring[0], ring[1]) >= math.dist(ring[1], ring[2]) else ring[1:4]
         u, thick = _cs_unit([q[0] - p[0], q[1] - p[1], 0.0])[:2], math.dist(q, r)
@@ -23161,14 +23315,22 @@ class _SlabParts:
         area = self.slab_area(g)
         y0 = min(across(c) for c in area.exterior.coords)
         mids = sorted(across((a.centroid.x, a.centroid.y)) - y0 for a, p in zip(areas, parts) if _ifc_text(p.Name) in ("Joist", "Rafter"))
-        ways = list(dict.fromkeys(round(self.scale * y / n, 4) for y in mids for n in range(1, 40) if 2.0 * thick - near <= y / n <= self.u(5.0)))[:400] or [5.0]
+        ways = [0.6] + list(dict.fromkeys(round(self.scale * y / n, k) for y in mids for n in range(1, 40) if 2.0 * thick - near <= y / n <= self.u(5.0) for k in (3, 4)))[:800] + [5.0]
         key = lambda a: tuple(round(c * self.scale, 3) for c in a.bounds) + (round(a.area * self.scale ** 2, 3),)  # noqa: E731
         have = sorted(map(key, areas))
-        for way in ways:
+
+        def fits(way):
             laid = sorted(key(a) for _, a in self.joist_layout(area, cuts, u, round(thick, 6), self.u(way)))
-            if len(laid) == len(have) and all(max(abs(x - y) for x, y in zip(a, b)) <= 0.0031 for a, b in zip(laid, have)):
-                return True
-        return False
+            return len(laid) == len(have) and all(max(abs(x - y) for x, y in zip(a, b)) <= 0.0031 for a, b in zip(laid, have))
+        way = next((w for w in ways if w >= 2.0 * thick * self.scale - 1e-6 and fits(w)), None)
+        if way is None:
+            return None
+        turned = None
+        if g["level"]:  # the way the joists run, in the storey's plane
+            o, a, b = (self.plane_point(f, p) for p in ((0.0, 0.0), (1.0, 0.0), (0.0, 1.0)))
+            (ax, ay), (bx, by) = [[p[k] - o[k] for k in (0, 1)] for p in (a, b)]
+            turned = round(math.degrees(math.atan2(ax * u[1] - ay * u[0], u[0] * by - u[1] * bx)) % 180.0, 4)
+        return {"spacing": way, "thickness": round(thick * self.scale, 4), "direction": turned, "sure": way != 5.0 and not fits(5.0)}
 
     def unbuild_slab(self, plan):
         """A slab's solid its body again, its layer set usage and its quantities, and its parts gone."""
@@ -29812,6 +29974,10 @@ class _ChangeSet(_Resizing, _TypeSolids, _FillParts, _Handrails, _StairRailings,
         layers_to_parts {ids, layers: [{..., taper}]}: a slab that falls toward drains over a level underside, whose layer with taper true takes up the fall; create_slab and
         edit_element give such a slab a type with layers, without a layer set usage.
 
+    Since 1.175.0 (catalogue 1.142.0):
+        layers_to_parts {ids, layers: null}: what parts_to_layers took back earlier in the same change set is built up again by the rules it had; layer_parts_facts
+            tells a form the rules, what is lost and what is made anew.
+
     Since 1.173.0 (catalogue 1.141.0):
         edit_element, split_slab, mirror_elements, change_type and extend_walls take slabs that another program drew as one outline extruded straight up or down, and edit_element
             the size and place of an opening, a door or a window whose shape is its type's or another program's; the others of the type keep theirs. create_opening and
@@ -29935,6 +30101,7 @@ class _ChangeSet(_Resizing, _TypeSolids, _FillParts, _Handrails, _StairRailings,
         self.joined_systems = set()  # the pairs of systems that note_systems has told of
         self.slid = set()  # ids of doors and windows that moved along a wall that stayed, for fit_spaces
         self.old_feet = {}  # wall id -> the feet (file units above the storey) it had before edit_element moved its foot, for refit_cladding (P-1470)
+        self.built_by = {}  # the rules that what parts_to_layers took back was built up by, by GlobalId (keep_rules, 1.175.0)
         self.fill_sizes = {}  # (width, height) in metres of the door and window types this change set defines, by STEP id
         self.opened = []  # per deleted wall the ids of the spaces it bounded, for tell_rooms (1.69.0)
         self.unbounded = set()  # ids of spaces a deleted element bounded, whose other faces space_boundaries writes anew
