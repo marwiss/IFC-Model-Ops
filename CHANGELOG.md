@@ -170,3 +170,7 @@ What each version of ifc-model-ops brought, the latest last. Notes of earlier ve
 - **How many parts a slab becomes, told before** (1.178.0): `ChangeSet.layer_parts_facts` takes `layers`, a rule per layer, and then tells what `layers_to_parts` would make of each slab: how many joists, sheets and other
   parts, what the step would say, or why it would refuse. The step itself is carried out on a copy of the slab alone, so the number is the one it gives, also for a slab that is cut, has curved edges or falls toward drains,
   and the model is not changed. Walls are not counted so, since their parts follow the walls they meet. The catalogue is as in 1.177.0.
+- **A flat of another file, with its rooms** (1.179.0, catalogue 1.145.0): `append_flat` fetches a whole flat out of another open file in one step: its rooms, the walls round and between them, their doors and windows, and
+  what stands in the rooms. A wall that stands here already where the flat has one stays, and the flat's doors and windows are moved into it, so that no wall is there twice. A wall that goes on past the flat is cut at its
+  corner. An earlier schema and other units are converted in a copy, and the file itself is never changed. Each thing keeps an IfcLibraryReference with its GlobalId in the file and a print of what the file said of it.
+  `read_flat_sources` tells by them whether the source has changed since, and what is otherwise, new or gone there; also on the command line and in the MCP server.

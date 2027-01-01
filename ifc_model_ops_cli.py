@@ -17,6 +17,7 @@
     ifc-model-ops suspect_classes <in.ifc> [--rule R]... [--limit N]
                                                        what seems to have the wrong class
     ifc-model-ops read_library_information <in.ifc>               what a library's file says of itself: version, date, publisher, address, license
+    ifc-model-ops read_flat_sources <in.ifc> [--library [NAME=]<source.ifc>]...   whether the files that flats were fetched from have changed since
     ifc-model-ops compare_versions <a.ifc> <b.ifc> [--by-guid] [--whole | --part] [--entries N]
                                                        what differs between two versions of a file
     ifc-model-ops merge <base.ifc> <other.ifc>... -o <out.ifc> [--guid-conflict new|base|other] [--placement map|origin] [--units same|convert]
@@ -25,7 +26,7 @@
 
 The first four of these are also find, read, rooms and suspects, the names they had before 1.146.0.
 A steps file is a JSON list of steps (each {"tool": <operation>, ...its arguments}), or an object with that list as "steps" and
-optionally "changeset_id". A step that takes something of another file (append_type, update_type, lift_type, append_element) names
+optionally "changeset_id". A step that takes something of another file (append_type, update_type, lift_type, append_element, append_flat) names
 it in library: the NAME of a --library, or the file's name without .ifc. Results and errors are JSON on standard output. Exit codes: 0 ok, 1 steps refused (by the catalogue's
 schemas or by the core) or models the core does not merge, 2 usage or file errors.
 
@@ -668,6 +669,9 @@ def parser():
     q.add_argument("--limit", type=int, default=200, metavar="N", help="the most findings printed (200); the rest are counted in more")
     w = sub.add_parser("read_library_information", help="say what a library's file says of itself: version, date, publisher, address, license", epilog=ATTRIBUTION)
     w.add_argument("model", help="the IFC file to read")
+    k = sub.add_parser("read_flat_sources", help="say whether the files that flats were fetched from have changed since", epilog=ATTRIBUTION)
+    k.add_argument("model", help="the IFC file to read")
+    k.add_argument("--library", "--libraries", dest="library", action="append", metavar="[NAME=]FILE", help="a file that flats came from, as it is now, by the name append_flat gave it; may be given more than once")
     v = sub.add_parser("compare_versions", help="say what differs between two versions of an IFC file", epilog=ATTRIBUTION)
     v.add_argument("a", help="the earlier version, an IFC file")
     v.add_argument("b", help="the later version, an IFC file")
@@ -737,7 +741,7 @@ def main(argv=None):
         _print({"ok": False, "errors": [err]} if err else {"ok": True, **found})
         return 2 if err else 0
     asked = {"find": "find_elements", "read": "read_element", "rooms": "list_rooms", "suspects": "suspect_classes"}.get(args.command, args.command)
-    if asked in ("find_elements", "read_element", "list_rooms", "suspect_classes", "read_library_information"):
+    if asked in ("find_elements", "read_element", "list_rooms", "suspect_classes", "read_library_information", "read_flat_sources"):
         model, err = open_model(args.model)
         if err:
             err["field"] = "model"
@@ -752,6 +756,13 @@ def main(argv=None):
                 found = core.list_rooms(model, args.storey, args.contents, args.limit, args.offset)
             elif asked == "read_library_information":
                 found = core.read_library_information(model)
+            elif asked == "read_flat_sources":
+                paths, err = library_paths(args.library)
+                libraries, err = (None, err) if err else open_libraries(paths)
+                if err:
+                    _print({"ok": False, "errors": [err]})
+                    return 2
+                found = core.read_flat_sources(model, libraries)
             else:
                 found = core.suspect_classes(model, limit=max(0, args.limit), rules=args.rule)
         except core.ModelOpsError as exc:

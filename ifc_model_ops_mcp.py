@@ -24,6 +24,7 @@ notifications/initialized, ping, tools/list and tools/call. Written with the sta
                                                         the rooms with area, height and outline, and what lies in them
     suspect_classes {session, rules, limit}             what in the model seems to have the wrong class, and the steps that would change it
     read_library_information {session}                             what a library's file says of itself: version, date, publisher, address, license
+    read_flat_sources {session, libraries}              whether the files that flats were fetched from have changed since
     compare_versions {a, b, by_guid, whole, entries}    what differs between two versions, each a file or a session
     close_model {session}                               the session closed
 
@@ -55,7 +56,7 @@ _CHANGESET_ID = {"type": ["string", "null"],
 _SESSION = {"type": "string", "description": "The session id that open_model returned."}
 _LIBRARIES = {"type": ["object", "null"], "additionalProperties": {"type": "string"}, "propertyNames": {"pattern": "\\S"},
               "description": "Optional: the .ifc files on this computer that steps take types and elements of (append_type, update_type, "
-                             "lift_type, append_element), as {name: path}; a step names one in its library."}
+                             "lift_type, append_element, append_flat), as {name: path}; a step names one in its library."}
 _PATH = {"type": "string", "description": "The path of an .ifc file on this computer."}
 _MOST = {"suspect_classes": ("limit", 100), "compare_versions": ("entries", 200)}  # what is given here when the caller does not say
 
@@ -224,6 +225,9 @@ class Server:
 
     def tool_read_library_information(self, args):
         return self.read("read_library_information", args)
+
+    def tool_read_flat_sources(self, args):
+        return self.read("read_flat_sources", dict(args, libraries=self.libraries(self.session(args), args.get("libraries"))))
 
     def tool_compare_versions(self, args):
         """Two files, or a session's model as it is now by the session's id."""

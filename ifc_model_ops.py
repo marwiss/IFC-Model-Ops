@@ -44,7 +44,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.178.0"
+__version__ = "1.179.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -20373,7 +20373,7 @@ class _Flats:
         return {"line": LineString(ends), "t": t, "straight": True, "z": z} if t > 1e-3 and math.dist(*ends) > 1e-3 else None
 
     @staticmethod
-    def along_line(line, shape):
+    def strip_spans(line, shape):
         """[(from, to)] in metres along a line where what of a shape lies on it, in order."""
         out = []
         for g in getattr(shape, "geoms", [shape]):
@@ -20410,7 +20410,7 @@ class _Flats:
         sides = []
         for k in (1.0, -1.0):
             off = line.offset_curve(k * (strip["t"] / 2.0 + self.FLAT_NEAR / 2.0), join_style=2)
-            sides.append(self.along_line(line, off.intersection(area)))
+            sides.append(self.strip_spans(line, off.intersection(area)))
         near = self.spans_joined(sides[0] + sides[1], 1e-6)
         if size(near) < 0.2:
             return None
@@ -20588,7 +20588,7 @@ class _Flats:
         for w, plan in zip(flat["walls"], plans):
             new = made[w["e"].id()]
             for hole, host in plan["holes"]:
-                why = self.rehang(made[hole.id()], host)
+                why = self.hang_over(made[hole.id()], host)
                 moved += why is None
                 lost += [why] if why else []
             for x in plan["hosts"]:
@@ -20597,8 +20597,12 @@ class _Flats:
             made[w["e"].id()] = left
             if w["inner"]:
                 inner += left
-        made = {i: [x for x in (e if isinstance(e, list) else [e]) if self.stands(x)] for i, e in made.items()}
-        self.deleted = [r for r in self.deleted if r["id"] <= top]  # what was never in the model is not deleted from it
+        made = {i: [x for x in (e if isinstance(e, list) else [e]) if self.still_there(x)] for i, e in made.items()}
+        gone = {r["id"] for r in self.deleted if r["id"] > top}  # what was never in the model is neither made nor deleted
+        self.deleted = [r for r in self.deleted if r["id"] not in gone]
+        self.created = [r for r in self.created if r["id"] not in gone]
+        for i in [i for i in self.changed if i > top]:
+            del self.changed[i]
 
         zone_name = str(op.get("name") or "").strip()[:self.IFC_TEXT] or (_ifc_text(zones[0].Name) if zones else None) or "Flat"
         parts = inner + [made[e.id()][0] for e, room in flat["things"] if room is None]
@@ -20630,7 +20634,7 @@ class _Flats:
             self.notes.append("%d doors, windows and openings of the flat %r were moved into walls that stand here" % (moved, zone_name))
         self.notes += lost
 
-    def stands(self, e):
+    def still_there(self, e):
         try:
             return bool(e.id()) and self.m.by_id(e.id()) is not None
         except Exception:
@@ -20679,7 +20683,7 @@ class _Flats:
         for w in flat["walls"]:
             line, hosts = self.laid(w["line"], move), []
             for e, s in standing:
-                spans = self.covered(line, w["t"], [z + lift for z in w["z"]], s)
+                spans = self.strip_covered(line, w["t"], [z + lift for z in w["z"]], s)
                 if self.spans_less(w["near"], spans) != w["near"]:
                     hosts.append((e, spans))
                     matched.add(e.id())
@@ -20697,7 +20701,7 @@ class _Flats:
                 raise DataspatiumError("wall %s stands in the way of the room %s; lay the flat elsewhere, or delete that wall first" % (self.element_label(e), name(hit)))
         return plans
 
-    def covered(self, line, t, z, s):
+    def strip_covered(self, line, t, z, s):
         """[(from, to)] along a wall's middle line, t thick and from z[0] to z[1] high, where a wall that stands here (wall_strip) is in the same place."""
         from shapely.geometry import Point
         if min(z[1], s["z"][1]) - max(z[0], s["z"][0]) < 0.3:
@@ -20713,11 +20717,11 @@ class _Flats:
             lo, hi = sorted((p[0] - a[0]) * u[0] + (p[1] - a[1]) * u[1] for p in (c, d))
             lo, hi = max(lo, 0.0), min(hi, line.length)
             return [(lo, hi)] if hi - lo > 0.05 else []
-        spans = self.along_line(line, line.intersection(s["line"].buffer(max(reach, 0.01), cap_style=2)))  # a curved wall is the same when most of it is
+        spans = self.strip_spans(line, line.intersection(s["line"].buffer(max(reach, 0.01), cap_style=2)))  # a curved wall is the same when most of it is
         spans = [(min(a, b), max(a, b)) for a, b in spans]
         return [(0.0, line.length)] if sum(b - a for a, b in spans) > 0.5 * line.length and line.distance(Point(s["line"].interpolate(0.5, normalized=True))) < reach else []
 
-    def rehang(self, hole, host):
+    def hang_over(self, hole, host):
         """Move an opening of a fetched wall, with the door or window in it, into the wall `host` that stands in its wall's place, where it lies; "" when one as wide stands there already, None
         when it was moved, else why it was not."""
         fills = [f.RelatedBuildingElement for f in (getattr(hole, "HasFillings", None) or ())]
@@ -30957,6 +30961,10 @@ class _ChangeSet(_Resizing, _TypeSolids, _FillParts, _Handrails, _StairRailings,
     Since 1.165.0 (catalogue 1.139.0):
         define_type, edit_fill_type {..., leaf_gap}: the gap under a door type's leaf, which only its form says; fill_type_facts reads it from there.
         parts_to_fill takes a leaf that was raised in its own type, and keeps its gap. In IFC2X3 edit_fill_type keeps a door's panel depth too.
+
+    Since 1.179.0 (catalogue 1.145.0):
+        append_flat {library, rooms, storey, at, anchor, rotation, name}: a flat of another file with its rooms, walls, doors, windows and what stands in them (_Flats);
+            read_flat_sources tells whether the file has changed since.
 
     Since 1.164.0 (catalogue 1.138.0):
         list_rooms says where each room lies and which doors and windows it has, and read_element where an element stands; create_element takes what it says.

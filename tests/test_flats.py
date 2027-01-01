@@ -76,6 +76,245 @@ class FlatTest(unittest.TestCase):
                 self.assertEqual(len([b for b in model.by_type("IfcRelSpaceBoundary") if b.RelatingSpace.Name == "A"]) > 4, True)
                 self.sound(model)
 
+    def test_walls_that_stand_here(self):
+        """The model's walls stay where the flat's would lie on them, thicker and drawn the other way too: the flat's door is moved into the one it was in, opening as it did, and no wall is there twice."""
+        lib = source()
+        for name, way in (("as the flat's", 1), ("the other way", -1)):
+            with self.subTest(name):
+                model = house("IFC4X3_ADD2")
+                party, corridor = [[26, 8], [26, 18]][::way], [[30, 16], [15, 16]][::way]
+                cs = core.ChangeSet(model, libraries={"House": {"file": lib, "name": "House"}})
+                cs.apply([wall("Own party", *party, thickness=0.3), wall("Own corridor", *corridor, thickness=0.3)])
+                own = {w.Name: (w.GlobalId, box(w)) for w in model.by_type("IfcWall")}
+                cs = fetch(model, lib, at=[20, 10])
+                self.assertEqual(named(model, "IfcWall"), {"Front": 1, "Gable": 1, "Inner": 1, "Own party": 1, "Own corridor": 1})
+                by = {x.Name: x for x in model.by_type("IfcProduct")}
+                for k, (guid, size) in own.items():
+                    self.assertEqual(by[k].GlobalId, guid)
+                    self.assertEqual([p[2] for p in box(by[k])], [p[2] for p in size])
+                self.assertEqual(cs.host_of(by["Entrance"]), by["Own corridor"])
+                there = {x.Name: x for x in lib.by_type("IfcDoor")}["Entrance"]
+                for k in range(2):  # its axes run as in the file it came from, which was only moved
+                    for a, b in zip(core._cs_placement(by["Entrance"].ObjectPlacement)[k], core._cs_placement(there.ObjectPlacement)[k]):
+                        self.assertAlmostEqual(a, b, 6)
+                at = [sum(c) / 2 - d for c, d in zip(zip(*box(by["Entrance"])), (20, 10, 0))], [sum(c) / 2 for c in zip(*box(there))]
+                self.assertAlmostEqual(at[0][0], at[1][0], 2)
+                self.assertLess(abs(at[0][1] - at[1][1]), 0.2)
+                self.assertTrue(any("stand here already" in n for n in cs.notes), cs.notes)
+                self.assertTrue(any("1 doors, windows and openings" in n for n in cs.notes), cs.notes)
+                self.assertEqual([(r["ifc_class"], r["name"]) for r in cs.deleted], [])
+                self.sound(model)
+
+    def test_a_wall_that_reaches_half_way(self):
+        """Where a wall here covers a part of a flat's, the flat's goes on from where it ends, and a window there is the one that stands here already."""
+        lib, model = source(), house("IFC4X3_ADD2")
+        cs = fetch(model, lib, at=[20, 10], before=[wall("Own front", [15, 10], [25.5, 10]), hole("new-1", 9, "Own window", "window")])
+        self.assertEqual(named(model, "IfcWall")["Front"], 1)
+        front = next(w for w in model.by_type("IfcWall") if w.Name == "Front")
+        self.assertEqual((box(front)[0][0], box(front)[1][0]), (25.5, 26))
+        self.assertEqual(named(model, "IfcWindow"), {"Own window": 1}, cs.notes)
+
+    def test_moved_and_turned(self):
+        """The flat lies as in its file, turned about the anchor and moved to where that goes, whatever way its storey lies."""
+        lib = source()
+        storey = lib.by_type("IfcBuildingStorey")[0]
+        cs = core.ChangeSet(lib)
+        cs.set_local(storey.ObjectPlacement, [[0.6, 0.8, 0.0], [-0.8, 0.6, 0.0], [0.0, 0.0, 1.0], [7.0, -3.0, 5.0]])
+        for turn, anchor in ((90, None), (37, [6, 6])):
+            model = house("IFC4X3_ADD2")
+            fetch(model, lib, at=[20, 10], rotation=turn, anchor=anchor)
+            c, s = core.math.cos(core.math.radians(turn)), core.math.sin(core.math.radians(turn))
+            ax, ay = anchor or (0, 0)
+            theirs, ours = core.ChangeSet(lib), core.ChangeSet(model)
+            inv = core._cs_invert(core._cs_placement(storey.ObjectPlacement))
+            for name in ("Basin", "A", "Inner door", "Window B", "Gable"):
+                a, b = (next(x for x in m.by_type("IfcProduct") if x.Name == name) for m in (lib, model))
+                was = [sum(v) / len(v) for v in zip(*(core._cs_at(inv, p) for p in theirs.corners_in(a, core._cs_axes(None))))]
+                now = [sum(v) / len(v) for v in zip(*ours.corners_in(b, core._cs_axes(None)))]
+                want = (20 + c * (was[0] - ax) - s * (was[1] - ay), 10 + s * (was[0] - ax) + c * (was[1] - ay), was[2])
+                for p, q in zip(now, want):
+                    self.assertAlmostEqual(p, q, 2, "%s turned %s" % (name, turn))
+
+    def test_where_it_lies_in_its_file(self):
+        lib, model = source(), house("IFC4X3_ADD2")
+        fetch(model, lib, at=None)
+        for name in ("Basin", "B", "Entrance"):
+            self.assertEqual(*(box(next(x for x in m.by_type("IfcProduct") if x.Name == name)) for m in (lib, model)))
+
+    def test_twice(self):
+        """The same flat beside itself: the wall between them is one, the assemblies are of one type, which the types and materials are too, and every GlobalId is its own. On top of itself it is refused."""
+        lib = source()
+        run(lib, {"tool": "set_material", "ids": [next(w.GlobalId for w in lib.by_type("IfcWall") if w.Name == n) for n in ("Inner", "Gable")], "material": "Brick"})
+        model = house("IFC4X3_ADD2")
+        cs = fetch(model, lib, {"at": [0, 0], "name": "Lgh 1"}, {"at": [6, 0], "name": "Lgh 2"})
+        self.assertEqual(named(model, "IfcWall"), {"Front": 2, "Corridor": 2, "Gable": 1, "Party": 2, "Inner": 2}, cs.notes)
+        self.assertEqual((named(model, "IfcSpace"), named(model, "IfcDoor")), ({"A": 2, "B": 2}, {"Inner door": 2, "Entrance": 2}))
+        self.assertEqual((named(model, "IfcMaterial"), named(model, "IfcZone")), ({"Brick": 1}, {"Lgh 1": 1, "Lgh 2": 1}))
+        flats = model.by_type("IfcElementAssembly")
+        self.assertEqual([x.Name for x in flats], ["Lgh 1", "Lgh 2"])
+        self.assertEqual(el.get_type(flats[0]), el.get_type(flats[1]))
+        self.assertTrue(any("names that other rooms" in n for n in cs.notes), cs.notes)
+        self.assertEqual(state(model, lib)["count"], 2)
+        self.sound(model)
+        before = model.to_string()
+        with self.assertRaisesRegex(core.ModelOpsError, "would lie over the room"):
+            fetch(model, lib, finish=False)
+        self.assertEqual(model.to_string(), before)
+
+    def test_a_wall_in_the_way(self):
+        lib, model = source(), house("IFC4X3_ADD2")
+        with self.assertRaisesRegex(core.ModelOpsError, "'Across' stands in the way of the room 'A'"):
+            fetch(model, lib, at=[0, 0], before=[wall("Across", [-2, 3], [2, 3])], finish=False)
+
+    def test_units(self):
+        """A file in millimetres, and a model in them, give the same flat; what the file said is the same whatever the model counts in."""
+        lib, metres = source(), house("IFC4X3_ADD2")
+        fetch(metres, lib, at=[20, 10])
+        want = {x.Name: box(x) for x in metres.by_type("IfcElement") if x.Representation}
+        small = ifcopenshell.util.unit.convert_file_length_units(lib, "MILLIMETRE")
+        for name, file, model in (("library", small, house("IFC4X3_ADD2")), ("model", lib, ifcopenshell.util.unit.convert_file_length_units(house("IFC4X3_ADD2"), "MILLIMETRE"))):
+            with self.subTest(name):
+                fetch(model, file, at=[20, 10])
+                self.assertEqual({x.Name: box(x) for x in model.by_type("IfcElement") if x.Representation}, want)
+                self.assertEqual(state(model, file)["flats"][0]["state"], "same")
+
+    def test_schemas(self):
+        """A file of an earlier schema is rewritten in a copy, and its source is still known by what the file itself says; one of a later schema is refused."""
+        for old, new in (("IFC2X3", "IFC4"), ("IFC2X3", "IFC4X3_ADD2"), ("IFC4", "IFC4X3_ADD2")):
+            with self.subTest(old, new=new):
+                lib, model = source(old), house(new)
+                was = lib.to_string()
+                cs = fetch(model, lib, at=[20, 10])
+                self.assertEqual(lib.to_string(), was)
+                self.assertEqual(sum(named(model, "IfcWall").values()), 5)
+                self.assertTrue(any("rewritten to" in n for n in cs.notes))
+                self.assertEqual(state(model, lib)["flats"][0]["state"], "same")
+                self.sound(model)
+        with self.assertRaisesRegex(core.ModelOpsError, "not taken back"):
+            fetch(house("IFC4"), source("IFC4X3_ADD2"), finish=False)
+
+    def test_types_the_model_has(self):
+        """A type with the GlobalId of the flat's is the model's own, and one of the same name alone is another."""
+        lib = source("IFC4X3_ADD2", {"tool": "define_type", "kind": "door", "name": "D9", "width": 0.9, "height": 2.0})
+        t = lib.by_type("IfcDoorType")[0]
+        doors = [d.GlobalId for d in lib.by_type("IfcDoor")]
+        run(lib, {"tool": "swap_fill", "id": doors[0], "fill": "door", "type": t.GlobalId})
+        model = house("IFC4X3_ADD2")
+        cs = core.ChangeSet(model, libraries={"House": {"file": lib, "name": "House"}})
+        cs.apply([{"tool": "append_type", "library": "House", "type": "D9"}])
+        fetch(model, lib, {"at": [0, 0]}, {"at": [20, 0]})
+        self.assertEqual([(x.GlobalId, len(x.Types[0].RelatedObjects)) for x in model.by_type("IfcDoorType")], [(t.GlobalId, 2)])
+
+    def test_rooms_by_name(self):
+        """Rooms named one by one give the same flat without the zone's reference, and what is not one flat is refused."""
+        lib, model = source(), house("IFC4X3_ADD2")
+        cs = fetch(model, lib, rooms=["A", next(x.GlobalId for x in lib.by_type("IfcSpace") if x.Name == "B")], name="Mine")
+        self.assertEqual((named(model, "IfcSpace"), named(model, "IfcZone"), cs.refs["new-1"].Name), ({"A": 1, "B": 1}, {"Mine": 1}, "Mine"))
+        for rooms, why in ((["C"], "no room or zone named 'C'"), ([], "rooms must list"), (["Front"], "no room or zone"), ([lib.by_type("IfcWall")[0].GlobalId], "not a room or a zone")):
+            with self.assertRaisesRegex(core.ModelOpsError, why):
+                fetch(house("IFC4X3_ADD2"), lib, rooms=rooms, finish=False)
+
+
+class SourceTest(unittest.TestCase):
+    """read_flat_sources: what the source says otherwise, and only that."""
+    def changes(self, model, lib):
+        row = state(model, lib)["flats"][0]
+        return row["state"], {k: sorted(x["name"] for x in row[k]) for k in ("changed", "added", "removed") if row[k]}
+
+    def test_what_changed(self):
+        for schema in SCHEMAS:
+            with self.subTest(schema):
+                lib, model = source(schema), house(schema)
+                cs = fetch(model, lib, at=[20, 10], rotation=30)
+                self.assertEqual(self.changes(model, lib), ("same", {}))
+                # What is changed here, or beside the flat there, is no change of the flat there.
+                mine = {x.Name: x.GlobalId for x in model.by_type("IfcProduct")}
+                run(model, {"tool": "transform_elements", "ids": [mine["Basin"]], "dx": 0.5, "dy": 0, "dz": 0}, {"tool": "delete_elements", "ids": [mine["Inner door"]], "confirm": True})
+                theirs = {x.Name: x.GlobalId for x in lib.by_type("IfcProduct")}
+                run(lib, {"tool": "transform_elements", "ids": [theirs["Table N"]], "dx": 0.5, "dy": 0, "dz": 0}, {"tool": "delete_elements", "ids": [theirs["Window N"]], "confirm": True})
+                lib = type(lib).from_string(lib.to_string())
+                model = type(model).from_string(model.to_string())
+                self.assertEqual(self.changes(model, lib), ("same", {}))
+                run(lib, {"tool": "transform_elements", "ids": [theirs["Basin"]], "dx": 0.5, "dy": 0, "dz": 0}, {"tool": "delete_elements", "ids": [theirs["Window B"]], "confirm": True},
+                    {"tool": "set_attributes", "items": [{"id": theirs["B"], "name": "B2"}]}, hole(theirs["Inner"], 4, "New door"))
+                self.assertEqual(self.changes(model, lib), ("changed", {"changed": ["B2", "Basin"], "added": ["New door"], "removed": ["Window B"]}))
+                row = state(model, lib)["flats"][0]
+                here = {x["name"]: [model.by_id(i).Name for i in x["here"]] for x in row["changed"] + row["removed"]}
+                self.assertEqual(here, {"Basin": ["Basin"], "B2": ["B"], "Window B": ["Window B"]})
+                # Fetched once more elsewhere it is of the new source, and the first still of the old.
+                fetch(model, lib, at=[60, 10])
+                self.assertEqual(sorted(f["state"] for f in state(model, lib)["flats"]), ["changed", "same"])
+                if schema != "IFC2X3":
+                    self.assertEqual(len({el.get_type(a).Name for a in model.by_type("IfcElementAssembly")}), 2)
+
+    def test_a_flat_repeated_here(self):
+        """A copy of the flat made here (copy_elements) knows its source too."""
+        lib, model = source(), house("IFC4X3_ADD2")
+        cs = fetch(model, lib, at=[20, 10])
+        run(model, {"tool": "copy_elements", "ids": [cs.refs["new-1"].GlobalId], "dx": 0, "dy": 40, "dz": 0})
+        got = state(model, lib)
+        self.assertEqual([f["state"] for f in got["flats"]], ["same", "same"])
+
+    def test_gone_and_not_open(self):
+        lib, model = source(), house("IFC4X3_ADD2")
+        fetch(model, lib)
+        self.assertEqual(core.read_flat_sources(model)["flats"][0]["state"], "not_open")
+        self.assertEqual(state(model, source())["flats"][0]["state"], "gone", "another file, with other GlobalIds")
+        self.assertEqual(core.read_flat_sources(house("IFC4")), {"count": 0, "changed": 0, "flats": []})
+
+    def test_a_flat_without_parts(self):
+        """One room without anything in it has no assembly, and its zone keeps the source."""
+        lib, model = source(), house("IFC4X3_ADD2")
+        cs = fetch(model, lib, rooms=["B"])
+        self.assertEqual((cs.refs["new-1"].is_a(), cs.refs["new-2"].Name, len(model.by_type("IfcElementAssembly"))), ("IfcZone", "B", 0))
+        self.assertEqual(state(model, lib)["flats"][0]["state"], "same")
+
+    def test_what_a_file_said_is_read_the_same(self):
+        """The print of a room and a wall kept in files: a later version of the core has to read the same, or every flat would read as changed."""
+        import ifcopenshell
+        model = ifcopenshell.file.from_string(PRINTED)
+        cs = core.ChangeSet(model)
+        storey = model.by_type("IfcBuildingStorey")[0]
+        self.assertEqual([cs.source_print(model.by_type(c)[0], storey) for c in ("IfcSpace", "IfcWall")], PRINTS)
+
+
+PRINTED = """ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('ViewDefinition [ReferenceView]'),'2;1');
+FILE_NAME('','2027-01-01T00:00:00',(''),(''),'','','');
+FILE_SCHEMA(('IFC4'));
+ENDSEC;
+DATA;
+#1=IFCPROJECT('0000000000000000000001',$,'P',$,$,$,$,(#4),#2);
+#2=IFCUNITASSIGNMENT((#3));
+#3=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);
+#4=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#7,$);
+#5=IFCCARTESIANPOINT((0.,0.,0.));
+#6=IFCCARTESIANPOINT((1250.,-300.5,0.));
+#7=IFCAXIS2PLACEMENT3D(#5,$,$);
+#8=IFCAXIS2PLACEMENT3D(#6,$,$);
+#9=IFCLOCALPLACEMENT($,#8);
+#10=IFCLOCALPLACEMENT(#9,#8);
+#11=IFCBUILDINGSTOREY('0000000000000000000002',$,'S',$,$,#9,$,$,.ELEMENT.,0.);
+#12=IFCRECTANGLEPROFILEDEF(.AREA.,$,$,4000.,200.);
+#13=IFCDIRECTION((0.,0.,1.));
+#14=IFCEXTRUDEDAREASOLID(#12,#7,#13,2700.);
+#15=IFCSHAPEREPRESENTATION(#4,'Body','SweptSolid',(#14));
+#16=IFCPRODUCTDEFINITIONSHAPE($,$,(#15));
+#17=IFCSPACE('0000000000000000000003',$,'101',$,$,#10,#16,'Hall',.ELEMENT.,.INTERNAL.,$);
+#18=IFCWALL('0000000000000000000004',$,'W',$,$,#10,#16,$,.PARTITIONING.);
+#19=IFCRELAGGREGATES('0000000000000000000005',$,$,$,#11,(#17));
+#20=IFCRELCONTAINEDINSPATIALSTRUCTURE('0000000000000000000006',$,$,$,(#18),#11);
+#21=IFCPROPERTYSINGLEVALUE('FireRating',$,IFCLABEL('EI60'),$);
+#22=IFCPROPERTYSET('0000000000000000000007',$,'Pset_WallCommon',$,(#21));
+#23=IFCRELDEFINESBYPROPERTIES('0000000000000000000008',$,$,$,(#18),#22);
+#24=IFCMATERIAL('Brick',$,$);
+#25=IFCRELASSOCIATESMATERIAL('0000000000000000000009',$,$,$,(#18),#24);
+ENDSEC;
+END-ISO-10303-21;
+"""
+PRINTS = ["", ""]
+
 
 if __name__ == "__main__":
     unittest.main()
