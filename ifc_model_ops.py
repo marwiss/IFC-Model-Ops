@@ -44,7 +44,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.175.0"
+__version__ = "1.176.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1927,14 +1927,29 @@ def _cs_kept_form(element):
             "lo": (low[0][0], high[0][0]), "hi": (low[1][0], high[1][0]), "y0": low[0][1], "y1": high[0][1]}
 
 
+def _cs_cut_solid(item):
+    """(the solid beneath the Boolean results of a body's item, what they take from it, half spaces first, which is the order a clipping may be written in);
+    (item, None) when something is joined to it or intersected with it."""
+    first, cuts = item, []
+    while item is not None and item.is_a("IfcBooleanResult"):
+        if item.Operator != "DIFFERENCE":
+            return first, None
+        cuts.append(item.SecondOperand)
+        item = item.FirstOperand
+    return item, sorted(cuts[::-1], key=lambda c: not c.is_a("IfcHalfSpaceSolid"))
+
+
 def _cs_kept_slab(element):
-    """The representation of a slab that layers_to_parts has built up in parts (1.138.0) that keeps its solid: Reference, one IfcExtrudedAreaSolid, or since 1.155.0 the
-    IfcFacetedBrep of one that falls toward drains, beside a FootPrint and no Body. None for a slab with a body or without parts."""
+    """The representation of a slab that layers_to_parts has built up in parts (1.138.0) that keeps its solid: Reference, one IfcExtrudedAreaSolid, since 1.176.0 also with what
+    cuts it, or since 1.155.0 the IfcFacetedBrep of one that falls toward drains, beside a FootPrint and no Body. None for a slab with a body or without parts."""
     if not any(r.is_a("IfcRelAggregates") for r in getattr(element, "IsDecomposedBy", None) or ()):
         return None
     reps = {r.RepresentationIdentifier: r for r in (element.Representation.Representations if getattr(element, "Representation", None) is not None else ())}
     kept = reps.get("Reference")
-    return kept if "Body" not in reps and "FootPrint" in reps and kept is not None and [i.is_a() for i in kept.Items or ()] in (["IfcExtrudedAreaSolid"], ["IfcFacetedBrep"]) else None
+    if kept is None or "Body" in reps or "FootPrint" not in reps or len(kept.Items or ()) != 1:
+        return None
+    solid, cuts = _cs_cut_solid(kept.Items[0])
+    return kept if solid.is_a() == "IfcExtrudedAreaSolid" and cuts is not None or solid.is_a() == "IfcFacetedBrep" and not cuts else None
 
 
 def _cs_bodies(element):
@@ -22636,17 +22651,99 @@ class _SlabParts:
     def slab_solid(self, slab, item):
         """How a slab's solid lies: its axes in the slab's coordinates, its extrusion as a unit vector there and in the profile's, and its thickness at right angles. One
         that falls toward drains (falls_body), with an underside parallel to its top, is told as if it were level and drawn down from the height of its edges, with tops: the
-        height of its top at each corner (1.155.0); one with a level underside so too, as deep as at its edges, with even false and tris, the triangles of its top (1.156.0)."""
+        height of its top at each corner (1.155.0); one with a level underside so too, as deep as at its edges, with even false and tris, the triangles of its top (1.156.0).
+        cuts is what other elements or planes take from it, which item is without (1.176.0)."""
+        item, cuts = _cs_cut_solid(item)
         if item.is_a("IfcFacetedBrep"):
             f, down = self.falls_body(slab), [0.0, 0.0, -1.0]
             tops = {}
             for q in (p for face in item.Outer.CfsFaces for b in face.Bounds for p in b.Bound.Polygon):
                 x, y, z = (float(c) for c in q.Coordinates)
                 tops[x, y] = max(z, tops.get((x, y), z))
-            return {"even": not f["level"], "tris": f["top"], "slab": slab, "item": item, "A": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, f["z"]]], "d": down, "way": down, "depth": f["thickness"], "thick": f["thickness"],
+            return {"cuts": [], "even": not f["level"], "tris": f["top"], "slab": slab, "item": item, "A": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, f["z"]]], "d": down, "way": down, "depth": f["thickness"], "thick": f["thickness"],
                     "level": True, "tops": tops, "rings": [[p[:2] for p in list(f["outline"].exterior.coords)[:-1]]] + [[tuple(p[:2]) for p in h] for h in f["holes"]]}
         A, d = _cs_axes(item.Position), _cs_unit([float(c) for c in item.ExtrudedDirection.DirectionRatios])
-        return {"slab": slab, "item": item, "A": A, "d": d, "way": _cs_turn(A, d), "depth": float(item.Depth), "thick": float(item.Depth) * abs(d[2]), "level": abs(abs(A[2][2]) - 1.0) < 1e-9}
+        return {"cuts": cuts, "slab": slab, "item": item, "A": A, "d": d, "way": _cs_turn(A, d), "depth": float(item.Depth), "thick": float(item.Depth) * abs(d[2]), "level": abs(abs(A[2][2]) - 1.0) < 1e-9}
+
+    # -- a slab that another element or a plane cuts (1.176.0)
+    def item_mesh(self, item, label):
+        """The geometry kernel's mesh of a solid by itself."""
+        import ifcopenshell.geom
+        try:
+            made = ifcopenshell.geom.create_shape(ifcopenshell.geom.settings(), item)
+            return getattr(made, "geometry", made)
+        except RuntimeError:
+            raise DataspatiumError("the geometry kernel makes no solid of a part of slab %s as it is cut, so the slab cannot be built up in parts" % label) from None
+
+    def cut_as_slab(self, g, solid, area, a, b):
+        """A solid over an area (shapely) between two shares of a slab's extrusion with what cuts the slab taken from it as well: only what reaches it, each a copy of its own.
+        None, and the solid gone, when nothing of it is left."""
+        import ifcopenshell.util.element as el
+        if not g["cuts"]:
+            return solid
+        label, reach, corners = self.element_label(g["slab"]), [], []
+        for ring in [area.exterior] + list(area.interiors):
+            for x, y in ring.coords:
+                q = _cs_at(g["A"], (x, y, 0.0))
+                corners += [[c + g["way"][i] * g["depth"] * v for i, c in enumerate(q)] for v in (a, b)]
+        for c in g["cuts"]:
+            if c.is_a() == "IfcHalfSpaceSolid" and c.BaseSurface.is_a("IfcPlane"):
+                m, sign = _cs_axes(c.BaseSurface.Position), 1.0 if c.AgreementFlag else -1.0
+                far = [sign * sum(m[2][k] * (p[k] - m[3][k]) for k in range(3)) for p in corners]  # how far each corner lies on the side that is left
+                if max(far) <= self.u(1e-5):
+                    self.drop(solid)
+                    return None
+                if min(far) > self.u(0.001):
+                    continue
+            reach.append(c)
+        if not reach:
+            return solid
+        whole = have = _plain_volume(self.item_mesh(solid, label))
+        size = area.area * g["thick"] * (b - a) * self.scale ** 3 / whole  # the kernel's unit of volume in m³
+        for c in reach:
+            new = self.m.create_entity("IfcBooleanClippingResult" if c.is_a("IfcHalfSpaceSolid") else "IfcBooleanResult", "DIFFERENCE", solid, el.copy_deep(self.m, c))
+            left = _plain_volume(self.item_mesh(new, label))
+            if (have - left) * size < 1e-9:  # it takes nothing from this part
+                other = new.SecondOperand
+                self.m.remove(new)
+                self.drop(other)
+            else:
+                solid, have = new, left
+        if have * size < 1e-6:
+            self.drop(solid)
+            return None
+        return solid
+
+    def cut_away(self, g, area, a, b):
+        """Whether nothing is left of an area between two shares of a slab's extrusion, for what cuts the slab."""
+        if not g["cuts"]:
+            return False
+        left = self.cut_as_slab(g, self.slab_slice(g, a, b, self.slab_profile(area)), area, a, b)
+        self.drop(left)
+        return left is None
+
+    def cut_alike(self, g, part, solids):
+        """Whether what cuts a part of a slab (slab_part_solids) is what cuts the slab there, by how much is left of it."""
+        import ifcopenshell.util.element as el
+        label = self.element_label(g["slab"])
+        items = next(r for r in part.Representation.Representations if r.RepresentationIdentifier == "Body").Items
+        for item, (area, low, high) in zip(items, solids):
+            own = self.cut_as_slab(g, el.copy_deep(self.m, _cs_cut_solid(item)[0]), area, *self.slab_shares(g, low, high))
+            if own is None:
+                return False
+            try:
+                if own.is_a("IfcBooleanResult") or item.is_a("IfcBooleanResult"):
+                    want, have = (_plain_volume(self.item_mesh(x, label)) for x in (own, item))
+                    if abs(want - have) > 1e-4 * want:
+                        return False
+            finally:
+                self.drop(own)
+        return True
+
+    @staticmethod
+    def slab_shares(g, low, high):
+        """The shares of a slab's extrusion between two offsets along the normal of its profile's plane (slab_heights the other way)."""
+        return sorted(v / (g["depth"] * g["d"][2]) for v in (low, high))
 
     def slab_layer_plan(self, slab, rules):
         """What layers_to_parts reads of a slab before anything changes: its solid (slab_solid), plane (slab_plane), usage, type and bands."""
@@ -22659,7 +22756,8 @@ class _SlabParts:
             if odd:
                 raise DataspatiumError("layer %d: %s goes with a wall's studs, not with the joists of slab %s" % (n, ", ".join(odd), label))
         usage = next((r.RelatingMaterial for r in (getattr(slab, "HasAssociations", None) or ()) if r.is_a("IfcRelAssociatesMaterial") and r.RelatingMaterial.is_a("IfcMaterialLayerSetUsage")), None)
-        _, item = self.body_item(slab)
+        _, outer = self.body_item(slab)
+        item, cuts = _cs_cut_solid(outer)
         f, t = self.slab_plane(slab, refuse=False), el.get_type(slab)
         falls = self.falls_body(slab) if f is not None and f.get("falls") else None
         uneven = falls is not None and falls["level"]
@@ -22676,14 +22774,15 @@ class _SlabParts:
             if odd is not None:
                 raise DataspatiumError("layer %d: slab %s falls toward drains, so its layers bend along the lines between them, where no joist and no sheet of a width is laid: give the layer whole, "
                                        "as sheet, insulation, membrane, cladding or solid" % (odd, label))
-        why = None if falls is not None else "is cut by another element or a plane" if item is not None and item.is_a("IfcBooleanResult") else \
+        why = None if falls is not None else "is joined to another body or intersected with one" if cuts is None else \
+            "is cut by another element or a plane, and is not one outline drawn through its thickness beneath that" if cuts and item.is_a() != "IfcExtrudedAreaSolid" else \
             "is not one outline drawn through its thickness" if f is None or item.is_a() != "IfcExtrudedAreaSolid" or not self.slab_rings(item) else None
         if why:
             raise DataspatiumError("slab %s %s, and only slabs of one outline and one thickness are built up in parts so far" % (label, why))
         layers = list(layerset.MaterialLayers or ())
         if max(rules) > len(layers):
             raise DataspatiumError("layer %d: slab %s has %d layers" % (max(rules), label, len(layers)))
-        g, total = self.slab_solid(slab, item), sum(float(x.LayerThickness or 0.0) for x in layers)
+        g, total = self.slab_solid(slab, outer), sum(float(x.LayerThickness or 0.0) for x in layers)
         if abs(g["way"][2]) < 1e-6:
             raise DataspatiumError("slab %s stands on edge in its own coordinates, so the app cannot tell which way its layers lie" % label)
         g["down"] = usage is None or usage.DirectionSense == "NEGATIVE"  # the first layer is the uppermost
@@ -22981,8 +23080,11 @@ class _SlabParts:
         return self.solid(section, [c * s for c in at], _cs_turn(g["A"], d), _cs_turn(g["A"], x), round(long, 6) * s)
 
     def joist_part(self, plan, name, area, a, b):
-        """One member of a slab's frame, an IfcBeam JOIST, in a sloping slab an IfcMember RAFTER up the slope and MEMBER across it."""
+        """One member of a slab's frame, an IfcBeam JOIST, in a sloping slab an IfcMember RAFTER up the slope and MEMBER across it; None where what cuts the slab leaves nothing of it."""
         slab, g = plan["slab"], plan["g"]
+        body = self.cut_as_slab(g, self.slab_member(g, a, b, area), area, a, b)
+        if body is None:
+            return None
         cls, value = ("IfcBeam", "JOIST") if g["level"] else ("IfcMember", "RAFTER" if name in ("Joist", "Trimmer", "Edge joist") else "MEMBER")
         e = self.root(cls, name if g["level"] else {"Joist": "Rafter", "Edge joist": "Edge rafter", "Rim joist": "Eaves or ridge board"}.get(name, name))
         if _ifc_enum_items(self.check_class(cls)) is None:
@@ -22990,7 +23092,8 @@ class _SlabParts:
         else:
             self.predefined(e, value)
         e.ObjectPlacement = self.placement(slab.ObjectPlacement, 0, 0, 0)
-        e.Representation = self.shape(self.slab_member(g, a, b, area))
+        e.Representation = self.shape(body)
+        e.Representation.Representations[0].RepresentationType = self.body_type([body])
         self.register(e, self.container(slab), ref=False)
         return e
 
@@ -22999,7 +23102,7 @@ class _SlabParts:
         from shapely.affinity import affine_transform
         from shapely.geometry import box
         slab, g, s = plan["slab"], plan["g"], self.scale
-        label, count, bare, made = self.element_label(slab), {}, [], []
+        label, count, bare, made, away = self.element_label(slab), {}, [], [], []
         area = self.slab_area(g)
         many = lambda k, n=1: count.__setitem__(k, count.get(k, 0) + n)  # noqa: E731
         for n, layer, a, b in plan["bands"]:
@@ -23015,22 +23118,28 @@ class _SlabParts:
                 raise DataspatiumError("layer %d of slab %s has no material, so nothing can be made of it: give as none" % (n, label))
             title = (_ifc_text(getattr(layer, "Name", None)) or (_ifc_text(layer.Material.Name) if layer.Material is not None else "") or "Layer %d" % n)[:self.IFC_TEXT]
             if kind == "frame":
-                members = [self.joist_part(plan, name, p, a, b) for name, p in plan["laid"][n]]
-                name = str(rule.get("material") or "").strip()[:255]
-                own = self.named_material(name, None if self.m.schema == "IFC2X3" else str(rule.get("material_category") or "").strip().lower() or None) if name else layer.Material
-                self.associate(members[0], own).RelatedObjects = members
-                made += members
-                many("joists, trimmers and headers" if g["level"] else "rafters, trimmers and headers", len(members))
+                members = [m for m in (self.joist_part(plan, name, p, a, b) for name, p in plan["laid"][n]) if m is not None]
+                if members:
+                    name = str(rule.get("material") or "").strip()[:255]
+                    own = self.named_material(name, None if self.m.schema == "IFC2X3" else str(rule.get("material_category") or "").strip().lower() or None) if name else layer.Material
+                    self.associate(members[0], own).RelatedObjects = members
+                    made += members
+                    many("joists, trimmers and headers" if g["level"] else "rafters, trimmers and headers", len(members))
+                else:
+                    away.append(n)
                 if rule.get("fill"):
                     low, high = self.slab_heights(g, a, b)
                     cuts = [c[1] for c in self.slab_cuts(slab, g, plan["f"], a, b) if c[2][1] - c[2][0] >= high - low - self.u(1e-4)]
                     bays = self.slab_bays(area, [p for _, p in plan["laid"][n]], cuts)
-                    if bays:
-                        made.append(self.layer_part(slab, "insulation", title, layer.Material, [self.slab_slice(g, a, b, self.slab_profile(p)) for p in bays]))
-                        many("insulation")
+                    bays = [x for x in (self.cut_as_slab(g, self.slab_slice(g, a, b, self.slab_profile(p)), p, a, b) for p in bays) if x is not None]
+                    for some in ([x for x in bays if x.is_a("IfcBooleanResult") == cut] for cut in (False, True)):  # IFC has no type of a representation for both
+                        if some:
+                            made.append(self.layer_part(slab, "insulation", title, layer.Material, some))
+                            made[-1].Representation.Representations[0].RepresentationType = self.body_type(some)
+                            many("insulation")
                 continue
             if rule.get("width") is None:
-                pieces = [None if "tops" in g else el.copy_deep(self.m, g["item"].SweptArea)]
+                pieces = [(area, None if "tops" in g else el.copy_deep(self.m, g["item"].SweptArea))]
             else:
                 u, step = plan["along"], self.u(_cs_num(rule, "width", positive=True))
                 turned = affine_transform(area, [u[0], u[1], -u[1], u[0], 0.0, 0.0])
@@ -23041,12 +23150,15 @@ class _SlabParts:
                 pieces = []
                 for i in range(rows):
                     cut = turned.intersection(box(x0 + i * step, y0, min(x1, x0 + (i + 1) * step), y1))
-                    pieces += [self.slab_profile(affine_transform(p, [u[0], -u[1], u[1], u[0], 0.0, 0.0])) for p in getattr(cut, "geoms", [cut]) if p.geom_type == "Polygon" and p.area * s * s > 1e-6]
+                    pieces += [(p, self.slab_profile(p)) for p in (affine_transform(p, [u[0], -u[1], u[1], u[0], 0.0, 0.0]) for p in getattr(cut, "geoms", [cut]) if p.geom_type == "Polygon" and p.area * s * s > 1e-6)]
             upper = ((a + b) / 2.0 > 0.5) == (g["way"][2] > 0)
-            for i, profile in enumerate(pieces):
-                e = self.layer_part(slab, kind, title if rule.get("width") is None else "%s %d" % (title[:240], i + 1), layer.Material, [self.slab_slice(g, a, b, profile) if profile is not None else self.falls_layer(g, a, b)])
-                if profile is None:
-                    e.Representation.Representations[0].RepresentationType = "Brep"
+            before = len(made)
+            for i, (region, profile) in enumerate(pieces):
+                body = self.cut_as_slab(g, self.slab_slice(g, a, b, profile), region, a, b) if profile is not None else self.falls_layer(g, a, b)
+                if body is None:
+                    continue
+                e = self.layer_part(slab, kind, title if rule.get("width") is None else "%s %d" % (title[:240], i + 1), layer.Material, [body])
+                e.Representation.Representations[0].RepresentationType = self.body_type([body])
                 if kind == "cladding":
                     value = self.SLAB_SIDES_AS[(upper, plan["roof"])]
                     if e.ObjectType is not None:
@@ -23055,6 +23167,8 @@ class _SlabParts:
                         self.predefined(e, value)
                 made.append(e)
                 many(kind)
+            if len(made) == before:
+                away.append(n)
         if not made:
             raise DataspatiumError("slab %s would have no parts: no layer of it is built" % label)
         self.aggregate(made, slab)
@@ -23069,6 +23183,8 @@ class _SlabParts:
             label, len(made), ", ".join("%d %s" % (v, k) for k, v in count.items())))
         if "taper" in g and plan["usage"] is not None:
             self.notes.append("the layer set usage of slab %s said that its layers are of one thickness, which they are not, so parts_to_layers gives none back; its type keeps the layers" % label)
+        if away:
+            self.notes.append("layer %s of slab %s lies wholly in what cuts the slab, so nothing was made of it" % (", ".join(map(str, away)), label))
         if bare:
             self.notes.append("layer %s of slab %s is 0 m thick, so it is no part of its own; the type's layers still say it" % (", ".join(map(str, bare)), label))
 
@@ -23105,11 +23221,14 @@ class _SlabParts:
         reps = [r for r in (part.Representation.Representations if getattr(part, "Representation", None) is not None else ()) if r.RepresentationIdentifier == "Body"]
         if P is not None and "tops" in g and len(reps) == 1 and [i.is_a() for i in reps[0].Items] == ["IfcFacetedBrep"]:
             return self.falls_part(g, reps[0].Items[0], _cs_compose(_cs_invert(S), P))
-        if P is None or len(reps) != 1 or not all(i.is_a() == "IfcExtrudedAreaSolid" for i in reps[0].Items):
+        if P is None or len(reps) != 1:
+            return None
+        bare = [_cs_cut_solid(i) for i in reps[0].Items]  # without what cuts it, when that cuts the slab (1.176.0)
+        if not all(i.is_a() == "IfcExtrudedAreaSolid" and cuts is not None and (not cuts or g["cuts"]) for i, cuts in bare):
             return None
         rel, out, near = _cs_compose(_cs_invert(_cs_compose(S, g["A"])), P), [], self.u(1e-5)
         flat = lambda p: (p[0] - g["d"][0] * p[2] / g["d"][2], p[1] - g["d"][1] * p[2] / g["d"][2])  # noqa: E731
-        for i in reps[0].Items:
+        for i, _ in bare:
             m, rings = _cs_compose(rel, _cs_axes(i.Position)), self.slab_rings(i)
             d = _cs_unit([float(c) for c in i.ExtrudedDirection.DirectionRatios])
             if rings is None or d is None:
@@ -23152,6 +23271,8 @@ class _SlabParts:
         solids = self.slab_part_solids(e, g)
         if not solids or f is None:
             return None
+        if any(i.is_a("IfcBooleanResult") for r in e.Representation.Representations if r.RepresentationIdentifier == "Body" for i in r.Items):
+            return self.cut_slab_part_quantities(e, slab, g, solids)
         s, volume, taken, cuts = self.scale, 0.0, 0.0, True
         for area, low, high in solids:
             volume += area.area * (high - low)
@@ -23179,6 +23300,23 @@ class _SlabParts:
             del values["Width"]
         return "Qto_PlateBaseQuantities" if e.is_a("IfcPlate") else "Qto_CoveringBaseQuantities", net(values)
 
+    def cut_slab_part_quantities(self, e, slab, g, solids):
+        """slab_part_quantities for one that what cuts the slab cuts too (1.176.0): its volumes as the geometry kernel makes them, its area that over its thickness, and a member's
+        length from its first corner to its last along it."""
+        (area, low, high), gross, net = solids[0], _view_volume(e, True), _view_volume(e, False)
+        if not gross:
+            return None
+        volumes = {"GrossVolume": ("volume", gross), **({"NetVolume": ("volume", net)} if net else {})}
+        if e.is_a("IfcMember") or e.is_a("IfcBeam"):
+            ring = list(area.minimum_rotated_rectangle.exterior.coords)
+            p, q = ring[:2] if math.dist(ring[0], ring[1]) >= math.dist(ring[1], ring[2]) else ring[1:3]
+            u, rel = _cs_unit([q[0] - p[0], q[1] - p[1], 0.0]), _cs_compose(_cs_invert(_cs_compose(_cs_placement(slab.ObjectPlacement), g["A"])), _cs_placement(e.ObjectPlacement))
+            along = [_cs_dot(_cs_at(rel, [c / self.scale for c in x]), u) for x in _uncut_corners(e)]
+            return "Qto_MemberBaseQuantities" if e.is_a("IfcMember") else "Qto_BeamBaseQuantities", {"Length": ("length", (max(along) - min(along)) * self.scale), **volumes}
+        thick = (high - low) * self.scale
+        values = {"Width": ("length", thick), "GrossArea": ("area", gross / thick), **({"NetArea": ("area", net / thick)} if net else {}), **(volumes if e.is_a("IfcPlate") else {})}
+        return "Qto_PlateBaseQuantities" if e.is_a("IfcPlate") else "Qto_CoveringBaseQuantities", values
+
     def uneven_less(self, e, slab, g, f, area):
         """What the layer that takes up the fall lacks of being as thick as at its edges all over, in m³, and how much of that lies in openings; (None, None) for another."""
         reps = [r for r in e.Representation.Representations if r.RepresentationIdentifier == "Body"]
@@ -23199,6 +23337,7 @@ class _SlabParts:
         """What parts_to_layers reads of a slab before anything changes, as unbuild_plan does of a wall."""
         import ifcopenshell.util.element as el
         from shapely.geometry import Polygon
+        from shapely.ops import unary_union
         label, s, near = self.element_label(slab), self.scale, self.u(0.001)
         rep = _cs_kept_slab(slab)
         g, f = self.slab_solid(slab, rep.Items[0]), self.slab_plane(slab, refuse=False)
@@ -23243,6 +23382,8 @@ class _SlabParts:
             n = next((b[0] for b in bands if all(q[1] >= b[2] - near and q[2] <= b[3] + near for q in solids)), None)
             if n is None or not ours:
                 lost.append("%s, which is of none of the slab's layers" % self.full_label(p))
+            elif g["cuts"] and not self.cut_alike(g, p, solids):
+                lost.append("the form of %s, which is not cut as the slab is" % self.full_label(p))
             elif what:
                 lost.append("%s of %s" % (", ".join(what), self.full_label(p)))
             if n is not None:
@@ -23256,12 +23397,16 @@ class _SlabParts:
             frame = [(p, q) for p, q in parts if p.is_a("IfcMember") or p.is_a("IfcBeam")]
             rest = [(p, q) for p, q in parts if not (p.is_a("IfcMember") or p.is_a("IfcBeam"))]
             by = laid.get(n)
-            self.part_rule(n, layer, [p for p, _ in frame], by, [p for p, _ in rest], lambda: self.strip_width({"slab": slab, "g": g, "f": f}, way, [q[0] for _, x in rest for q in x]), rules, unsure, unknown)
+            self.part_rule(n, layer, [p for p, _ in frame], by, [p for p, _ in rest], lambda: self.strip_width({"slab": slab, "g": g, "f": f}, way, [q[0] for _, x in rest for q in x], self.slab_shares(g, a, b)), rules, unsure, unknown)
             if frame and by is None:
                 lost.append("the frame of slab %s in layer %d (%s), which is not as the rules lay it" % (label, n, self.count_of(len(frame), "part")))
             joists |= {m.Name for m in (el.get_material(p, should_inherit=False) for p, _ in frame) if m is not None and m != layer.Material and m.is_a("IfcMaterial")}
             lost += ["the material of %s" % self.full_label(p) for p, _ in rest if el.get_material(p, should_inherit=False) != layer.Material]
-            if rest and not frame and abs(sum(q[0].area * (q[2] - q[1]) for _, x in rest for q in x) - area.area * (b - a)) > 0.001 * area.area * (b - a):
+            full = area.area * (b - a)
+            if g["cuts"] and not frame:  # less the sheets of which nothing was left
+                left = area.difference(unary_union([q[0].buffer(near / 10.0, join_style=2) for _, x in rest for q in x]))
+                full -= sum(p.area for p in getattr(left, "geoms", [left]) if p.geom_type == "Polygon" and p.area > near * near and self.cut_away(g, p, *self.slab_shares(g, a, b))) * (b - a)
+            if rest and not frame and abs(sum(q[0].area * (q[2] - q[1]) for _, x in rest for q in x) - full) > 0.001 * full:
                 lost.append("the parts of layer %d of slab %s, which do not fill the layer as it was built" % (n, label))
         if not re.fullmatch("(FF)*(FL)?(LL)*", "".join(k for _, k in sorted(lies))):
             lost.append("which layer of slab %s takes up its fall, for its parts do not lie so that one does" % label)
@@ -23273,22 +23418,31 @@ class _SlabParts:
                 unknown.append("no one layer takes up the fall")
         return {"slab": slab, "g": g, "rep": rep, "layers": layers, "going": going, "lost": lost, "joists": sorted(joists), "rules": rules, "unsure": unsure, "unknown": unknown}
 
-    def strip_width(self, plan, rule, areas):
-        """The width in metres that the sheets of a slab's layer were made by along the joists (joist_way), from their outlines; None when no width gives them."""
-        if "tops" in plan["g"]:
+    def strip_width(self, plan, rule, areas, band):
+        """The width in metres that the sheets of a slab's layer were made by along the joists (joist_way), from their outlines; None when no width gives them. band is the
+        layer's shares of the extrusion, for the sheets of which what cuts the slab left nothing."""
+        from shapely.affinity import affine_transform
+        from shapely.geometry import box
+        g = plan["g"]
+        if "tops" in g:
             return None
         u, near = self.joist_way(plan, rule), self.u(0.003)
         rows = [[f(x * u[0] + y * u[1] for x, y in a.exterior.coords) for f in (min, max)] for a in areas]
-        along = [x * u[0] + y * u[1] for x, y in self.slab_area(plan["g"]).exterior.coords]
-        x0, x1 = min(along), max(along)
+        turned = affine_transform(self.slab_area(g), [u[0], u[1], -u[1], u[0], 0.0, 0.0])
+        x0, y0, x1, y1 = turned.bounds
+
+        def gone(i, step):  # whether nothing was left of a sheet
+            cut = turned.intersection(box(x0 + i * step, y0, min(x1, x0 + (i + 1) * step), y1))
+            return bool(g["cuts"]) and all(self.cut_away(g, affine_transform(p, [u[0], -u[1], u[1], u[0], 0.0, 0.0]), *band) for p in getattr(cut, "geoms", [cut]) if p.geom_type == "Polygon" and p.area * self.scale ** 2 > 1e-6)
         for k in (3, 6):
-            wide = round((max(b for a, b in rows if a < x0 + near) - x0) * self.scale, k) if any(a < x0 + near for a, _ in rows) else 0.0
+            first = [b - x0 for a, b in rows if a < x0 + near] or ([b - a for a, b in rows] if g["cuts"] else [])
+            wide = round(max(first) * self.scale, k) if first else 0.0
             if wide < 0.1:
                 continue
             step = self.u(wide)
             count = max(1, math.ceil((x1 - x0) / step - 1e-6))
             at = [min(count - 1, max(0, math.floor((a - x0 + near) / step))) for a, _ in rows]
-            if set(at) == set(range(count)) and all(b <= min(x1, x0 + (i + 1) * step) + near for (_, b), i in zip(rows, at)):
+            if all(i in at or gone(i, step) for i in range(count)) and all(b <= min(x1, x0 + (i + 1) * step) + near for (_, b), i in zip(rows, at)):
                 return wide
         return None
 
@@ -23320,7 +23474,15 @@ class _SlabParts:
         have = sorted(map(key, areas))
 
         def fits(way):
-            laid = sorted(key(a) for _, a in self.joist_layout(area, cuts, u, round(thick, 6), self.u(way)))
+            laid = sorted(((key(a), a) for _, a in self.joist_layout(area, cuts, u, round(thick, 6), self.u(way))), key=lambda x: x[0])
+            if g["cuts"]:  # those that are missing must be those of which nothing was left
+                for a in have:
+                    i = next((i for i, (b, _) in enumerate(laid) if max(abs(x - y) for x, y in zip(a, b)) <= 0.0031), None)
+                    if i is None:
+                        return False
+                    del laid[i]
+                return all(self.cut_away(g, a, *self.slab_shares(g, low, high)) for _, a in laid)
+            laid = [k for k, _ in laid]
             return len(laid) == len(have) and all(max(abs(x - y) for x, y in zip(a, b)) <= 0.0031 for a, b in zip(laid, have))
         way = next((w for w in ways if w >= 2.0 * thick * self.scale - 1e-6 and fits(w)), None)
         if way is None:
@@ -29973,6 +30135,10 @@ class _ChangeSet(_Resizing, _TypeSolids, _FillParts, _Handrails, _StairRailings,
     Since 1.156.0 (catalogue 1.130.0):
         layers_to_parts {ids, layers: [{..., taper}]}: a slab that falls toward drains over a level underside, whose layer with taper true takes up the fall; create_slab and
         edit_element give such a slab a type with layers, without a layer set usage.
+
+    Since 1.176.0 (catalogue 1.143.0):
+        layers_to_parts and parts_to_layers take a slab that another element or a plane cuts: each part is cut as the slab is there, by what reaches it (cut_as_slab), and the
+            slab's cut body stays under the name Reference.
 
     Since 1.175.0 (catalogue 1.142.0):
         layers_to_parts {ids, layers: null}: what parts_to_layers took back earlier in the same change set is built up again by the rules it had; layer_parts_facts

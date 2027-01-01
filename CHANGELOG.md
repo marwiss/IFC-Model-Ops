@@ -161,3 +161,6 @@ What each version of ifc-model-ops brought, the latest last. Notes of earlier ve
 - **The form of what is built up in parts changed in one change set** (1.175.0, catalogue 1.142.0): `parts_to_layers`, the change, and `layers_to_parts` with `layers` null build a wall or a slab up again by the rule each layer had: spacing, sizes, the
   way the joists run, material, what fills the bays and the width of the sheets, read from the parts themselves, since IFC has no place for the rules. Nothing is guessed: a frame that was changed by hand gives no rule, and a wall too short to tell the
   spacing says so in a note. `ChangeSet.layer_parts_facts` tells before anything is changed the rules, what is not certain, what is lost, and how many parts are made anew with GlobalIds of their own.
+- **A slab that another element or a plane cuts, in parts** (1.176.0, catalogue 1.143.0): `layers_to_parts` lays its parts out as in the whole slab and cuts each as the slab is cut there, in the same planes and by copies of the same
+  bodies; a part of which nothing would be left is not made. `parts_to_layers` gives the same cut body back, and says first when a part is cut otherwise than the slab. A slab that falls toward drains and is cut too, and one joined to another body,
+  are refused with the reason. No member is laid along the cut, for the rules say nothing of it.
