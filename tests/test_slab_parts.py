@@ -342,11 +342,10 @@ class SlabPartsTest(unittest.TestCase):
         run(model, {"tool": "edit_element", "id": g, "name": "Floor", "top": 0.1}, {"tool": "set_properties", "ids": [g], "pset": "Pset_SlabCommon", "properties": {"FireRating": "REI 60"}})
         self.assertEqual(e.Name, "Floor")
         model = house("IFC4")
-        cs = run(model, TYPE, slab(), slab(thickness=0.2, type=None), slab([[0, 0], [4, 0], [4, 4, 2, 6], [0, 4]]), slab(slope={"direction": 90, "angle": 10}))
+        cs = run(model, TYPE, slab(), slab(thickness=0.2, type=None), slab(slope={"direction": 90, "angle": 10}))
         at = lambda n: cs.refs["new-%d" % n].GlobalId  # noqa: E731
         refused(self, model, "has no layers through it", up([at(3)]))
-        refused(self, model, "has a curved edge", up([at(4)]))
-        refused(self, model, "slopes, and its rafters run up", up([at(5)], [dict(FRAME, direction=0)]))
+        refused(self, model, "slopes, and its rafters run up", up([at(4)], [dict(FRAME, direction=0)]))
         refused(self, model, "goes with a wall's studs", up([at(2)], [dict(FRAME, top_plates=2)]))
         refused(self, model, "layer 6", up([at(2)], [{"layer": 6, "as": "none"}]))
         refused(self, model, "is no wall or slab that layers_to_parts built up", {"tool": "parts_to_layers", "ids": [at(2)]})

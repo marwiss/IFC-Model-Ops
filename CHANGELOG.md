@@ -164,3 +164,6 @@ What each version of ifc-model-ops brought, the latest last. Notes of earlier ve
 - **A slab that another element or a plane cuts, in parts** (1.176.0, catalogue 1.143.0): `layers_to_parts` lays its parts out as in the whole slab and cuts each as the slab is cut there, in the same planes and by copies of the same
   bodies; a part of which nothing would be left is not made. `parts_to_layers` gives the same cut body back, and says first when a part is cut otherwise than the slab. A slab that falls toward drains and is cut too, and one joined to another body,
   are refused with the reason. No member is laid along the cut, for the rules say nothing of it.
+- **Joists and sheets along a curved edge, and in slabs with falls toward drains** (1.177.0, catalogue 1.144.0): `layers_to_parts` ends joists and sheets of a width at the arc of a slab's edge, written as an arc, and bends one member along it.
+  In a slab that falls toward drains, sheets of a width follow the top and are sawn along the lines between the drains, and joists and sheets lie in the level layers under the one that takes up the fall. A joist in a layer that follows the fall
+  is refused, since it would have to bend. The length of a member with slanting ends was written as the thickness of its layer, and is now its own.
