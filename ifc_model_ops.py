@@ -1291,6 +1291,7 @@ OPERATION_FIELDS = {
     "set_run_fall": "outlet per_mille ids",
     "set_port_sizes": "ids",
     "append_element": "library element storey at z rotation name:200",
+    "append_flat": "library rooms storey at anchor rotation name:200",
     "create_wall_framing": "id spacing thickness layer top_plates header name:200 material material_category",
     "layers_to_parts": "ids layers(layer as spacing thickness top_plates header direction fill taper width material material_category)",
     "parts_to_layers": "ids lose",
@@ -20089,38 +20090,12 @@ class _Takeovers:
         everything but the types gets a new GlobalId, so that the same element can be copied more than once, and into a model that
         holds it. A type the model holds (by its GlobalId) is the model's own. The place is `at`, z and rotation in the storey; left out,
         the element's own in its file."""
-        import ifcopenshell
-        import ifcopenshell.guid
         lib = self.library(op)
-        source = self.library_element(lib, op.get("element"))
+        source, scale = self.library_element(lib, op.get("element")), self.length_scale(lib["file"])
         storey = self.element_home(op.get("storey"))  # in IFC 4.3 a facility or its part too (1.102.0)
-        parts, todo, filled = [(source, None)], [source], {}  # each element with its whole, and the opening a door or a window fills
-        while todo:
-            whole = todo.pop()
-            for hole in [r.RelatedOpeningElement for r in (getattr(whole, "HasOpenings", None) or ())]:
-                for r in getattr(hole, "HasFillings", None) or ():
-                    x = r.RelatedBuildingElement
-                    if x.id() not in filled and x.id() != source.id():
-                        filled[x.id()] = hole
-                        parts.append((x, None))
-                        todo.append(x)
-            for rel in getattr(whole, "IsDecomposedBy", None) or ():
-                for p in rel.RelatedObjects if rel.is_a("IfcRelAggregates") else ():
-                    parts.append((p, whole))
-                    todo.append(p)
-            if len(parts) > self.MAX_IDS:
-                raise DataspatiumError("%s %r has more than %d parts" % (source.is_a(), _ifc_text(source.Name), self.MAX_IDS))
-        scale = self.length_scale(lib["file"])
-        frames = {}
-        for x, _w in parts:
-            if getattr(x, "ObjectPlacement", None) is None:  # 1.128.0
-                raise DataspatiumError("%s %r in the library has no placement, so it has no place to be moved from and cannot be placed here" % (x.is_a(), _ifc_text(x.Name)))
-            m = _cs_placement(x.ObjectPlacement)
-            if m is None:
-                raise DataspatiumError("the placement of %s %r in the library cannot be read, so it cannot be placed here" % (x.is_a(), _ifc_text(x.Name)))
-            frames[x.id()] = [m[0], m[1], m[2], [c * scale for c in m[3]]]
+        frame = self.library_frame(source, scale)
         ground = _cs_placement(storey.ObjectPlacement)
-        here, there = frames[source.id()][3], next((r.RelatingStructure for r in (getattr(source, "ContainedInStructure", None) or ())), None)
+        here, there = frame[3], next((r.RelatingStructure for r in (getattr(source, "ContainedInStructure", None) or ())), None)
         level = _cs_placement(getattr(there, "ObjectPlacement", None)) if there is not None else None
         z = _cs_num(op, "z") if op.get("z") is not None else here[2] - (level[3][2] * scale if level is not None else 0.0)
         angle = math.radians(_cs_num(op, "rotation", 0.0, unit="degrees"))
@@ -20132,8 +20107,54 @@ class _Takeovers:
         else:
             x, y = _cs_at(_cs_invert(world), here)[:2]
             turn = _cs_compose(_cs_invert(world[:3] + [[0.0, 0.0, 0.0]]), turn)  # it keeps its direction in the project
-        target = _cs_compose(world, _cs_compose([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [x, y, z]], _cs_compose(turn, frames[source.id()][:3] + [[0.0, 0.0, 0.0]])))
-        move = _cs_compose(target, _cs_invert(frames[source.id()]))
+        target = _cs_compose(world, _cs_compose([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [x, y, z]], _cs_compose(turn, frame[:3] + [[0.0, 0.0, 0.0]])))
+        move = _cs_compose(target, _cs_invert(frame))
+
+        name = str(op.get("name") or "").strip()[:self.IFC_TEXT]
+
+        def told(e):
+            if name:
+                e.Name = name
+            self.contain(e, storey)
+            self.library_cite(e, lib, source)
+            self.register(e, storey)
+        self.carry(lib, [source], storey, move, told)
+
+    @staticmethod
+    def library_frame(x, scale):
+        """Where an element of a library lies in the library's project: a matrix, its origin in metres."""
+        if getattr(x, "ObjectPlacement", None) is None:  # 1.128.0
+            raise DataspatiumError("%s %r in the library has no placement, so it has no place to be moved from and cannot be placed here" % (x.is_a(), _ifc_text(x.Name)))
+        m = _cs_placement(x.ObjectPlacement)
+        if m is None:
+            raise DataspatiumError("the placement of %s %r in the library cannot be read, so it cannot be placed here" % (x.is_a(), _ifc_text(x.Name)))
+        return [m[0], m[1], m[2], [c * scale for c in m[3]]]
+
+    def carry(self, lib, sources, storey, move, told):
+        """op_append_element's work: elements (and spaces, which are parts of the storey) of a library copied into a storey with what belongs to them, moved by `move` from the
+        library's project to this one's, both in metres. told(the copy) contains and registers each of them. Returns {the library's id: the copy} of them and of all that came with them, openings and ports too."""
+        import ifcopenshell
+        import ifcopenshell.guid
+        parts, todo, filled = [(x, None) for x in sources], list(sources), {}  # each element with its whole, and the opening a door or a window fills
+        tops = {x.id() for x in sources}
+        while todo:
+            whole = todo.pop()
+            for hole in [r.RelatedOpeningElement for r in (getattr(whole, "HasOpenings", None) or ())]:
+                for r in getattr(hole, "HasFillings", None) or ():
+                    x = r.RelatedBuildingElement
+                    if x.id() not in filled and x.id() not in tops:
+                        filled[x.id()] = hole
+                        parts.append((x, None))
+                        todo.append(x)
+            for rel in getattr(whole, "IsDecomposedBy", None) or ():
+                for p in rel.RelatedObjects if rel.is_a("IfcRelAggregates") else ():
+                    parts.append((p, whole))
+                    todo.append(p)
+            if len(parts) > self.MAX_IDS:
+                raise DataspatiumError("%s %r has more than %d parts" % (sources[0].is_a(), _ifc_text(sources[0].Name), self.MAX_IDS) if len(sources) == 1 else
+                                       "what is fetched has more than %d parts" % self.MAX_IDS)
+        scale = self.length_scale(lib["file"])
+        frames = {x.id(): self.library_frame(x, scale) for x, _w in parts}
 
         # The element, its parts and what belongs to them in a file of their own, with new GlobalIds.
         own = ifcopenshell.file(schema=getattr(lib["file"], "schema_identifier", None) or lib["file"].schema)
@@ -20148,9 +20169,11 @@ class _Takeovers:
                  for h in [r.RelatedOpeningElement for r in (getattr(p, "HasOpenings", None) or ())] + self.own_ports(p)
                  for h_at in [_cs_placement(getattr(h, "ObjectPlacement", None))] if h_at is not None and h.ObjectPlacement.is_a("IfcLocalPlacement")]
         kept = {x.id() for t in own.by_type("IfcTypeObject") for x in [t] + list(t.HasPropertySets or ())} | {x.id() for x in own.by_type("IfcProject")}
+        also = {h.id(): own.by_guid(h.GlobalId) for p, _w in parts for h in [r.RelatedOpeningElement for r in (getattr(p, "HasOpenings", None) or ())] + self.own_ports(p)}
         for r in own.by_type("IfcRoot"):
             if r.id() not in kept:
                 r.GlobalId = ifcopenshell.guid.new()
+        also = {i: h.GlobalId for i, h in also.items()}
         top = int(self.m.get_max_id() or 0)
         self.plan_along(own.by_type("IfcShapeRepresentation"))
         made = dict(zip(halfway, self.append_assets(self.m, own, list(halfway.values()))))
@@ -20180,15 +20203,10 @@ class _Takeovers:
             pl = e.ObjectPlacement
             pl.PlacementRelTo = above
             self.set_local(pl, _cs_compose(_cs_invert(_cs_placement(above)), m[:3] + [[self.u(v) for v in m[3]]]))
-        e = made[source.id()]
-        name = str(op.get("name") or "").strip()[:self.IFC_TEXT]
-        if name:
-            e.Name = name
-        self.contain(e, storey)
-        self.library_cite(e, lib, source)
-        self.register(e, storey)
+        for x in sources:
+            told(made[x.id()])
         by_whole = {}
-        for p, whole in parts[1:]:
+        for p, whole in parts[len(sources):]:
             if p.id() in holes:
                 x = made[p.id()]
                 self.m.create_entity("IfcRelFillsElement", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingOpeningElement=holes[p.id()], RelatedBuildingElement=x)
@@ -20200,6 +20218,7 @@ class _Takeovers:
             self.m.create_entity("IfcRelAggregates", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatingObject=made[w], RelatedObjects=children)
             for x in children:
                 self.register(x, storey, ref=False)
+        return {**made, **{i: self.m.by_guid(g) for i, g in also.items()}}
 
     @staticmethod
     def length_scale(file):
@@ -20267,6 +20286,608 @@ class _Takeovers:
         e.Representation = self.shape(self.m.createIfcExtrudedAreaSolid(self.m.createIfcArbitraryClosedProfileDef("AREA", None, curve), self.axis3(0, 0, 0), self.direction(0, 0, 1), self.u(height)))
         if e.is_a("IfcSpace"):
             self.space_quantities(e, {"inside": poly, "corners": corners}, height)
+
+
+class _Flats:
+    """A flat of another file, fetched whole with its rooms (1.179.0; Dataspatium's P-3340), and where it came from.
+
+    What is fetched: the rooms named, the walls that bound them, the doors and windows that open into them, and what stands in them. Slabs, roofs, columns, beams, stairs and
+    glazed fronts are the building's own, and stay. In IFC it is as a repeated flat is: an IfcElementAssembly, with an IfcElementAssemblyType of its own in IFC4 and later, of the
+    walls between its rooms and of what stands in them; the rooms in their storey and in an IfcZone; and the walls round it beside, since a neighbour may share them.
+
+    Where it came from: each thing fetched has an IfcLibraryReference whose Identification is its GlobalId in the source and whose Location names what the source said of it, a
+    SHA-256 as a URI (RFC 6920: ni:///sha-256;...). The reference is the assembly's too (the zone's, when there is none), which so keeps the whole list of what it was made of whatever
+    is changed or deleted here later, and read_flat_sources tells from it alone what the source has changed since. An owner history cannot: it is optional, and few programs write
+    when an element was changed. Neither can the file's version, which says nothing of one flat in it, nor a comparison with the copy, which may have been changed here."""
+
+    FLAT_NEAR = 0.1  # metres from a wall's face within which a room is beside it
+    FLAT_SPAN = 0.6  # metres: a gap between two rooms along a wall that is a wall between them, and how far past a room a wall reaches to its corner
+    FLAT_PIECE = 0.3  # metres: no piece of wall shorter than this is left where a wall of the model ends
+    FLAT_STAYS = ("IfcSlab", "IfcRoof", "IfcColumn", "IfcBeam", "IfcMember", "IfcPlate", "IfcFooting", "IfcPile", "IfcStair", "IfcStairFlight", "IfcRamp", "IfcRampFlight", "IfcCurtainWall",
+                  "IfcRailing", "IfcChimney", "IfcTransportElement", "IfcReinforcingElement", "IfcGeographicElement", "IfcCivilElement")
+    NI = "ni:///sha-256;"
+
+    # -- what a flat is, read from the file it is in
+    def flat_rooms(self, given, missing=None):
+        """(the rooms, the zones) that a list of rooms and zones names, each by its GlobalId or a name only it has; a zone is all its rooms. With a list missing, the names that
+        nothing has are put there instead of refused."""
+        given = [given] if isinstance(given, str) else given
+        if not isinstance(given, (list, tuple)) or not given or not all(isinstance(x, str) and x.strip() for x in given):
+            raise DataspatiumError("rooms must list the rooms of the flat in the library, or its zone, each by its GlobalId or its name")
+        rooms, zones = {}, {}
+        for name in (x.strip() for x in given):
+            e = self.held(name) if len(name) == 22 else None
+            found = [e] if e is not None else []
+            for cls in ("IfcZone", "IfcSpace"):  # a name that a zone has is the zone's
+                found = found or [x for x in self.m.by_type(cls) if name in (_ifc_text(x.Name), _ifc_text(getattr(x, "LongName", None)))]
+            if not found and missing is not None:
+                missing.append(name)
+                continue
+            if len(found) != 1 or not (found[0].is_a("IfcSpace") or found[0].is_a("IfcZone")):
+                raise DataspatiumError("the library has %s named %r%s" % (("no room or zone" if not found else "%d rooms or zones" % len(found)) if len(found) != 1 else "an %s, not a room or a zone," % found[0].is_a(), name,
+                                                                          "; give the one's GlobalId: " + ", ".join(x.GlobalId for x in found[:10]) if len(found) > 1 else ""))
+            todo = found
+            while todo:
+                x = todo.pop()
+                if x.is_a("IfcSpace"):
+                    rooms[x.id()] = x
+                elif x.is_a("IfcZone") and x.id() not in zones:
+                    zones[x.id()] = x
+                    todo += [o for r in (x.IsGroupedBy or ()) for o in r.RelatedObjects]
+        if not rooms and missing is None:
+            raise DataspatiumError("the zone %r in the library has no rooms" % _ifc_text(next(iter(zones.values())).Name))
+        return sorted(rooms.values(), key=lambda x: x.id()), sorted(zones.values(), key=lambda x: x.id())
+
+    def wall_strip(self, wall):
+        """A wall in the world's plan, in metres: {line, t, straight, z}, its middle line from its axis's start to its end (two points when it is straight), its
+        thickness, and its body's bottom and top; None when it cannot be read."""
+        from shapely.geometry import LineString, MultiPoint
+        pts = [[c * self.scale for c in p] for p in self.corners_in(wall, _cs_axes(None))]
+        axis = None
+        try:
+            axis = _topo_axis(wall, self.scale)
+        except Exception:
+            pass
+        if not pts:
+            return None
+        z = (min(p[2] for p in pts), max(p[2] for p in pts))
+        if axis and len(axis) > 2:
+            t = _topo_thickness(wall, self.scale)
+            return {"line": LineString(axis), "t": t, "straight": False, "z": z} if t else None
+        hull = MultiPoint([p[:2] for p in pts]).convex_hull
+        if hull.geom_type != "Polygon":
+            return None
+        if axis and math.dist(*axis) > 1e-6:
+            o, u = axis[0], [(axis[1][k] - axis[0][k]) / math.dist(*axis) for k in (0, 1)]
+        else:  # without an axis: along its body, when that is as good as a rectangle
+            box = hull.minimum_rotated_rectangle
+            if box.geom_type != "Polygon" or hull.area < 0.8 * box.area:
+                return None
+            a, b, c = list(box.exterior.coords)[:3]
+            a, b = (a, b) if math.dist(a, b) >= math.dist(b, c) else (b, c)
+            o, u = a, [(b[k] - a[k]) / math.dist(a, b) for k in (0, 1)]
+        along = [(p[0] - o[0]) * u[0] + (p[1] - o[1]) * u[1] for p in pts]
+        across = [(p[1] - o[1]) * u[0] - (p[0] - o[0]) * u[1] for p in pts]
+        mid, t = (min(across) + max(across)) / 2.0, max(across) - min(across)
+        ends = [(o[0] + u[0] * s - u[1] * mid, o[1] + u[1] * s + u[0] * mid) for s in (min(along), max(along))]
+        return {"line": LineString(ends), "t": t, "straight": True, "z": z} if t > 1e-3 and math.dist(*ends) > 1e-3 else None
+
+    @staticmethod
+    def along_line(line, shape):
+        """[(from, to)] in metres along a line where what of a shape lies on it, in order."""
+        out = []
+        for g in getattr(shape, "geoms", [shape]):
+            if g.geom_type == "LineString" and g.length > 1e-6:
+                from shapely.geometry import Point
+                at = [line.project(Point(p)) for p in g.coords]
+                out.append((min(at), max(at)))
+        return sorted(out)
+
+    @staticmethod
+    def spans_joined(spans, gap):
+        out = []
+        for a, b in sorted(spans):
+            if out and a - out[-1][1] <= gap:
+                out[-1] = (out[-1][0], max(out[-1][1], b))
+            else:
+                out.append((a, b))
+        return out
+
+    @staticmethod
+    def spans_less(spans, taken):
+        """What is left of spans outside those taken."""
+        out = list(spans)
+        for c, d in taken:
+            out = [(x, y) for a, b in out for x, y in ((a, min(b, c)), (max(a, d), b)) if y - x > 1e-6]
+        return out
+
+    def flat_wall(self, wall, area):
+        """A wall beside the rooms (area, a shape of the plan in metres): its strip with near, where along it a room lies, and inner, whether a room lies on both sides all along; or None."""
+        strip = self.wall_strip(wall)
+        if strip is None or strip["line"].distance(area) > strip["t"] + self.FLAT_NEAR:
+            return None
+        line, size = strip["line"], lambda some: sum(b - a for a, b in some)  # noqa: E731
+        sides = []
+        for k in (1.0, -1.0):
+            off = line.offset_curve(k * (strip["t"] / 2.0 + self.FLAT_NEAR / 2.0), join_style=2)
+            sides.append(self.along_line(line, off.intersection(area)))
+        near = self.spans_joined(sides[0] + sides[1], 1e-6)
+        if size(near) < 0.2:
+            return None
+        both = size(near) - size(self.spans_less(sides[0], sides[1])) - size(self.spans_less(sides[1], sides[0]))
+        strip.update(e=wall, near=self.spans_joined(near, self.FLAT_SPAN), inner=size(near) - both < 0.2 and line.length - size(near) < 0.5)
+        return strip
+
+    def flat_corners(self, walls):
+        """Carry each wall's near on to the corner it ends in: the wall's own end, or the middle of a wall of the flat that meets it there."""
+        for w in walls:
+            line, out = w["line"], []
+            for a, b in w["near"]:
+                ends = []
+                for end, sense, last in ((a, -1.0, 0.0), (b, 1.0, line.length)):
+                    at = [line.project(x["line"].intersection(line)) for x in walls if x is not w and x["line"].intersection(line).geom_type == "Point"]
+                    at += [line.project(p) for x in walls if x is not w for p in x["line"].boundary.geoms if p.distance(line) <= (w["t"] + x["t"]) / 2.0 + 0.05 and x["straight"]]
+                    at = [s for s in at if -0.05 < (s - end) * sense <= self.FLAT_SPAN]
+                    corner = min(at, key=lambda s: abs(s - end)) if at else None
+                    # A body ends half a wall's thickness past the corner it is joined in.
+                    own = (last - end) * sense <= self.FLAT_SPAN and (corner is None or abs(corner - last) <= 0.35)
+                    ends.append(last if own else end if corner is None else corner)
+                out.append(tuple(ends))
+            w["near"] = self.spans_joined(out, self.FLAT_SPAN)
+
+    def hole_spot(self, hole, line):
+        """(the middle of an opening along a wall's line, its width, the height of its underside), in metres of the world; None when its body cannot be read."""
+        from shapely.geometry import Point
+        pts = [[c * self.scale for c in p] for p in self.corners_in(hole, _cs_axes(None))]
+        if not pts:
+            return None
+        at = [line.project(Point(p[:2])) for p in pts]
+        return (min(at) + max(at)) / 2.0, max(at) - min(at), min(p[2] for p in pts)
+
+    def flat_top(self, e):
+        """What an element goes with: its outermost whole, but not an assembly that holds walls, such as a flat repeated in the source, which is fetched part by part."""
+        def walled(x):
+            return any(p.is_a("IfcWall") or p.is_a("IfcElementAssembly") and walled(p) for p in self.direct_parts(x))
+        for x in self.wholes(e):
+            if not x.is_a("IfcElement") or x.is_a("IfcElementAssembly") and walled(x):
+                break
+            e = x
+        return e
+
+    def body_points(self, e):
+        """The corners of an element's body and of its parts', in metres of the world."""
+        out = [[c * self.scale for c in p] for p in self.corners_in(e, _cs_axes(None))]
+        if _topo_line(e, self.scale):  # a line that parts two rooms without a wall
+            out += [list(p) + [0.0] for p in _topo_axis(e, self.scale)]
+        for p in self.direct_parts(e):
+            out += self.body_points(p)
+        return out
+
+    def read_flat(self, rooms, zones=()):
+        """What the rooms of a file take with them: {storey, rooms [(room, its outline)], area, walls (flat_wall's, with holes: the openings that open into the flat), things: what stands
+        in the rooms, [(element, the room it is contained in or None)], stays: [the building's own elements that reach into them], items: everything fetched}."""
+        from shapely.geometry import MultiPoint, Point
+        from shapely.ops import unary_union
+        storeys = {s.id(): s for s in (self.space_storey(x) for x in rooms) if s is not None}
+        if len(storeys) != 1:
+            raise DataspatiumError("the rooms lie in %s in the library; a flat is fetched a storey at a time" % ("no storey" if not storeys else "%d storeys" % len(storeys)))
+        storey, outlines = next(iter(storeys.values())), []
+        for x in rooms:
+            outline = self.space_outline(x)
+            if outline is None or outline.area < 0.01:
+                raise DataspatiumError("the room %r in the library has no form that its outline can be read from, so what belongs to it is not known" % (_ifc_text(x.Name) or x.GlobalId))
+            outlines.append((x, outline.buffer(0)))
+        area, mine = unary_union([p for _, p in outlines]), {x.id() for x in rooms}
+        walls = [w for w in (self.flat_wall(e, area) for e in _storey_walls(storey) if not _is_piece(e)) if w is not None]
+        self.flat_corners(walls)
+        items = list(rooms) + list(zones)
+        for w in walls:
+            w["holes"] = []
+            items.append(w["e"])
+            for r in getattr(w["e"], "HasOpenings", None) or ():
+                hole = r.RelatedOpeningElement
+                spot = self.hole_spot(hole, w["line"])
+                if spot is None or w["inner"] or any(a - 0.05 <= spot[0] <= b + 0.05 for a, b in w["near"]):
+                    w["holes"].append(hole)
+                    items += [f.RelatedBuildingElement for f in (getattr(hole, "HasFillings", None) or ())] or [hole]
+        things, stays, seen = [], [], {w["e"].id() for w in walls}
+        for e in self.m.by_type("IfcElement"):
+            if e.is_a("IfcWall") or e.is_a("IfcFeatureElement") or getattr(e, "FillsVoids", None):
+                continue
+            e = self.flat_top(e)
+            if e.id() in seen or e.is_a("IfcWall") or e.is_a("IfcElementAssembly") and not self.direct_parts(e):
+                continue
+            seen.add(e.id())
+            home = self.container(e)
+            if home is None or not (home == storey or home.id() in mine):
+                continue
+            pts = self.body_points(e)
+            at = _cs_placement(getattr(e, "ObjectPlacement", None))
+            hull = MultiPoint([p[:2] for p in pts] or [[c * self.scale for c in at[3][:2]]]).convex_hull if pts or at is not None else None
+            if hull is None or hull.distance(area) > 0:
+                continue
+            if self.of_class(e, self.FLAT_STAYS):
+                if hull.intersection(area).area > 0.05:
+                    stays.append(e)
+            elif home.id() in mine or area.contains(Point(hull.centroid)):
+                things.append((e, home if home.id() in mine else None))
+                items.append(e)
+        return {"cs": self, "storey": storey, "rooms": outlines, "area": area, "walls": walls, "things": things, "stays": stays, "items": items}
+
+    def source_print(self, e, storey):
+        """What a file says of an element, as the URI of its SHA-256: its class and attributes, properties, type, material and shape, and where it lies in its storey, in tenths of a
+        millimetre. Left out are its GlobalId, its quantities, which follow from its shape, its openings, which are things of their own, and where the storey lies. It is kept in files: what
+        goes into it may never change."""
+        import base64
+        import hashlib
+        import json
+        import ifcopenshell.util.element as el
+        who, said, unread = _version_described(e)
+        sets = set(el.get_psets(e, qtos_only=True)) if e.is_a("IfcObject") else set()
+        said = {k: v for k, v in said.items() if k not in ("ObjectPlacement", "Container") and k.split(".", 1)[0] not in sets}
+        typ = el.get_type(e) if e.is_a("IfcObject") else None
+        said["class"], said["unread"] = who["type"], sorted(unread)
+        said["material"] = [_version_value(self.material_value(x, self.scale)) for x in (e, typ) if x is not None]
+        at, home = _cs_placement(getattr(e, "ObjectPlacement", None)), _cs_placement(getattr(storey, "ObjectPlacement", None))
+        if at is not None and home is not None:
+            m = _cs_compose(_cs_invert(home), at)
+            said["place"] = [[round(c, 5) + 0.0 for c in row] for row in m[:3]] + [[round(c * self.scale, 4) + 0.0 for c in m[3]]]
+        text = json.dumps(said, sort_keys=True, ensure_ascii=True, default=str)
+        return self.NI + base64.urlsafe_b64encode(hashlib.sha256(text.encode("ascii")).digest()).decode("ascii").rstrip("=")
+
+    # -- fetching it
+    def op_append_flat(self, op):
+        """A flat of a library or another open file copied into a storey (_Flats): its rooms, walls, doors, windows and what stands in them. `at` is where `anchor`, a point of the flat in
+        its storey's plane (null: the least x and y of its rooms), lies in the storey's plane, rotation turns it there, and at null keeps it where it lies in the project. A file of an
+        earlier schema is rewritten to the model's in a copy, and its units are converted; the file itself is never changed.
+
+        Where a wall of the model stands already in the place of one of the flat's, such as the one a neighbour shares, the model's stays as it is: the flat's wall is left out for as far
+        as the other reaches, and its doors and windows there are moved into the wall that stands there. A wall that goes on past the flat, such as a front, is cut at the flat's corners. Rooms
+        that would lie over rooms of the model, or over a wall of it that is none of the flat's, are refused."""
+        import ifcopenshell.guid
+        lib = self.library(op, any_schema=True)
+        storey = self.storey(op.get("storey")) if op.get("storey") not in self.refs else self.entity(op["storey"])
+        if not storey.is_a("IfcBuildingStorey"):
+            raise DataspatiumError("storey must name the storey the flat is laid in, not %s" % self.full_label(storey))
+        src = _ChangeSet(lib["file"])
+        rooms, zones = src.flat_rooms(op.get("rooms"))
+        flat = src.read_flat(rooms, zones)
+        prints = [(e, src.source_print(e, flat["storey"])) for e in flat["items"]]
+        move = self.flat_move(op, src, flat, storey)
+        standing = [(e, s) for e, s in ((e, self.wall_strip(e)) for e in _storey_walls(storey) if not _is_piece(e)) if s is not None]
+        plans = self.flat_fit(flat, move, storey, standing)
+        work = lib
+        if lib["file"].schema != self.m.schema:
+            try:
+                work = dict(lib, file=migrate_schema(lib["file"], str(self.m.schema_identifier))[0])
+            except ModelOpsError as x:
+                raise DataspatiumError("library %r is %s and the model %s: %s" % (lib["library"], lib["file"].schema, self.m.schema, x))
+            self.notes.append("library %r is %s, and what was taken of it was rewritten to %s" % (lib["library"], lib["file"].schema, self.m.schema))
+        find = (lambda e: e) if work is lib else (lambda e: work["file"].by_guid(e.GlobalId))
+
+        top = int(self.m.get_max_id() or 0)
+        spaces, held = {x.id() for x, _ in flat["rooms"]}, {e.id(): room for e, room in flat["things"] if room is not None}
+        sources = [find(x) for x, _ in flat["rooms"]] + [find(w["e"]) for w in flat["walls"]] + [find(e) for e, _ in flat["things"]]
+        home = {}
+
+        def told(e):
+            if e.is_a("IfcSpace"):
+                self.relate("IfcRelAggregates", storey, "RelatingObject", "RelatedObjects", [e])
+            else:
+                self.contain(e, home.get(e.GlobalId) or storey)
+            self.register(e, storey, ref=False)
+        made = self.carry(work, sources, storey, move, told)
+        made = {e.id(): made[find(e).id()] for e in {x.id(): x for x in flat["items"] + [h for w in flat["walls"] for h in w["holes"]]}.values() if not e.is_a("IfcZone")}
+        for i, room in held.items():
+            self.uncontain(made[i])
+            self.contain(made[i], made[room.id()])
+        self.flat_ties(src, made)
+
+        used, moved, lost = {}, 0, []  # the walls here that stand for the flat's, the openings moved into them, and what has no place
+        inner = []
+        for w, plan in zip(flat["walls"], plans):
+            new = made[w["e"].id()]
+            for hole, host in plan["holes"]:
+                why = self.rehang(made[hole.id()], host)
+                moved += why is None
+                lost += [why] if why else []
+            for x in plan["hosts"]:
+                used[x.id()] = x
+            left = self.trim_wall(new, plan, lost)
+            made[w["e"].id()] = left
+            if w["inner"]:
+                inner += left
+        made = {i: [x for x in (e if isinstance(e, list) else [e]) if self.stands(x)] for i, e in made.items()}
+        self.deleted = [r for r in self.deleted if r["id"] <= top]  # what was never in the model is not deleted from it
+
+        zone_name = str(op.get("name") or "").strip()[:self.IFC_TEXT] or (_ifc_text(zones[0].Name) if zones else None) or "Flat"
+        parts = inner + [made[e.id()][0] for e, room in flat["things"] if room is None]
+        carriers, first = [], [made[x.id()][0] for x, _ in flat["rooms"]]
+        if parts:
+            kind = self.flat_kind(lib, prints, zone_name)
+            self.op_create_assembly({"ids": [x.id() for x in parts], "name": zone_name, "predefined_type": "USERDEFINED", "object_type": kind, "type_name": None if self.m.schema == "IFC2X3" else kind, "storey": storey.GlobalId})
+            carriers.append(self.refs["new-%d" % self.n_created])
+        zone = self.root("IfcZone", zone_name)
+        if zones and getattr(zones[0], "LongName", None) and hasattr(zone, "LongName"):
+            zone.LongName = zones[0].LongName
+        self.register(zone, ref=not carriers)
+        self.m.create_entity("IfcRelAssignsToGroup", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=first, RelatingGroup=zone)
+        carriers = carriers or [zone]
+        for x in first:
+            self.name_ref(x)
+        for e, mark in prints:
+            self.flat_cite(lib, e, mark, made.get(e.id(), [zone] if e.is_a("IfcZone") else []) + carriers)
+
+        names = {(_ifc_text(x.Name) or "").strip().lower() for x in self.m.by_type("IfcSpace") if x.id() <= top} - {""}
+        twice = [_ifc_text(x.Name) for x in first if (_ifc_text(x.Name) or "").strip().lower() in names]
+        if used:
+            self.notes.append("the walls %s stand here already where the flat %r has walls, and are used as they are" % (_ifc_list([self.element_label(x) for x in used.values()], 8), zone_name))
+        if flat["stays"]:
+            self.notes.append("what is the building's own stays in the library, though it reaches into the flat %r: %s" % (zone_name, _ifc_list(["%s %r" % (x.is_a(), _ifc_text(x.Name) or "") for x in flat["stays"]], 8)))
+        if twice:
+            self.notes.append("the rooms %s of the flat %r have names that other rooms of the model have" % (_ifc_list(twice, 8), zone_name))
+        if moved:
+            self.notes.append("%d doors, windows and openings of the flat %r were moved into walls that stand here" % (moved, zone_name))
+        self.notes += lost
+
+    def stands(self, e):
+        try:
+            return bool(e.id()) and self.m.by_id(e.id()) is not None
+        except Exception:
+            return False
+
+    def flat_move(self, op, src, flat, storey):
+        """How the library's project is laid on this one's for the flat to lie where the step says: a matrix in metres."""
+        def world(cs, s):
+            m = _cs_placement(getattr(s, "ObjectPlacement", None)) or _cs_axes(None)
+            return [m[0], m[1], m[2], [c * cs.scale for c in m[3]]]
+        S, T = world(src, flat["storey"]), world(self, storey)
+        if op.get("anchor") is not None:
+            a = _cs_xy(op.get("anchor"), "anchor")
+        else:
+            pts = [_cs_at(_cs_invert(S), [p[0], p[1], S[3][2]]) for _, o in flat["rooms"] for p in o.exterior.coords]
+            a = (min(p[0] for p in pts), min(p[1] for p in pts))
+        angle = math.radians(_cs_num(op, "rotation", 0.0, unit="degrees"))
+        if op.get("at") is not None:
+            x, y = _cs_xy(op.get("at"), "at")
+        else:  # where it lies in the project, as it lies there
+            at = _cs_at(S, [a[0], a[1], 0.0])
+            x, y = _cs_at(_cs_invert(T), [at[0], at[1], T[3][2]])[:2]
+            angle += math.atan2(S[0][1], S[0][0]) - math.atan2(T[0][1], T[0][0])
+        c, s = math.cos(angle), math.sin(angle)
+        lay = _cs_compose([[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0], [float(x), float(y), 0.0]], [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [-a[0], -a[1], 0.0]])
+        return _cs_compose(T, _cs_compose(lay, _cs_invert(S)))
+
+    @staticmethod
+    def laid(shape, move):
+        """A shape of the library's plan laid in this one's."""
+        from shapely.affinity import affine_transform
+        return affine_transform(shape, [move[0][0], move[1][0], move[0][1], move[1][1], move[3][0], move[3][1]])
+
+    def flat_fit(self, flat, move, storey, standing):
+        """For each wall of the flat what becomes of it here: {keep: the stretches of it that are made, holes: [(an opening of it, the wall here it is moved to or None)], hosts: the
+        walls here that stand in its place}; refuses a flat that has no room here. Nothing is changed."""
+        name, src_spot = lambda x: repr(_ifc_text(x.Name) or x.GlobalId), flat["cs"].hole_spot  # noqa: E731
+        rooms = [(x, self.laid(o, move)) for x, o in flat["rooms"]]
+        for other in [x for x in self.m.by_type("IfcSpace") if self.space_storey(x) == storey]:
+            outline = self.space_outline(other)
+            hit = next((x for x, o in rooms if outline is not None and o.intersection(outline.buffer(0)).area > self.ROOM_OVERLAP), None)
+            if hit is not None:
+                raise DataspatiumError("the room %s would lie over the room %s, which is here already; lay the flat elsewhere, or delete that room first" % (name(hit), name(other)))
+        plans, matched = [], set()
+        lift = move[3][2] + (0.0 if abs(move[2][2] - 1.0) < 1e-6 else math.nan)
+        for w in flat["walls"]:
+            line, hosts = self.laid(w["line"], move), []
+            for e, s in standing:
+                spans = self.covered(line, w["t"], [z + lift for z in w["z"]], s)
+                if self.spans_less(w["near"], spans) != w["near"]:
+                    hosts.append((e, spans))
+                    matched.add(e.id())
+            keep = self.spans_less(w["near"], [x for _e, spans in hosts for x in spans])
+            plan = {"line": line, "keep": [(a, b) for a, b in keep if b - a >= self.FLAT_PIECE or not hosts], "hosts": [e for e, _ in hosts], "holes": []}
+            for hole in w["holes"]:
+                spot = src_spot(hole, w["line"])
+                if spot is not None and hosts and not any(a <= spot[0] <= b for a, b in plan["keep"]):
+                    plan["holes"].append((hole, next((e for e, spans in hosts if any(a <= spot[0] - spot[1] / 2.0 and spot[0] + spot[1] / 2.0 <= b for a, b in spans)), None)))
+            plans.append(plan)
+        for e, s in standing:
+            body = s["line"].buffer(s["t"] / 2.0, cap_style=2)
+            hit = None if e.id() in matched else next((x for x, o in rooms if o.buffer(-0.05).intersection(body).area > 0.02), None)
+            if hit is not None:
+                raise DataspatiumError("wall %s stands in the way of the room %s; lay the flat elsewhere, or delete that wall first" % (self.element_label(e), name(hit)))
+        return plans
+
+    def covered(self, line, t, z, s):
+        """[(from, to)] along a wall's middle line, t thick and from z[0] to z[1] high, where a wall that stands here (wall_strip) is in the same place."""
+        from shapely.geometry import Point
+        if min(z[1], s["z"][1]) - max(z[0], s["z"][0]) < 0.3:
+            return []
+        reach = (t + s["t"]) / 2.0 - 0.02  # two walls side by side, face to face, are two walls
+        if len(line.coords) == 2 and s["straight"]:
+            a, b = line.coords
+            u = [(b[k] - a[k]) / line.length for k in (0, 1)]
+            c, d = s["line"].coords
+            v = [(d[k] - c[k]) / s["line"].length for k in (0, 1)]
+            if abs(u[0] * v[1] - u[1] * v[0]) > 0.02 or max(abs((p[1] - a[1]) * u[0] - (p[0] - a[0]) * u[1]) for p in (c, d)) > reach:
+                return []
+            lo, hi = sorted((p[0] - a[0]) * u[0] + (p[1] - a[1]) * u[1] for p in (c, d))
+            lo, hi = max(lo, 0.0), min(hi, line.length)
+            return [(lo, hi)] if hi - lo > 0.05 else []
+        spans = self.along_line(line, line.intersection(s["line"].buffer(max(reach, 0.01), cap_style=2)))  # a curved wall is the same when most of it is
+        spans = [(min(a, b), max(a, b)) for a, b in spans]
+        return [(0.0, line.length)] if sum(b - a for a, b in spans) > 0.5 * line.length and line.distance(Point(s["line"].interpolate(0.5, normalized=True))) < reach else []
+
+    def rehang(self, hole, host):
+        """Move an opening of a fetched wall, with the door or window in it, into the wall `host` that stands in its wall's place, where it lies; "" when one as wide stands there already, None
+        when it was moved, else why it was not."""
+        fills = [f.RelatedBuildingElement for f in (getattr(hole, "HasFillings", None) or ())]
+        what = self.element_label(fills[0] if fills else hole)
+        if host is None:
+            return "%s is left out: the walls that stand here do not reach past it" % what
+        strip = self.wall_strip(host)
+        spot = self.hole_spot(hole, strip["line"])
+        for r in getattr(host, "HasOpenings", None) or ():
+            other = self.hole_spot(r.RelatedOpeningElement, strip["line"])
+            if other is None or abs(other[0] - spot[0]) >= (other[1] + spot[1]) / 2.0 - 0.01:
+                continue
+            if abs(other[0] - spot[0]) < 0.15 and abs(other[1] - spot[1]) < 0.15:
+                return ""
+            return "%s is left out: %s has another opening there" % (what, self.element_label(host))
+        try:
+            f = self.wall_frame(host)
+            plane = _cs_placement(self.container(host).ObjectPlacement)
+            u = [(f["end"][k] - f["start"][k]) / math.dist(f["start"], f["end"]) for k in (0, 1)]
+            ends = [_cs_at(_cs_invert(plane), [self.u(c) for c in p] + [0.0]) for p in (strip["line"].interpolate(spot[0] + k * spot[1] / 2.0).coords[0] for k in (-1, 1))]
+            offset = min((p[0] * self.scale - f["start"][0]) * u[0] + (p[1] * self.scale - f["start"][1]) * u[1] for p in ends)
+            before = {x.id(): _cs_placement(x.ObjectPlacement)[0] for x in fills}
+            self.op_move_opening({"id": hole.id(), "wall_id": host.id(), "offset": offset, "sill": spot[2] - (plane[3][2] + f["z"] + f["base"]) * self.scale})
+            turned = [x.id() for x in fills if _cs_dot(before[x.id()], _cs_placement(x.ObjectPlacement)[0]) < 0]
+            if turned:  # the wall here runs the other way: the door opens as it did
+                self.op_flip_fill({"ids": turned, "flip": "both"})
+        except DataspatiumError as x:
+            across = [(p[1] - strip["line"].coords[0][1]) * v[0] - (p[0] - strip["line"].coords[0][0]) * v[1] for v in [[(strip["line"].coords[1][k] - strip["line"].coords[0][k]) / strip["line"].length for k in (0, 1)]]
+                      for p in ([c * self.scale for c in q] for q in self.corners_in(hole, _cs_axes(None)))]
+            if not strip["straight"] or min(across) > -strip["t"] / 2.0 + 0.001 or max(across) < strip["t"] / 2.0 - 0.001:
+                return "%s is left out: %s" % (what, x)
+            self.rehost(hole, self.host_of(hole), host)  # another program's wall, which the opening goes through as it lies
+        return None
+
+    def trim_wall(self, wall, plan, lost):
+        """A fetched wall cut down to the stretches of its line that are kept (plan), and what is left of it: a list of walls. What cannot be cut is kept whole where no wall stood before, and left out
+        where one did."""
+        from shapely.geometry import LineString
+        line, keep = plan["line"], plan["keep"]
+        cuts = [c for a, b in keep for c in ((a, b) if len(line.coords) == 2 else ()) if 0.01 < c < line.length - 0.01]
+        if keep and not cuts and (len(keep) == 1 or len(line.coords) > 2):
+            return [wall]
+        pieces, why = [], None
+        if keep:
+            holes = [h for h in (self.hole_spot(r.RelatedOpeningElement, line) for r in (getattr(wall, "HasOpenings", None) or ())) if h is not None]
+            for k, c in enumerate(cuts):
+                at = next((h for h in holes if abs(h[0] - c) < h[1] / 2.0), None)
+                if at is not None:  # past the window that stands across the corner
+                    cuts[k] = at[0] + math.copysign(at[1] / 2.0, c - sum(next(p for p in keep if c in p)) / 2.0)
+            try:
+                f = self.wall_frame(wall)
+                back = _cs_invert(_cs_placement(self.container(wall).ObjectPlacement))
+                size = math.dist(f["start"], f["end"])
+                u = [(f["end"][k] - f["start"][k]) / size for k in (0, 1)]
+                spot = lambda c: sum((_cs_at(back, [self.u(v) for v in line.interpolate(c).coords[0]] + [0.0])[k] * self.scale - f["start"][k]) * u[k] for k in (0, 1))  # noqa: E731
+                at = sorted((s for s in map(spot, cuts) if self.MIN_WALL < s < size - self.MIN_WALL), reverse=True)
+                pieces = [wall] + [self.split_wall({"id": wall.id(), "at": s}, ref=False) for s in at]
+            except DataspatiumError as x:
+                why = str(x)
+                pieces = pieces or [wall]
+        else:
+            pieces = [wall]
+        if why is not None:
+            lost.append("%s is %s, since it could not be cut where the flat ends: %s" % (self.element_label(wall), "left out" if plan["hosts"] else "fetched whole", why))
+            if not plan["hosts"]:
+                return [wall]
+            keep = []
+        wide = LineString(line.coords)
+        out, gone = [], []
+        for x in pieces:
+            strip = self.wall_strip(x)
+            mid = wide.project(strip["line"].interpolate(0.5, normalized=True))
+            (out if any(a <= mid <= b for a, b in keep) else gone).append(x)
+        if gone:
+            self.op_delete_elements({"ids": [x.id() for x in gone], "confirm": True})
+        return out
+
+    def flat_ties(self, src, made):
+        """What things fetched together are to each other in the library, here too: coverings to their room or element, and ports to each other."""
+        import ifcopenshell.guid
+        new = lambda cls, **kw: self.m.create_entity(cls, GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, **kw)  # noqa: E731
+        for cls, one in (("IfcRelCoversBldgElements", "RelatingBuildingElement"), ("IfcRelCoversSpaces", "RelatedSpace" if src.m.schema == "IFC2X3" else "RelatingSpace")):
+            for rel in src.m.by_type(cls):
+                host, held = made.get(getattr(rel, one).id()), [made[x.id()] for x in rel.RelatedCoverings if x.id() in made]
+                if host is not None and held:
+                    new(cls, **{one if self.m.schema == src.m.schema or "Bldg" in cls else "RelatingSpace": host, "RelatedCoverings": held})
+
+    def flat_marks(self, e):
+        """{the GlobalId in the source: the URI of what it said} of what a flat here was made of."""
+        out = {}
+        for r in getattr(e, "HasAssociations", None) or ():
+            x = r.RelatingLibrary if r.is_a("IfcRelAssociatesLibrary") else None
+            if x is not None and x.is_a("IfcLibraryReference") and str(x.Location or "").startswith(self.NI) and self.library_code(x):
+                out[self.library_code(x)] = x
+        return out
+
+    def flat_kind(self, lib, prints, name):
+        """The name of the type of a flat's assembly: that of a flat here made of the same things that said the same, else a new one."""
+        want = {e.GlobalId: mark for e, mark in prints}
+        for a in self.m.by_type("IfcElementAssembly"):
+            had = self.flat_marks(a)
+            if {g: x.Location for g, x in had.items()} == want:
+                import ifcopenshell.util.element as el
+                t = el.get_type(a)
+                if t is not None and t.Name:
+                    return _ifc_text(t.Name)
+        if self.m.schema == "IFC2X3":
+            return name
+        taken, n, out = {_ifc_text(t.Name) for t in self.m.by_type("IfcElementAssemblyType")}, 1, name
+        while out in taken:
+            n += 1
+            out = "%s %d" % (name, n)
+        return out
+
+    def flat_cite(self, lib, e, mark, things):
+        """The library's reference to what was fetched, for the copies of it and for the flat (_Flats)."""
+        import ifcopenshell.guid
+        ref = self.library_reference(dict(lib, uri=mark, code=e.GlobalId, name=_ifc_text(getattr(e, "Name", None)), apart=True))
+        rel = next((r for r in self.m.get_inverse(ref) if r.is_a("IfcRelAssociatesLibrary")), None)
+        if rel is None:
+            self.m.create_entity("IfcRelAssociatesLibrary", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=things, RelatingLibrary=ref)
+        else:
+            had = {x.id() for x in rel.RelatedObjects}
+            rel.RelatedObjects = list(rel.RelatedObjects) + [x for x in things if x.id() not in had]
+
+    def flat_sources(self, libraries):
+        """read_flat_sources."""
+        flats, opened = [], {}
+        for a in list(self.m.by_type("IfcElementAssembly")) + list(self.m.by_type("IfcZone")):
+            marks = self.flat_marks(a)
+            if not marks:
+                continue
+            by = {}
+            for guid, ref in marks.items():
+                by.setdefault(self.library_of(ref), {})[guid] = ref
+            if a.is_a("IfcZone") and all(any(x.is_a("IfcElementAssembly") for r in self.m.get_inverse(ref) if r.is_a("IfcRelAssociatesLibrary") for x in r.RelatedObjects) for ref in marks.values()):
+                continue  # the zone's own reference, which its flat's assembly has too
+            for library, refs in by.items():
+                info = self.library_info(next(iter(refs.values())))
+                row = {"id": a.id(), "global_id": a.GlobalId, "ifc_class": a.is_a(), "name": _ifc_text(a.Name), "library": library, "version": _ifc_text(getattr(info, "Version", None)),
+                       "state": "not_open", "why": None, "changed": [], "added": [], "removed": []}
+                flats.append(row)
+                found = libraries(library) if callable(libraries) else (libraries or {}).get(library) or next((x for x in (libraries or {}).values() if isinstance(x, dict) and x.get("name") == library), None)
+                if not isinstance(found, dict) or found.get("file") is None:
+                    continue
+                src = opened.setdefault(id(found["file"]), _ChangeSet(found["file"]))
+                here = lambda ref: [x.id() for r in self.m.get_inverse(ref) if r.is_a("IfcRelAssociatesLibrary") for x in r.RelatedObjects if x != a and not x.is_a("IfcElementAssembly") and not x.is_a("IfcZone")
+                                    and (self.whole_of(x) in (None, a) or x.is_a("IfcSpace") or not x.is_a("IfcElement"))]  # noqa: E731
+                try:
+                    there = {g: src.held(g) for g in refs}
+                    places = [g for g, e in there.items() if e is not None and (e.is_a("IfcSpace") or e.is_a("IfcZone"))]
+                    rooms = src.flat_rooms(places, missing=[])[0] if places else []
+                    if not rooms:
+                        row["state"], row["why"] = "gone", "none of the flat's rooms is in the library any more"
+                        continue
+                    flat = src.read_flat(rooms, [e for e in there.values() if e is not None and e.is_a("IfcZone")])
+                    now = {e.GlobalId: (e, src.source_print(e, flat["storey"])) for e in flat["items"]}
+                except DataspatiumError as x:
+                    row["state"], row["why"] = "unread", str(x)
+                    continue
+                for g, ref in refs.items():
+                    e = now[g][0] if g in now else there[g]
+                    said = {"global_id": g, "ifc_class": e.is_a() if e is not None else None, "name": _ifc_text(e.Name if e is not None else ref.Name), "here": here(ref)}
+                    if g not in now:
+                        row["removed"].append(said)
+                    elif now[g][1] != ref.Location:
+                        row["changed"].append(said)
+                row["added"] = [{"global_id": g, "ifc_class": e.is_a(), "name": _ifc_text(e.Name), "here": []} for g, (e, _) in now.items() if g not in refs]
+                row["state"] = "changed" if row["changed"] or row["added"] or row["removed"] else "same"
+        return {"count": len(flats), "changed": sum(f["state"] in ("changed", "gone") for f in flats), "flats": flats}
 
 
 class _Framing:
@@ -29000,7 +29621,7 @@ class _Resizing:
             self.note_once("%s has the new size, but these values that another program wrote still say the old one: %s; set_properties or set_quantities changes them" % (self.element_label(x), ", ".join(sorted(out)[:8])))
 
 
-class _ChangeSet(_Resizing, _TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _WallPieces, _NestedHeld, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Networks, _Insulation, _Takeovers, _Framing, _LayerParts, _SlabParts, _Rebars, _RoomFinishes, _RoomParts, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays, _Wholes, _Alike, _Requests, _References, _ServiceLives, _SlabSplits, _Origins):
+class _ChangeSet(_Resizing, _TypeSolids, _FillParts, _Handrails, _StairRailings, _WallForms, _SolidForms, _Schedules, _Costs, _Units, _Actors, _Many, _Landscape, _Shapes, _CurtainGrid, _FormsBack, _Calendars, _CostEdits, _FillMoves, _WallPieces, _NestedHeld, _CoveringFits, _Constituents, _StairParts, _TurningStairs, _Alignments, _SecondBoundaries, _Structures, _Resources, _Objectives, _Layers, _FaceStyles, _Pipes, _Networks, _Insulation, _Takeovers, _Flats, _Framing, _LayerParts, _SlabParts, _Rebars, _RoomFinishes, _RoomParts, _Earthworks, _Grading, _Leaders, _DrawingAxes, _Pictures, _PlanSymbols, _Arrays, _Wholes, _Alike, _Requests, _References, _ServiceLives, _SlabSplits, _Origins):
     """Applies a change set to an IfcOpenShell model and reports what it created, changed and deleted.
 
     The operations are the form "dataspatium-tools/1", which Dataregium takes in a change proposal as well; new operations and fields
@@ -30374,7 +30995,7 @@ class _ChangeSet(_Resizing, _TypeSolids, _FillParts, _Handrails, _StairRailings,
         create_run bends at a turn of min_bend_angle degrees or more, a value of the catalogue's limits.
     """
 
-    CREATES = ("create_type", "create_wall", "fill_wall_opening", "create_line", "create_annotation", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "create_surface_layer", "array_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "create_run", "insert_in_segment", "append_element", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification", "create_action_request", "create_project_order")
+    CREATES = ("create_type", "create_wall", "fill_wall_opening", "create_line", "create_annotation", "create_surface_feature", "create_slab", "create_roof", "create_dormer", "create_opening", "create_spaces", "define_type", "create_element", "append_type", "copy_elements", "lift_type", "split_wall", "split_slab", "split_space", "create_footings", "create_assembly", "create_pavement", "split_along", "create_surface_layer", "array_along", "array_elements", "create_coverings", "split_segment", "create_fitting", "create_run", "insert_in_segment", "append_element", "append_flat", "create_wall_framing", "create_reinforcing_bar", "create_stirrups", "create_slab_opening", "define_type_from_element", "create_separation_line", "create_terrain", "create_building", "create_existing_building", "create_property_line", "copy_building", "create_drawing", "create_phase", "create_site", "create_grid", "create_dimension", "create_spatial", "create_group", "create_port", "create_work_schedule", "copy_work_schedule", "create_task", "create_cost_schedule", "create_cost_item", "create_work_calendar", "create_context", "create_elements", "create_geographic_element", "create_alignment", "create_structural_model", "create_structural_connection", "create_structural_member", "create_load_group", "create_structural_load", "create_resource", "create_objective", "add_classification", "create_action_request", "create_project_order")
     ROOF_TYPES = {"gable": "GABLE_ROOF", "hip": "HIP_ROOF", "shed": "SHED_ROOF", "flat": "FLAT_ROOF", "gambrel": "GAMBREL_ROOF", "mansard": "MANSARD_ROOF"}
     # The limits the app's validator (src/ai/write-tools.js) checks, checked here too, so that every client is held to them
     # (model-ops.json 1.0.0 in ifc-model-ops: max_ids, max_rooms, max_outline, max_depth, layers_thickness, min_wall_length).
@@ -34693,14 +35314,14 @@ class _ChangeSet(_Resizing, _TypeSolids, _FillParts, _Handrails, _StairRailings,
         version when the address does not name it, for its terms (1.139.0: the licence, in its Description), and always in IFC4 and IFC2X3, where IfcLibraryReference has no Description to
         name the library in. IFC2X3's reference has only Location, ItemReference (the code) and Name, and its IfcLibraryInformation
         (without a Location: the library's address is then the reference's when the entry has none of its own) lists its references
-        in LibraryReference, its date an IfcCalendarDate."""
+        in LibraryReference, its date an IfcCalendarDate. With apart the library is an IfcLibraryInformation in every schema, since uri is no address (_Flats)."""
         x2 = self.m.schema == "IFC2X3"
         uri = r["uri"] or r["library_uri"]
         terms = r.get("terms")
         if terms and x2:
             self.note_once("IFC2X3 has no place for the terms of library %r (IfcLibraryInformation.Description), so they are left out: %s" % (r["library"], terms))
             terms = None
-        info_needed = bool(terms) or self.m.schema in ("IFC4", "IFC2X3") or bool((r["version"] and r["version"] not in (uri or "")) or (r["date"] and not uri))
+        info_needed = bool(terms) or bool(r.get("apart")) or self.m.schema in ("IFC4", "IFC2X3") or bool((r["version"] and r["version"] not in (uri or "")) or (r["date"] and not uri))
         when = (r["date"] + "T00:00:00") if r["date"] else None
         info = None
         if info_needed:
@@ -37706,6 +38327,10 @@ class _ChangeSet(_Resizing, _TypeSolids, _FillParts, _Handrails, _StairRailings,
         (copy_product: the same name, type, material usage, property sets, classes, groups and storey) without its openings. Each
         opening lies wholly on one side of the split: those beyond it move to the new wall with their doors and windows, keeping their
         place and GlobalIds (rehost), and one across it is refused. The two walls are joined anew where they meet."""
+        self.split_wall(op)
+
+    def split_wall(self, op, ref=True):
+        """op_split_wall's work; the new wall."""
         wall = self.entity(op.get("id"))
         if self.edit_kind(wall) != "wall":
             raise DataspatiumError("%s #%d %r is not a wall: split_wall splits walls" % (wall.is_a(), wall.id(), _ifc_text(getattr(wall, "Name", None)) or ""))
@@ -37766,7 +38391,8 @@ class _ChangeSet(_Resizing, _TypeSolids, _FillParts, _Handrails, _StairRailings,
                     self.keep_top(new, own)
             except DataspatiumError as e:
                 self.notes.append("the new wall #%d does not fit under roof #%d (%s), so it keeps the height of its highest point" % (new.id(), roof.id(), e))
-        self.register(new, self.container(new))
+        self.register(new, self.container(new), ref=ref)
+        return new
 
     def op_merge_walls(self, op):
         """Merge two walls of create_wall's form into the first (Bonsai's Merge, PLAN 15 b): they lie on one line, run the same way,
@@ -48030,7 +48656,7 @@ class _ChangeSet(_Resizing, _TypeSolids, _FillParts, _Handrails, _StairRailings,
     # -- types and libraries (1.10.0, phase 4 of modelling)
     LIBRARY_TEXT = LIMITS["library_length"]  # the most characters of a library's name as a step gives it, as set_document's location
 
-    def library(self, op):
+    def library(self, op, any_schema=False):
         """The library a step names (op["library"]), as the host opened it: {file (an ifcopenshell.file), uri (its address, with its
         version when the address names it), name, version, date (YYYY-MM-DD), terms (its licence, as the reader is to see it)}; only file is
         required, and name is the one given. Since 1.163.0 what the host does not say of the address, the terms, and the version and its date is
@@ -48045,7 +48671,7 @@ class _ChangeSet(_Resizing, _TypeSolids, _FillParts, _Handrails, _StairRailings,
         if not isinstance(lib, dict) or lib.get("file") is None:
             known = sorted(self.libraries) if isinstance(self.libraries, dict) else []
             raise DataspatiumError("no library named %r is open here%s" % (name, "; the open ones are " + ", ".join(known[:30]) if known else ""))
-        if lib["file"].schema != self.m.schema:
+        if lib["file"].schema != self.m.schema and not any_schema:
             raise DataspatiumError("library %r is %s and the model %s: a type is taken from a library of the model's schema" % (name, lib["file"].schema, self.m.schema))
         text = lambda k, n=255: (str(lib.get(k)).strip()[:n] or None) if lib.get(k) not in (None, "") else None  # noqa: E731
         date = text("date", 10)
@@ -59998,6 +60624,15 @@ def read_library_information(model):
     carriers = sorted([] if model.schema == "IFC2X3" else model.by_type("IfcProjectLibrary"), key=lambda x: x.id()) or model.by_type("IfcProject")[:1]
     rows = [_library_row(x) for x in carriers]
     return {"schema": model.schema, "count": len(rows), "libraries": rows}
+
+
+def read_flat_sources(model, libraries=None):
+    """Whether the sources of the flats that append_flat fetched have changed since (1.179.0): {"count", "changed", "flats": one for each flat here and library}, each {"id", "global_id",
+    "ifc_class", "name", "library", "version", "state", "why", "changed", "added", "removed"}. libraries are the files they came from as they are now, as ChangeSet takes them: a dict from a library's name to
+    {file, name}, or a function of the name. state is same, changed, gone (none of the flat's rooms is there any more), unread (why says what could not be read) or not_open. The lists name
+    what in the source is otherwise, new or gone, each {"global_id" (the source's), "ifc_class", "name", "here": the ids of the copies here}. What the source said is
+    kept with the flat (_Flats), so what was changed here does not count. A source exported with other GlobalIds or in other units reads as changed. Nothing is changed."""
+    return _ChangeSet(model).flat_sources(libraries)
 
 
 def catalogue():
