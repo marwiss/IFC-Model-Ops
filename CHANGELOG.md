@@ -167,3 +167,6 @@ What each version of ifc-model-ops brought, the latest last. Notes of earlier ve
 - **Joists and sheets along a curved edge, and in slabs with falls toward drains** (1.177.0, catalogue 1.144.0): `layers_to_parts` ends joists and sheets of a width at the arc of a slab's edge, written as an arc, and bends one member along it.
   In a slab that falls toward drains, sheets of a width follow the top and are sawn along the lines between the drains, and joists and sheets lie in the level layers under the one that takes up the fall. A joist in a layer that follows the fall
   is refused, since it would have to bend. The length of a member with slanting ends was written as the thickness of its layer, and is now its own.
+- **How many parts a slab becomes, told before** (1.178.0): `ChangeSet.layer_parts_facts` takes `layers`, a rule per layer, and then tells what `layers_to_parts` would make of each slab: how many joists, sheets and other
+  parts, what the step would say, or why it would refuse. The step itself is carried out on a copy of the slab alone, so the number is the one it gives, also for a slab that is cut, has curved edges or falls toward drains,
+  and the model is not changed. Walls are not counted so, since their parts follow the walls they meet. The catalogue is as in 1.177.0.

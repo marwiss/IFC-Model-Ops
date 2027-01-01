@@ -44,7 +44,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.177.0"
+__version__ = "1.178.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -21538,11 +21538,17 @@ class _LayerParts:
             self.notes.append("%s is built up as it was, but %s" % (label, "; ".join(was["unsure"])))
         return self.layer_rules({"layers": was["rules"]})
 
-    def layer_parts_facts(self, given):
+    def layer_parts_facts(self, given, layers=None):
         """What a form shows of walls and slabs that are built up in parts before their form is changed in one change set: parts_to_layers, the change, and layers_to_parts with layers
         null (1.175.0). One entry per element: {id, name, refused: why parts_to_layers cannot take it back, or null, rules: the rule per layer it is built up by, as layers_to_parts takes
         them, or null, unknown: why there are none, unsure: what of them is not certain, lost: what is lost, which parts_to_layers refuses unless lose is true, remade: how many parts are
-        made anew with GlobalIds of their own, and restyled: those of them with colours or presentation layers of their own, which go}. Nothing is changed."""
+        made anew with GlobalIds of their own, and restyled: those of them with colours or presentation layers of their own, which go}.
+
+        With layers, a rule per layer as layers_to_parts takes them, it is instead what that step would make of slabs (1.178.0), one entry each: {id, name, refused: why it would be refused,
+        or null, parts: how many parts, made: {frame, sheet, insulation, cladding, membrane or solid: how many}, notes: what the step would say}. The step itself is carried out, on the slab
+        alone in a model of its own (slab_alone), so the count is the one it gives and takes no longer in a large model. Nothing is changed."""
+        if layers is not None:
+            return [self.layer_parts_trial(e, layers) for e in {e.id(): e for e in self.elements(given if isinstance(given, dict) else {"ids": given})}.values()]
         out = []
         for e in list({e.id(): e for e in self.elements(given if isinstance(given, dict) else {"ids": given})}.values()):
             entry = {"id": e.GlobalId, "name": _ifc_text(e.Name) or "", "refused": None, "rules": None, "unknown": [], "unsure": [], "lost": [], "remade": 0, "restyled": []}
@@ -21557,6 +21563,57 @@ class _LayerParts:
             entry.update(rules=None if plan["unknown"] else plan["rules"], unknown=plan["unknown"], unsure=plan["unsure"], lost=plan["lost"], remade=len(plan["going"]),
                          restyled=[p.GlobalId for p in plan["going"] if p.Representation is not None and styled(p)])
         return out
+
+    def layer_parts_trial(self, e, layers):
+        """What layers_to_parts would make of a slab by the rules, as layer_parts_facts tells it: done on a copy of the slab alone."""
+        if not e.is_a("IfcSlab"):
+            raise DataspatiumError("%s is no slab: the parts of a wall follow the walls it meets, and are not counted before" % self.element_label(e))
+        entry = {"id": e.GlobalId, "name": _ifc_text(e.Name) or "", "refused": None, "parts": None, "made": None, "notes": []}
+        trial = type(self)(self.slab_alone(e))
+        try:
+            trial.apply([{"tool": "layers_to_parts", "ids": [e.GlobalId], "layers": layers}])
+        except DataspatiumError as exc:
+            entry["refused"] = re.sub(r"^step 1 \(layers_to_parts\): ", "", str(exc))
+            return entry
+        made = trial.parts_made[e.GlobalId]
+        entry.update(parts=sum(made.values()), made=made, notes=list(trial.notes))
+        return entry
+
+    def slab_alone(self, slab):
+        """A model of its own with a slab and what says how it is built: its body, openings, type and layers, and the wholes and places it lies in up to the
+        project. Each instance keeps its STEP id, and a relationship names those of them alone."""
+        import ifcopenshell
+        rows, rels, wait, seen = {}, {}, [slab, *self.m.by_type("IfcProject")[:1]], set()
+        while wait:
+            e = wait.pop()
+            if e.id() in seen:
+                continue
+            seen.add(e.id())
+            whole = e != slab and e.is_a("IfcProduct") and not e.is_a("IfcFeatureElement")  # a storey, a site or a roof: where it lies, without its own shape
+            if whole:
+                rels[e.id()] = e
+            for x in [v for v in (e.ObjectPlacement, e.OwnerHistory) if v is not None] if whole else [e]:
+                rows.update((y.id(), y) for y in self.m.traverse(x) if y.id())
+            for name in ("Decomposes", "ContainedInStructure", "HasAssociations", "IsTypedBy", "IsDefinedBy") + (("HasOpenings",) if e == slab else ()):
+                for r in getattr(e, name, None) or ():
+                    other = next((getattr(r, a) for a in ("RelatingObject", "RelatingStructure", "RelatingMaterial", "RelatingType", "RelatedOpeningElement") if getattr(r, a, None) is not None), None)
+                    if other is not None:
+                        rels[r.id()] = r
+                        wait += [other] + ([r.OwnerHistory] if r.OwnerHistory is not None else [])
+        text = ifcopenshell.file(schema_version=self.m.schema_version).to_string()
+        at = text.index("DATA;") + len("DATA;")
+        alone = ifcopenshell.file.from_string(text[:at] + "\n" + "".join(x.to_string() + ";\n" for _, x in sorted(rows.items())) + text[at:].lstrip("\n"))
+
+        def here(v):
+            if isinstance(v, ifcopenshell.entity_instance) and v.id():
+                return _there(alone, v.id())
+            return tuple(x for x in map(here, v) if x is not None) if isinstance(v, tuple) else v
+        for i, e in sorted(rels.items(), key=lambda r: (r[1].is_a("IfcRelationship"), r[0])):  # what they relate is there before them
+            new = alone.create_entity(e.is_a(), id=i)
+            for n, v in enumerate(e):
+                if v is not None and here(v) not in (None, ()):
+                    new[n] = here(v)
+        return alone
 
     @staticmethod
     def count_of(n, word):
@@ -23272,6 +23329,7 @@ class _SlabParts:
                 away.append(n)
         if not made:
             raise DataspatiumError("slab %s would have no parts: no layer of it is built" % label)
+        self.parts_made[slab.GlobalId] = {"frame" if k.endswith("headers") else k: v for k, v in count.items()}
         self.aggregate(made, slab)
         if plan["own"] is None:
             self.layer_type(dict(plan, wall=slab))
@@ -30390,6 +30448,7 @@ class _ChangeSet(_Resizing, _TypeSolids, _FillParts, _Handrails, _StairRailings,
         self.joined_systems = set()  # the pairs of systems that note_systems has told of
         self.slid = set()  # ids of doors and windows that moved along a wall that stayed, for fit_spaces
         self.old_feet = {}  # wall id -> the feet (file units above the storey) it had before edit_element moved its foot, for refit_cladding (P-1470)
+        self.parts_made = {}  # how many parts of each kind layers_to_parts made of a slab, by GlobalId (layer_parts_facts, 1.178.0)
         self.built_by = {}  # the rules that what parts_to_layers took back was built up by, by GlobalId (keep_rules, 1.175.0)
         self.fill_sizes = {}  # (width, height) in metres of the door and window types this change set defines, by STEP id
         self.opened = []  # per deleted wall the ids of the spaces it bounded, for tell_rooms (1.69.0)
