@@ -47,7 +47,7 @@ def provhuset(folder):
 
 class CatalogueTest(unittest.TestCase):
     def test_one_name_and_the_same_arguments_everywhere(self):
-        self.assertEqual(list(READS), ["find_elements", "read_element", "list_rooms", "suspect_classes", "read_library_information", "compare_versions"])
+        self.assertEqual(list(READS), ["find_elements", "read_element", "list_rooms", "suspect_classes", "read_library_information", "read_flat_sources", "compare_versions"])
         tools = {t["name"]: t for t in mcp.TOOLS}
         commands = cli.parser()._subparsers._group_actions[0].choices
         for name, read in READS.items():
@@ -61,7 +61,7 @@ class CatalogueTest(unittest.TestCase):
                     self.assertEqual(default, parameters[k].default is not inspect.Parameter.empty and (name, k) != ("read_element", "id"), k)
                 self.assertEqual(set(tools[name]["inputSchema"]["properties"]) - {"session"}, set(given))
                 self.assertEqual(tools[name]["annotations"], {"readOnlyHint": True})
-                self.assertEqual({a.dest for a in commands[name]._actions} - {"help", "model"}, {{"rules": "rule"}.get(k, k) for k in given})
+                self.assertEqual({a.dest for a in commands[name]._actions} - {"help", "model"}, {{"rules": "rule", "libraries": "library"}.get(k, k) for k in given})
                 self.assertEqual(cli.describe_operation(name)["schema"], read["tool"])
 
     def test_the_numbers(self):

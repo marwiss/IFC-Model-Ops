@@ -20,7 +20,7 @@ Build and change IFC models (building information models in the open standard IF
 the rooms. One catalogue names the operations, and one Python core carries them out with
 [IfcOpenShell](https://ifcopenshell.org/). Use it from Python, from the command line, or let an AI agent use it through MCP.
 
-Version 1.178.0 has 201 operations (catalogue 1.144.0). The core uses no network, and writes what the IFC standard prescribes.
+Version 1.179.0 has 202 operations (catalogue 1.145.0). The core uses no network, and writes what the IFC standard prescribes.
 
 ## Install
 
@@ -42,10 +42,10 @@ Then, on all three:
 
 ```sh
 python -m pip install ifcopenshell
-python -m pip install "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.178.0"
+python -m pip install "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.179.0"
 ```
 
-In a project that uses uv: `uv add ifcopenshell "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.178.0"`.
+In a project that uses uv: `uv add ifcopenshell "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.179.0"`.
 
 ## A small house in Python
 
@@ -111,6 +111,7 @@ ifc-model-ops apply start.ifc steps.json -o house2.ifc
 | `list_rooms <in.ifc> [--storey S] [--contents]` | The rooms with area, height and outline, and what lies in them, with their doors and windows. |
 | `suspect_classes <in.ifc> [--rule R]... [--limit N]` | Lists what seems to have the wrong class, with why, and the steps that would change it. |
 | `read_library_information <in.ifc>` | What a library's file says of itself: version, date, publisher, address and license. |
+| `read_flat_sources <in.ifc> [--library [NAME=]<source.ifc>]...` | Whether the files that flats were fetched from with `append_flat` have changed since, and what. |
 | `compare_versions <a.ifc> <b.ifc> [--by-guid] [--entries N]` | What differs between two versions of a file, element by element. |
 
 `find`, `read`, `rooms` and `suspects` are shorter names of four of them.
@@ -131,7 +132,7 @@ The exit code is 0 when all went well, 1 when a step or a model was refused, and
 [uv](https://docs.astral.sh/uv/) nothing has to be installed first:
 
 ```sh
-uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.178.0" ifc-model-ops-mcp
+uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwiss/IFC-Model-Ops@v1.179.0" ifc-model-ops-mcp
 ```
 
 | Tool | What it does |
@@ -146,6 +147,7 @@ uv run --with ifcopenshell --with "ifc-model-ops @ git+https://github.com/marwis
 | `list_rooms {session, storey, contents, limit, offset}` | The rooms with area, height and outline, and what lies in them, with their doors and windows. |
 | `suspect_classes {session, rules, limit}` | What seems to have the wrong class, with why, and the steps that would change it. |
 | `read_library_information {session}` | What a library's file says of itself: version, date, publisher, address and license. |
+| `read_flat_sources {session, libraries}` | Whether the files that flats were fetched from with `append_flat` have changed since, and what. |
 | `compare_versions {a, b, by_guid, whole, entries}` | What differs between two versions, each a file or a session as it is now. |
 | `save_model {session, path}`, `close_model {session}` | Writes the model to an `.ifc` file; closes it. |
 
@@ -193,6 +195,7 @@ files. Beside the operations the module has these functions; `help()` on each sa
 | `suspect_classes` | What seems to have the wrong class, with why, how sure it is, and the steps that would change it. |
 | `read_properties`, `entity_attributes`, `service_lives` | What an object says, in the form the operations take. |
 | `read_library_information` | What a library's file says of itself, as the operation `set_library_information` writes it. |
+| `read_flat_sources` | Whether the files that flats were fetched from with the operation `append_flat` have changed since, and what. |
 | `header_facts`, `set_header` | The file's header. |
 
 ## Latest changes
