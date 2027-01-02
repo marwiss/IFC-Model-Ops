@@ -44,7 +44,7 @@ import sys
 import threading
 
 FORM = "dataspatium-tools/1"
-__version__ = "1.179.0"
+__version__ = "1.180.0"
 # How far the end of a wall's Axis may lie off its x and still be straight, in metres: Bonsai leaves a few micrometres (1.43.0).
 AXIS_SKEW = 1e-5
 # Corners of an outline closer than this, in metres, are one corner: walls of other programs that meet a few micrometres apart
@@ -1041,6 +1041,7 @@ def _mesh_oriented(points, triangles):
 # ---- the operations' fields, written by tools/operation_fields.py from model-ops.json: begin ----
 LIMITS = {
     "max_history_years": 200,
+    "max_readings": 2000,
     "max_bars": 500,
     "max_frame_parts": 500,
     "max_alignment_segments": 500,
@@ -1324,6 +1325,7 @@ OPERATION_FIELDS = {
     "split_slab": "id line across drains",
     "reference_elements": "ids structures remove",
     "set_performance_history": "name:200 ids identification:200 description:2000 life_cycle_phase consumption(kind unit origin values(year month value)) source(name:255 identification:255 location description:2000)",
+    "set_measured_air_flow": "readings(id time value) unit source(name:255 identification:255 location description:2000) life_cycle_phase",
     "set_service_life": "ids years source:2000",
     "copy_work_schedule": "schedule name:200 identification:200 description:2000 predefined_type progress",
     "edit_property_line": "id outline points further_outlines boundary distances name:200",
@@ -20800,7 +20802,7 @@ class _Flats:
         return out
 
     def flat_ties(self, src, made):
-        """What things fetched together are to each other in the library, here too: coverings to their room or element, and ports to each other."""
+        """What things fetched together are to each other in the library, here too: coverings to their room or element. Ports that were joined are not joined here."""
         import ifcopenshell.guid
         new = lambda cls, **kw: self.m.create_entity(cls, GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, **kw)  # noqa: E731
         for cls, one in (("IfcRelCoversBldgElements", "RelatingBuildingElement"), ("IfcRelCoversSpaces", "RelatedSpace" if src.m.schema == "IFC2X3" else "RelatingSpace")):
@@ -27743,8 +27745,183 @@ class _ServiceLives:
             self.drop_pset(pset)
         if objects:
             self.relate("IfcRelAssignsToControl", history, "RelatingControl", "RelatedObjects", objects)
-        for e in objects + [history]:
+        # Since 1.180.0 the buildings and meters it is of are told as changed also when the step names none.
+        for e in list({o.id(): o for r in history.Controls or () for o in r.RelatedObjects}.values()) + [history]:
             self.touch(e)
+
+    AIR_FLOW = "Pset_AirTerminalPHistory"
+    AIR_FLOW_UNITS = {"l/s": 0.001, "m3/h": 1.0 / 3600.0}  # in m3/s
+
+    def air_flow_unit(self, unit):
+        """The IfcDerivedUnit of a unit of AIR_FLOW_UNITS: one the file has, or a new one of a volume for each time."""
+        found = next((u for u in self.m.by_type("IfcDerivedUnit") if self.air_flow_unit_of(u) == unit), None)
+        if found is not None:
+            return found
+        si = lambda what, name: next((u for u in self.m.by_type("IfcSIUnit") if (u.UnitType, u.Prefix, u.Name) == (what, None, name)), None) \
+            or self.m.create_entity("IfcSIUnit", UnitType=what, Name=name)  # noqa: E731
+        if unit == "m3/h":
+            volume, time = si("VOLUMEUNIT", "CUBIC_METRE"), self.unit_named("h")
+        else:
+            time = si("TIMEUNIT", "SECOND")
+            volume = next((u for u in self.m.by_type("IfcConversionBasedUnit") if u.UnitType == "VOLUMEUNIT" and math.isclose(self.si_size(u) or 0.0, 0.001, rel_tol=1e-9)), None) or self.m.create_entity(
+                "IfcConversionBasedUnit", Dimensions=self.m.create_entity("IfcDimensionalExponents", 3, 0, 0, 0, 0, 0, 0), UnitType="VOLUMEUNIT", Name="litre",
+                ConversionFactor=self.m.create_entity("IfcMeasureWithUnit", ValueComponent=self.m.create_entity("IfcVolumeMeasure", 0.001), UnitComponent=si("VOLUMEUNIT", "CUBIC_METRE")))
+        return self.m.create_entity("IfcDerivedUnit", UnitType="VOLUMETRICFLOWRATEUNIT",
+                                    Elements=[self.m.create_entity("IfcDerivedUnitElement", volume, 1), self.m.create_entity("IfcDerivedUnitElement", time, -1)])
+
+    @staticmethod
+    def si_size(u):
+        """How many cubic metres, metres or seconds a unit is, or None for a unit of anything else."""
+        import ifcopenshell.util.unit as units
+        size = 1.0
+        while u.is_a("IfcConversionBasedUnit"):
+            size, u = size * u.ConversionFactor.ValueComponent.wrappedValue, u.ConversionFactor.UnitComponent
+        if not u.is_a("IfcSIUnit") or u.Name not in ("CUBIC_METRE", "METRE", "SECOND"):
+            return None
+        return size * units.get_prefix_multiplier(u.Prefix) ** (3 if u.Name == "CUBIC_METRE" else 1)
+
+    def air_flow_unit_of(self, u):
+        """The unit of AIR_FLOW_UNITS that an IfcUnit is, by its size, or None."""
+        if u is None or not u.is_a("IfcDerivedUnit") or u.UnitType != "VOLUMETRICFLOWRATEUNIT":
+            return None
+        sizes = [(self.si_size(x.Unit), x.Exponent) for x in u.Elements]
+        if any(s is None for s, _ in sizes):
+            return None
+        size = math.prod(s ** n for s, n in sizes)
+        return next((name for name, s in self.AIR_FLOW_UNITS.items() if math.isclose(s, size, rel_tol=1e-6)), None)
+
+    def air_readings(self, given):
+        """set_measured_air_flow's readings checked: [(the air terminal, {time: value or None})], in the order given."""
+        most = LIMITS["max_readings"]
+        if not isinstance(given, (list, tuple)) or not given or len(given) > most:
+            raise DataspatiumError("readings lists 1 to %d {id, time, value}" % most)
+        import datetime
+        out = {}
+        for i, r in enumerate(given):
+            at = "readings[%d]" % i
+            if not isinstance(r, dict) or r.get("id") is None or "value" not in r:
+                raise DataspatiumError("%s is {id, time, value}; value null takes the value of that time off, and it is never left out" % at)
+            e, time, value = self.entity(r["id"]), r.get("time"), r["value"]
+            if not e.is_a("IfcAirTerminal"):
+                raise DataspatiumError("%s: %s is no air terminal (IfcAirTerminal), and only those have a measured air flow here" % (at, self.full_label(e)))
+            try:
+                good = isinstance(time, str) and re.fullmatch(r"[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}", time) and datetime.datetime.strptime(time, "%Y-%m-%dT%H:%M:%S")
+            except ValueError:
+                good = None
+            if not good:
+                raise DataspatiumError("%s.time is when it was measured, local time without a zone, such as 2027-01-02T10:30:00, not %r" % (at, time))
+            if value is not None and (not _terrain_number(value) or value < 0):
+                raise DataspatiumError("%s.value is the measured air flow, at least 0, or null to take it off, not %r" % (at, value))
+            times = out.setdefault(e.id(), (e, {}))[1]
+            if time in times:
+                raise DataspatiumError("%s: %s has two values at %s; give one" % (at, self.full_label(e), time))
+            times[time] = None if value is None else float(value)
+        return list(out.values())
+
+    def air_history(self, e):
+        """The performance history of an air terminal that holds what was measured at it, with its property set; (None, None) for none."""
+        found = []
+        for r in e.HasAssignments or ():
+            h = r.RelatingControl if r.is_a("IfcRelAssignsToControl") else None
+            if h is None or not h.is_a("IfcPerformanceHistory") or any(h == x for x, _ in found):
+                continue
+            pset = next((d.RelatingPropertyDefinition for d in h.IsDefinedBy or () if d.is_a("IfcRelDefinesByProperties") and d.RelatingPropertyDefinition.is_a("IfcPropertySet")
+                         and d.RelatingPropertyDefinition.Name == self.AIR_FLOW), None)
+            if pset is not None:
+                found.append((h, pset))
+        if len(found) > 1:
+            raise DataspatiumError("%s has %d performance histories with %s (%s); delete those that are not meant" % (self.full_label(e), len(found), self.AIR_FLOW, _ifc_list([h.GlobalId for h, _ in found], 5)))
+        if not found:
+            return None, None
+        h, pset = found[0]
+        if len({o.id() for r in h.Controls or () for o in r.RelatedObjects}) > 1:
+            raise DataspatiumError("the performance history %r of %s is of other objects too, so a value in it would be theirs as well; it is left as it is" % (_ifc_text(h.Name) or h.GlobalId, self.full_label(e)))
+        return h, pset
+
+    def op_set_measured_air_flow(self, op):
+        """The air flow measured at air terminals (1.180.0, Dataspatium's P-3360): for each terminal an IfcPerformanceHistory of its own, "Measured air flow"
+        and the terminal's GlobalId, given to it by an IfcRelAssignsToControl, with a Pset_AirTerminalPHistory whose AirFlowRate (AirFlowRateHistory in IFC
+        4.3) refers to an IfcIrregularTimeSeries of MEASURED values in a unit of its own. The designed flow, Pset_AirTerminalOccurrence's AirFlowRate, is never
+        touched. A time that has a value gets the new one, null takes one off, and the others stay; a series without values goes, and the history with it when
+        it says nothing else. The source is a document on the histories and the series, as with set_performance_history."""
+        if self.m.schema == "IFC2X3":
+            raise DataspatiumError("the standard's set for what is measured at an air terminal, %s, came with IFC4; upgrade the model to IFC4 or IFC 4.3" % self.AIR_FLOW)
+        import ifcopenshell.guid
+        unit, source, (phase,) = op.get("unit"), op.get("source"), self.own_texts(op, "life_cycle_phase")
+        if unit not in self.AIR_FLOW_UNITS:
+            raise DataspatiumError("unit must be one of %s" % ", ".join(self.AIR_FLOW_UNITS))
+        if source is not None and (not isinstance(source, dict) or not any(str(source.get(k) or "").strip() for k in ("name", "identification", "location"))):
+            raise DataspatiumError("source is {name, identification, location, description}, at least one of the first three: the document or the instrument the values come from")
+        key, plans = "AirFlowRate" if self.m.schema == "IFC4" else "AirFlowRateHistory", []
+        for e, times in self.air_readings(op.get("readings")):  # all of it checked before any of it is written
+            history, pset = self.air_history(e)
+            prop = next((p for p in pset.HasProperties if p.Name == key), None) if pset is not None else None
+            series = getattr(prop, "PropertyReference", None)
+            if prop is not None and (series is None or not series.is_a("IfcIrregularTimeSeries") or any(len(v.ListValues) != 1 or not re.fullmatch(r"[0-9-]{10}T[0-9:]{8}", v.TimeStamp) for v in series.Values)):
+                raise DataspatiumError("the measured air flow of %s is not one value at each local time, and is left as it is" % self.full_label(e))
+            if series is not None and self.air_flow_unit_of(series.Unit) != unit:
+                raise DataspatiumError("the measured air flow of %s is in %s, not %s; give the values in the same unit" % (self.full_label(e), self.air_flow_unit_of(series.Unit) or "another unit", unit))
+            held = {v.TimeStamp: v for v in series.Values} if series is not None else {}
+            gone = next((t for t, v in times.items() if v is None and t not in held), None)
+            if gone is not None:
+                raise DataspatiumError("%s has no measured air flow at %s to take off" % (self.full_label(e), gone))
+            if history is None and not phase:
+                raise DataspatiumError("%s has no measured air flow yet, and the first needs life_cycle_phase, such as OPERATION" % self.full_label(e))
+            if source is None and self.source_of(history) is None and not (series is not None and series.HasExternalReference):
+                raise DataspatiumError("the measured air flow of %s has no document the values come from: give source" % self.full_label(e))
+            plans.append((e, history, pset, prop, series, held, times))
+        made, measure = {}, lambda v: self.m.create_entity("IfcVolumetricFlowRateMeasure", v)  # noqa: E731
+        for e, history, *_ in plans:
+            if history is None:
+                history = self.root("IfcPerformanceHistory", "Measured air flow %s" % e.GlobalId)
+                self.register(history, ref=False)
+                self.relate("IfcRelAssignsToControl", history, "RelatingControl", "RelatedObjects", [e])
+            history.LifeCyclePhase = phase or history.LifeCyclePhase
+            made[e.id()] = history
+        if source:
+            ids = [h.id() for h in made.values()]
+            for i in range(0, len(ids), self.MAX_IDS):
+                self.op_set_document(dict({k: source.get(k) for k in ("name", "identification", "location", "description")}, ids=ids[i:i + self.MAX_IDS]))
+        flow_unit, empty = None, []
+        for e, history, pset, prop, series, held, times in plans:
+            history, old = made[e.id()], [held[t] for t in times if t in held]
+            values = {t: v for t, v in held.items() if t not in times}
+            values.update({t: self.m.create_entity("IfcIrregularTimeSeriesValue", TimeStamp=t, ListValues=[measure(v)]) for t, v in times.items() if v is not None})
+            if values:
+                first, last, rows = min(values), max(values), [values[t] for t in sorted(values)]
+                if series is None:
+                    flow_unit = flow_unit or self.air_flow_unit(unit)
+                    series = self.m.create_entity("IfcIrregularTimeSeries", Name=key, StartTime=first, EndTime=last, TimeSeriesDataType="DISCRETE", DataOrigin="MEASURED", Unit=flow_unit, Values=rows)
+                    prop = self.m.create_entity("IfcPropertyReferenceValue", Name=key, PropertyReference=series)
+                    if pset is None:
+                        pset = self.m.create_entity("IfcPropertySet", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, Name=self.AIR_FLOW, HasProperties=[prop])
+                        self.m.create_entity("IfcRelDefinesByProperties", GlobalId=ifcopenshell.guid.new(), OwnerHistory=self.owner, RelatedObjects=[history], RelatingPropertyDefinition=pset)
+                    else:
+                        pset.HasProperties = list(pset.HasProperties) + [prop]
+                else:
+                    series.StartTime, series.EndTime, series.Values = first, last, rows
+                    for v in old:
+                        self.drop(v)
+                document, refers = self.source_of(history, source), [r.RelatingReference for r in series.HasExternalReference or ()]
+                if document is not None and document not in refers and (source or not refers):
+                    self.m.create_entity("IfcExternalReferenceRelationship", RelatingReference=document, RelatedResourceObjects=[series])
+            elif self.says_only(history, pset, prop):
+                empty.append(history)
+            else:
+                self.drop_series(pset, prop)
+                if not pset.HasProperties:
+                    self.drop_pset(pset)
+            self.touch(history)
+            self.touch(e)
+        if empty:
+            for i in range(0, len(empty), self.MAX_IDS):
+                self.op_delete_elements({"ids": [h.id() for h in empty[i:i + self.MAX_IDS]], "confirm": True})
+
+    @staticmethod
+    def says_only(history, pset, prop):
+        """Whether a performance history holds nothing but one property: no other property or set, no text, and no more than one document."""
+        return (len(pset.HasProperties) == 1 and pset.HasProperties[0] == prop and len(history.IsDefinedBy or ()) == 1 and not history.Description and not history.Identification
+                and not history.IsNestedBy and not history.Nests and not history.HasAssignments and not history.Declares and len(history.HasAssociations or ()) <= 1 and all(r.is_a("IfcRelAssociatesDocument") for r in history.HasAssociations or ()))
 
     def source_of(self, history, source=None):
         """The IfcDocumentReference on a performance history that a source names, or without one its first; None for none."""
@@ -30966,6 +31143,11 @@ class _ChangeSet(_Resizing, _TypeSolids, _FillParts, _Handrails, _StairRailings,
         append_flat {library, rooms, storey, at, anchor, rotation, name}: a flat of another file with its rooms, walls, doors, windows and what stands in them (_Flats);
             read_flat_sources tells whether the file has changed since.
 
+    Since 1.180.0 (catalogue 1.146.0):
+        set_measured_air_flow {readings [{id, time, value}], unit, source, life_cycle_phase}: the air flow measured at air terminals, each in a performance
+            history of its own (IfcPerformanceHistory, Pset_AirTerminalPHistory), beside the designed one, which stays as it is.
+        set_performance_history tells the buildings and meters of the history as changed, also when ids is null.
+
     Since 1.164.0 (catalogue 1.138.0):
         list_rooms says where each room lies and which doors and windows it has, and read_element where an element stands; create_element takes what it says.
 
@@ -31564,7 +31746,7 @@ class _ChangeSet(_Resizing, _TypeSolids, _FillParts, _Handrails, _StairRailings,
         "set_attributes", "set_properties", "define_pset_template", "set_quantities", "remove_psets", "remove_properties", "add_classification", "set_classification",
         "remove_classification", "assign", "set_material", "set_material_style", "set_face_style", "assign_layer", "edit_layer", "remove_layer", "set_document", "set_library",
         "set_library_information", "set_group", "set_group_parent", "create_group", "set_asset", "assign_actor", "assign_resource", "assign_objective", "set_approval",
-        "set_status", "create_phase", "assign_phase", "remove_phase", "set_reference_designation", "set_responsible_party", "set_service_life", "set_performance_history",
+        "set_status", "create_phase", "assign_phase", "remove_phase", "set_reference_designation", "set_responsible_party", "set_service_life", "set_performance_history", "set_measured_air_flow",
         "reference_elements", "relate_interference", "tidy_owner_history", "tidy_relations", "adopt_guids", "renew_guids"))
     LEAVES_FORM_ATTRIBUTES = frozenset(("Name", "Description", "LongName", "ObjectType", "ElementType", "Tag"))
 

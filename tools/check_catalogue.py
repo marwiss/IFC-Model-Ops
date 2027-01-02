@@ -319,7 +319,7 @@ TAKES_BY_OPERATION = {("move_origin", "id"): ("element", "type"), ("cut_terrain"
                       **{(op, "tasks"): ("phase",) for op in ("create_resource", "assign_resource")},
                       **{(op, "objective"): ("objective",) for op in ("edit_objective", "assign_objective", "remove_objective")},
                       **{(op, "ids"): ("element", "type", "terrain", "phase", "spatial", "group", "building", "site", "storey") for op in ("create_objective", "assign_objective")},
-                      ("set_service_life", "ids"): ("element", "type", "terrain"), ("set_performance_history", "ids"): ("building", "element"),
+                      ("set_service_life", "ids"): ("element", "type", "terrain"), ("set_performance_history", "ids"): ("building", "element"), ("set_measured_air_flow", "readings.id"): ("element",),
                       ("assign_phase", "ids"): ("element", "terrain", "spatial", "group"),
                       ("set_constituents", "ids"): ("element", "type"), ("set_shape_aspect", "id"): ("element", "type"), ("set_clearance", "id"): ("element",),
                       ("assign_cost", "ids"): ("element", "terrain", "phase", "spatial"), ("assign_actor", "ids"): ("element", "terrain", "phase", "spatial", "group", "building", "site", "storey")}
@@ -337,7 +337,7 @@ def in_change_set(operation):
     be, is the change set's."""
     o = operation
     swept = (o["shape"].get("alignment") if isinstance(o.get("shape"), dict) else None) or {}
-    named = [o.get(k) for k in NAMING if k != "ids"] + list(o.get("ids") or []) + list(o.get("segments") or []) + list(o.get("spaces") or []) + [swept.get("id")] + [i.get("id") for i in o.get("items") or [] if isinstance(i, dict)]
+    named = [o.get(k) for k in NAMING if k != "ids"] + list(o.get("ids") or []) + list(o.get("segments") or []) + list(o.get("spaces") or []) + [swept.get("id")] + [i.get("id") for i in (o.get("items") or []) + (o.get("readings") or []) if isinstance(i, dict)]
     foreign = [n for n in named if isinstance(n, int) or (isinstance(n, str) and GUID.match(n) and not REF.match(n))]
     return not (o.get("tool") == "create_spaces" or o.get("tool") in OTHER_MODEL or o.get("library") is not None or foreign)
 

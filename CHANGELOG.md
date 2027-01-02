@@ -174,3 +174,6 @@ What each version of ifc-model-ops brought, the latest last. Notes of earlier ve
   what stands in the rooms. A wall that stands here already where the flat has one stays, and the flat's doors and windows are moved into it, so that no wall is there twice. A wall that goes on past the flat is cut at its
   corner. An earlier schema and other units are converted in a copy, and the file itself is never changed. Each thing keeps an IfcLibraryReference with its GlobalId in the file and a print of what the file said of it.
   `read_flat_sources` tells by them whether the source has changed since, and what is otherwise, new or gone there; also on the command line and in the MCP server.
+- **The air flow measured at air terminals** (1.180.0, catalogue 1.146.0): `set_measured_air_flow` writes what was measured at each terminal and when, in l/s or m3/h, with the document it comes from. It lies in a performance
+  history of the terminal (Pset_AirTerminalPHistory), beside the designed air flow, which is never changed; a value of null takes one off. `set_performance_history` tells the buildings and meters of its history as changed also
+  when the step names none.

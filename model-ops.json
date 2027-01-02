@@ -1,5 +1,5 @@
 {
-  "catalogue": "1.145.0",
+  "catalogue": "1.146.0",
   "form": "dataspatium-tools/1",
   "ifcopenshell": {
     "tested": ["0.9.0.post1", "0.9.1"]
@@ -17,6 +17,7 @@
   },
   "limits": {
     "max_history_years": {"value": 200, "unit": "count", "applies": "both", "where": "set_performance_history: the values of one kind"},
+    "max_readings": {"value": 2000, "unit": "count", "applies": "both", "where": "set_measured_air_flow: readings"},
     "max_bars": {"value": 500, "unit": "count", "applies": "both", "where": "create_reinforcing_bar and create_stirrups: the bars of one step"},
     "max_frame_parts": {"value": 500, "unit": "count", "applies": "both", "where": "create_wall_framing and layers_to_parts: the parts of one frame, and the sheets of a layer"},
     "max_alignment_segments": {"value": 500, "unit": "count", "applies": "both", "where": "create_alignment and edit_alignment: the segments of horizontal, of vertical and of cant"},
@@ -16358,7 +16359,7 @@
       "ref": "none",
       "server": true,
       "summary": "Write what a building or a meter used of electricity, heat, water, fuel and steam each year or month.",
-      "description": "What a building, or a meter in it, used each year, such as in its logbook: an IfcPerformanceHistory named name, given to the buildings and meters (IfcFlowMeter) of ids by an IfcRelAssignsToControl, with the standard's Pset_UtilityConsumptionPHistory. consumption has one entry for each kind: Electricity and Heat in kWh or GJ, Water and Fuel in m3, Steam in kg; origin MEASURED, PREDICTED or SIMULATED, null when not known; and values, a year and what was used in it, never guessed. Each is an IfcIrregularTimeSeries in its own unit with a value at the end of each year. life_cycle_phase is the text IFC asks for, such as OPERATION. source is the document or the service the values come from, with a name, an identification or an address, as set_document takes them. A new history needs ids, life_cycle_phase, consumption and source. The model's history of the name is changed in place: the years given are put in or replace what they had, a value of null takes a year off, every other year stays, and ids adds buildings and meters; a kind keeps its unit. What one home uses may be personal data: ask before writing it. delete_elements removes a history. IFC2X3 is refused, since its standard has no such set. Since catalogue 1.100.0 a value may be of a month instead, month as 2025-03 in place of year, with a value at the end of each month; a kind has years or months, never both, and months of a kind that the history has by the year go into a history of another name.",
+      "description": "What a building, or a meter in it, used each year, such as in its logbook: an IfcPerformanceHistory named name, given to the buildings and meters (IfcFlowMeter) of ids by an IfcRelAssignsToControl, with the standard's Pset_UtilityConsumptionPHistory. consumption has one entry for each kind: Electricity and Heat in kWh or GJ, Water and Fuel in m3, Steam in kg; origin MEASURED, PREDICTED or SIMULATED, null when not known; and values, a year and what was used in it, never guessed. Each is an IfcIrregularTimeSeries in its own unit with a value at the end of each year. life_cycle_phase is the text IFC asks for, such as OPERATION. source is the document or the service the values come from, with a name, an identification or an address, as set_document takes them. A new history needs ids, life_cycle_phase, consumption and source. The model's history of the name is changed in place: the years given are put in or replace what they had, a value of null takes a year off, every other year stays, and ids adds buildings and meters; a kind keeps its unit. What one home uses may be personal data: ask before writing it. delete_elements removes a history. The buildings and meters it is of are told as changed. IFC2X3 is refused, since its standard has no such set. Since catalogue 1.100.0 a value may be of a month instead, month as 2025-03 in place of year, with a value at the end of each month; a kind has years or months, never both, and months of a kind that the history has by the year go into a history of another name.",
       "operation": {
         "type": "object",
         "properties": {
@@ -16395,6 +16396,47 @@
         {
           "tool": {"name": "Energy and water", "ids": null, "identification": null, "description": null, "life_cycle_phase": null, "consumption": [{"kind": "Heat", "unit": "kWh", "origin": null, "values": [{"year": 2025, "month": null, "value": null}, {"year": 2027, "month": null, "value": 38500}]}], "source": null},
           "operation": {"tool": "set_performance_history", "name": "Energy and water", "consumption": [{"kind": "Heat", "unit": "kWh", "values": [{"year": 2025, "value": null}, {"year": 2027, "value": 38500}]}]}
+        }
+      ]
+    },
+    {
+      "name": "set_measured_air_flow",
+      "since": "1.146.0",
+      "effect": "change",
+      "ref": "none",
+      "server": true,
+      "summary": "Write the air flow measured at air terminals, beside the designed one.",
+      "description": "What was measured at air terminals, such as when a ventilation system was adjusted: for each terminal an IfcPerformanceHistory named Measured air flow and the terminal's GlobalId, given to it by an IfcRelAssignsToControl, with the standard's Pset_AirTerminalPHistory, whose AirFlowRate (AirFlowRateHistory in IFC 4.3) is an IfcIrregularTimeSeries of measured values in its own unit. readings has one entry for each value: id, an IfcAirTerminal; time, when it was measured, local time without a zone; and value in unit, as it was measured and never guessed. A time that has a value gets the new one, a value of null takes the value of that time off, and every other value stays; a null for a time without a value is refused. A series without values goes, and its history with it when it holds nothing else. The values of a terminal keep their unit. source is the document or the instrument the values come from, with at least one of a name, an identification and an address, as set_document takes them; who measured is personal data and does not belong there. A terminal's first value needs source and life_cycle_phase, the text IFC asks for, such as OPERATION. The designed air flow (AirFlowRate of Pset_AirTerminalOccurrence) is never changed, and the values say nothing of whether the ventilation is as it should be. Each terminal in readings is told as changed. IFC2X3 is refused, since its standard has no such set.",
+      "operation": {
+        "type": "object",
+        "properties": {
+          "tool": {"const": "set_measured_air_flow"},
+          "readings": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": ["integer", "string"], "minimum": 1, "pattern": "^([0-9A-Za-z_$]{22}|new-[1-9][0-9]*)$"}, "time": {"type": "string", "pattern": "^[1-9][0-9]{3}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$"}, "value": {"type": ["number", "null"], "minimum": 0}}, "required": ["id", "time", "value"], "additionalProperties": false}, "minItems": 1, "maxItems": 2000},
+          "unit": {"type": "string", "enum": ["l/s", "m3/h"]},
+          "source": {"type": ["object", "null"], "properties": {"name": {"type": ["string", "null"], "maxLength": 255}, "identification": {"type": ["string", "null"], "maxLength": 255}, "location": {"type": ["string", "null"], "maxLength": 2000, "pattern": "^([a-zA-Z][a-zA-Z0-9+.-]*:\\S+)?$"}, "description": {"type": ["string", "null"], "maxLength": 2000}}, "additionalProperties": false},
+          "life_cycle_phase": {"type": ["string", "null"], "maxLength": 200}
+        },
+        "required": ["tool", "readings", "unit"],
+        "additionalProperties": false
+      },
+      "tool": {
+        "type": "object",
+        "properties": {
+          "readings": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": ["integer", "string"]}, "time": {"type": "string"}, "value": {"type": ["number", "null"]}}, "required": ["id", "time", "value"], "additionalProperties": false}},
+          "unit": {"type": "string"},
+          "source": {"type": ["object", "null"], "properties": {"name": {"type": ["string", "null"]}, "identification": {"type": ["string", "null"]}, "location": {"type": ["string", "null"]}, "description": {"type": ["string", "null"]}}, "required": ["name", "identification", "location", "description"], "additionalProperties": false},
+          "life_cycle_phase": {"type": ["string", "null"]}
+        }
+      },
+      "limits": ["max_readings", "text_length", "document_text_length", "location_length"],
+      "examples": [
+        {
+          "tool": {"readings": [{"id": "1Kb0aVn4X7yOeWq2PzLmRt", "time": "2027-01-02T10:30:00", "value": 12.5}], "unit": "l/s", "source": {"name": "Adjustment of the ventilation", "identification": "V-57-1", "location": null, "description": null}, "life_cycle_phase": "OPERATION"},
+          "operation": {"tool": "set_measured_air_flow", "readings": [{"id": "1Kb0aVn4X7yOeWq2PzLmRt", "time": "2027-01-02T10:30:00", "value": 12.5}], "unit": "l/s", "source": {"name": "Adjustment of the ventilation", "identification": "V-57-1"}, "life_cycle_phase": "OPERATION"}
+        },
+        {
+          "tool": {"readings": [{"id": "1Kb0aVn4X7yOeWq2PzLmRt", "time": "2027-01-02T10:30:00", "value": null}, {"id": "1Kb0aVn4X7yOeWq2PzLmRt", "time": "2027-01-09T08:15:00", "value": 14}], "unit": "l/s", "source": null, "life_cycle_phase": null},
+          "operation": {"tool": "set_measured_air_flow", "readings": [{"id": "1Kb0aVn4X7yOeWq2PzLmRt", "time": "2027-01-02T10:30:00", "value": null}, {"id": "1Kb0aVn4X7yOeWq2PzLmRt", "time": "2027-01-09T08:15:00", "value": 14}], "unit": "l/s"}
         }
       ]
     },
